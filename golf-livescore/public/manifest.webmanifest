@@ -1,0 +1,26 @@
+{
+  "name": "Dragon Golf Links • Live Score",
+  "short_name": "Dragon Score",
+  "description": "Hệ thống Live Score trực tuyến 27 hố — Dragon Golf Links",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#051814",
+  "theme_color": "#051814",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/logo-dragon.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-dragon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

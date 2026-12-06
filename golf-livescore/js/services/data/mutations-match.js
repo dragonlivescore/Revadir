@@ -1,0 +1,615 @@
+/**
+ * Các thao tác ghi dữ liệu Đối Kháng (Match Play — Match CRUD, Start Hole, Hole Result, Lock, PIN).
+ */
+
+import { clampHoleForCombo } from "../../config/courses.js";
+import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
+import { firebase } from "../firebase-adapter.js";
+import {
+  canActorEditScores,
+  generateAuditEventId,
+  hasScoreValueChanged,
+  validateAdminCorrectionReason
+} from "../audit-service.js";
+import { isTransientNetworkError } from "./constants.js";
+import { ERROR_CODES, classifyErrorCode, createAppError } from "../../utils/errors.js";
+
+export const mutationsMatchMixin = {
+  async syncOfficialDay2Roster(day2Matches) {
+    this._requireAdmin("cập nhật danh sách Ngày 2");
+    const current = this._cloneCurrent();
+    const existingById = new Map(current.matches.map((m) => [m.id, m]));
+    const now = this.nowServer();
+
+    day2Matches.forEach((fresh) => {
+      const prev = existingById.get(fresh.id);
+      const merged = this._serializeMatch(
+        {
+          ...fresh,
+          pin: prev && prev.pin ? prev.pin : fresh.pin,
+          startHole: prev && prev.startHoleExplicit ? prev.startHole : 10,
+          startHoleExplicit: Boolean(prev && prev.startHoleExplicit),
+          locked: Boolean(prev && prev.locked),
+          adminUnlockedOverride: Boolean(prev && prev.adminUnlockedOverride),
+          finishedAt: prev && prev.finishedAt ? prev.finishedAt : null,
+          holes: prev && prev.holes ? prev.holes : {}
+        },
+        current.settings,
+        { includePin: true, updatedAt: now }
+      );
+      if (prev) Object.assign(prev, merged);
+      else current.matches.push(merged);
+    });
+
+    await this.setFullTournament(current);
+    return day2Matches.length;
+  },
+
+  async updateMatchMeta(matchId, metaFields) {
+    this._requireAdmin("cập nhật thông tin trận đấu");
+    const current = this._cloneCurrent();
+    const existing = current.matches.find((m) => m.id === matchId);
+    if (!existing) return;
+
+    const day = normalizeMatchDay(metaFields.day ?? existing.day);
+    const comboId = MatchPlayEngine.resolveCourseCombo(day, current.settings, metaFields);
+    const nextPin =
+      this._normalizePinValue(metaFields.pin, false) ||
+      this._normalizePinValue(existing.pin, false);
+    const pinChanged = Boolean(nextPin && nextPin !== this._normalizePinValue(existing.pin, false));
+
+    const publicMeta = {
+      order: day * 100 + Number(metaFields.matchNumber || existing.matchNumber),
+      day,
+      matchNumber: Number(metaFields.matchNumber || existing.matchNumber),
+      format: metaFields.format === "4B" ? "4B" : "SM",
+      teeTime: metaFields.teeTime || "",
+      courseCombo: comboId,
+      startHole: clampHoleForCombo(metaFields.startHole, comboId),
+      startHoleExplicit: Boolean(metaFields.startHoleExplicit),
+      teamAPlayers: metaFields.teamAPlayers,
+      teamBPlayers: metaFields.teamBPlayers,
+      startingUp: MatchPlayEngine.roundHalf(metaFields.startingUp)
+    };
+
+    Object.assign(existing, publicMeta, { pin: nextPin });
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      const now = this.nowServer();
+      const isSharded = this.storageLayout === "sharded_v2";
+      const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
+      if (isSharded && this._shardedEntitiesCache.matches[matchId]) {
+        Object.assign(this._shardedEntitiesCache.matches[matchId], patchBase);
+      }
+
+      const rtdbUpdates = { updatedAt: now };
+      const fsUpdates = { updatedAt: now };
+      Object.entries(patchBase).forEach(([k, v]) => {
+        rtdbUpdates[`matches/${matchId}/${k}`] = v;
+        fsUpdates[`matches.${matchId}.${k}`] = v;
+      });
+
+      await this._writeEntityPatchRemote({
+        subCollection: "matches",
+        entityId: matchId,
+        rtdbUpdates,
+        shardedPatch: patchBase,
+        legacyPatch: fsUpdates,
+        shardedMode: "set_merge"
+      });
+
+      if (isSharded && (pinChanged || nextPin)) {
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._syncPinVaultAndClaims(
+          this.tournamentSlug,
+          this._extractVaultFromNormalized(current, this.tournamentSlug)
+        );
+      }
+    }
+  },
+
+  async upsertMatch(matchObj) {
+    this._requireAdmin("thêm/sửa trận đấu");
+    const current = this._cloneCurrent();
+    const existing = current.matches.find((m) => m.id === matchObj.id);
+    if (existing) {
+      return this.updateMatchMeta(existing.id, matchObj);
+    }
+
+    const now = this.nowServer();
+    const normalizedPin = this._normalizePinValue(matchObj.pin, false);
+    const withPin = this._serializeMatch({ ...matchObj, pin: normalizedPin }, current.settings, { includePin: true, updatedAt: now });
+    const publicMatch = this._serializeMatch({ ...matchObj, pin: normalizedPin }, current.settings, { includePin: false, updatedAt: now });
+    current.matches.push(withPin);
+
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      const isSharded = this.storageLayout === "sharded_v2";
+      const entityPayload = isSharded ? publicMatch : withPin;
+      if (isSharded) {
+        this._shardedEntitiesCache.matches[publicMatch.id] = publicMatch;
+      }
+
+      await this._writeEntityPatchRemote({
+        subCollection: "matches",
+        entityId: entityPayload.id,
+        rtdbUpdates: { [`matches/${entityPayload.id}`]: entityPayload, updatedAt: now },
+        shardedPatch: publicMatch,
+        legacyPatch: { [`matches.${withPin.id}`]: withPin, updatedAt: now },
+        shardedMode: "set_merge"
+      });
+
+      if (isSharded) {
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._syncPinVaultAndClaims(
+          this.tournamentSlug,
+          this._extractVaultFromNormalized(current, this.tournamentSlug)
+        );
+      }
+    }
+  },
+
+  async deleteMatch(matchId) {
+    this._requireAdmin("xóa trận đấu");
+    const current = this._cloneCurrent();
+    current.matches = current.matches.filter((m) => m.id !== matchId);
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      const now = this.nowServer();
+      const isSharded = this.storageLayout === "sharded_v2";
+      if (isSharded) {
+        delete this._shardedEntitiesCache.matches[matchId];
+      }
+
+      await this._writeEntityPatchRemote({
+        subCollection: "matches",
+        entityId: matchId,
+        rtdbUpdates: { [`matches/${matchId}`]: null, updatedAt: now },
+        legacyPatch: {
+          [`matches.${matchId}`]: firebase.firestore.FieldValue.delete(),
+          updatedAt: now
+        },
+        shardedMode: "delete"
+      });
+
+      if (isSharded) {
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._syncPinVaultAndClaims(
+          this.tournamentSlug,
+          this._extractVaultFromNormalized(current, this.tournamentSlug)
+        );
+      }
+    }
+  },
+
+  async updateMatchPins(pinPairs) {
+    this._requireAdmin("cập nhật mã PIN trận đấu");
+    if (!Array.isArray(pinPairs) || pinPairs.length === 0) return;
+    if (this.mode === "firebase" && this.storageLayout === "sharded_v2") {
+      await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+    }
+    const current = this._cloneCurrent();
+    const map = new Map(pinPairs.map((p) => [p.id, this._normalizePinValue(p.pin, false)]));
+    current.matches = current.matches.map((m) => (map.has(m.id) ? { ...m, pin: map.get(m.id) } : m));
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      if (this.storageLayout === "sharded_v2") {
+        await this._syncPinVaultAndClaims(
+          this.tournamentSlug,
+          this._extractVaultFromNormalized(current, this.tournamentSlug)
+        );
+      } else {
+        const now = this.nowServer();
+        const rtdbUpdates = { updatedAt: now };
+        const fsUpdates = { updatedAt: now };
+        pinPairs.forEach(({ id, pin }) => {
+          const clean = this._normalizePinValue(pin, false);
+          rtdbUpdates[`matches/${id}/pin`] = clean;
+          fsUpdates[`matches.${id}.pin`] = clean;
+        });
+        await this._writeEntityPatchRemote({
+          subCollection: "matches",
+          entityId: "",
+          rtdbUpdates,
+          legacyPatch: fsUpdates
+        });
+      }
+    }
+  },
+
+  async setMatchLock(matchId, lockPatch = {}) {
+    return this._applyEntityLockPatch({
+      subCollection: "matches",
+      controlMapKey: "matchLocks",
+      entityId: matchId,
+      lockPatch,
+      adminActionLabel: "mở khóa sửa điểm trận đấu"
+    });
+  },
+
+  async _writeMatchStartHoleRemote(matchId, cleanHole, now) {
+    // Chỉ ghi đúng nhánh con `matches/{matchId}/*` để khớp quyền Caddie trong `database.rules.json`
+    const rtdbUpdates = {
+      [`matches/${matchId}/startHole`]: cleanHole,
+      [`matches/${matchId}/startHoleExplicit`]: true,
+      [`matches/${matchId}/updatedAt`]: now
+    };
+    const shardedPatch = {
+      startHole: cleanHole,
+      startHoleExplicit: true,
+      updatedAt: now
+    };
+    const legacyPatch = {
+      [`matches.${matchId}.startHole`]: cleanHole,
+      [`matches.${matchId}.startHoleExplicit`]: true,
+      updatedAt: now
+    };
+
+    await this._writeEntityPatchRemote({
+      subCollection: "matches",
+      entityId: matchId,
+      rtdbUpdates,
+      shardedPatch,
+      legacyPatch,
+      shardedMode: "update",
+      useOfflineGuard: true
+    });
+  },
+
+  async updateMatchStartHole(matchId, startHole) {
+    const current = this._cloneCurrent();
+    const target = current.matches.find((m) => m.id === matchId);
+    if (!target) return;
+
+    const actor = this._resolveAuditActor();
+    const access = canActorEditScores(current.settings?.resultStatus, actor.role);
+    if (!access.allowed) {
+      throw createAppError(classifyErrorCode(access.code), {
+        legacyCode: access.code,
+        message: access.message,
+        userMessage: access.message,
+        affectsData: false
+      });
+    }
+
+    const now = this.nowServer();
+    const preStats = MatchPlayEngine.evaluateMatch(
+      target,
+      current.settings?.teamAName || "ĐỘI A",
+      current.settings?.teamBName || "ĐỘI B",
+      current.settings
+    );
+    const lockState = MatchPlayEngine.getMatchLockState(target, preStats, current.settings, now);
+    if (lockState.isLocked && !(actor.role === "admin" && lockState.reason === "draft")) {
+      throw createAppError(ERROR_CODES.LOCKED, {
+        legacyCode: "MATCH_LOCKED",
+        message: `MATCH_LOCKED: ${lockState.label}`,
+        userMessage: lockState.label,
+        affectsData: false
+      });
+    }
+
+    const comboId = MatchPlayEngine.resolveCourseCombo(target.day, current.settings, target);
+    const cleanHole = clampHoleForCombo(startHole, comboId);
+    const prevStartHole = target.startHole;
+    const prevExplicit = Boolean(target.startHoleExplicit);
+    const prevUpdatedAt = target.updatedAt || 0;
+    target.startHole = cleanHole;
+    target.startHoleExplicit = true;
+    target.updatedAt = now;
+    this._recordEntityWriteWatermark?.("match", matchId, now);
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      try {
+        await this._writeMatchStartHoleRemote(matchId, cleanHole, now);
+        this._clearOfflineQueueEntry(`mch_sh_${matchId}`);
+      } catch (err) {
+        if (isTransientNetworkError(err)) {
+          this._enqueueOfflineMutation({
+            kind: "match_start_hole",
+            dedupKey: `mch_sh_${matchId}`,
+            matchId,
+            startHole: cleanHole,
+            updatedAt: now
+          });
+          return;
+        }
+        this._clearEntityWriteWatermark?.("match", matchId, now);
+        const latestNow = this._cloneCurrent();
+        const curM = latestNow.matches.find((m) => m.id === matchId);
+        if (curM) {
+          curM.startHole = prevStartHole;
+          curM.startHoleExplicit = prevExplicit;
+          if ((Number(curM.updatedAt) || 0) <= now) {
+            if (prevUpdatedAt) curM.updatedAt = prevUpdatedAt;
+            else delete curM.updatedAt;
+          }
+          const reverted = this.writeLocal(latestNow);
+          this._deliverData(reverted, true);
+        }
+        throw err;
+      }
+    }
+  },
+
+  async _writeMatchHoleRemote(matchId, holeKey, cleanVal, autoStartHole, resetStartHole, nextFinishedAt, now) {
+    // Chỉ ghi đúng nhánh con `matches/{matchId}/*` để khớp quyền Caddie trong `database.rules.json`
+    const nextStart = autoStartHole !== null ? autoStartHole : resetStartHole !== null ? resetStartHole : null;
+    const rtdbUpdates = {
+      [`matches/${matchId}/holes/${holeKey}`]: cleanVal !== null ? cleanVal : null,
+      [`matches/${matchId}/updatedAt`]: now
+    };
+    const fsVal = cleanVal !== null ? cleanVal : firebase.firestore.FieldValue.delete();
+    const shardedPatch = { [`holes.${holeKey}`]: fsVal, updatedAt: now };
+    const legacyPatch = { [`matches.${matchId}.holes.${holeKey}`]: fsVal, updatedAt: now };
+
+    if (nextStart !== null) {
+      rtdbUpdates[`matches/${matchId}/startHole`] = nextStart;
+      shardedPatch.startHole = nextStart;
+      legacyPatch[`matches.${matchId}.startHole`] = nextStart;
+    }
+    if (nextFinishedAt !== undefined) {
+      rtdbUpdates[`matches/${matchId}/finishedAt`] = nextFinishedAt;
+      const fsFin = nextFinishedAt !== null ? nextFinishedAt : firebase.firestore.FieldValue.delete();
+      shardedPatch.finishedAt = fsFin;
+      legacyPatch[`matches.${matchId}.finishedAt`] = fsFin;
+    }
+
+    await this._writeEntityPatchRemote({
+      subCollection: "matches",
+      entityId: matchId,
+      rtdbUpdates,
+      shardedPatch,
+      legacyPatch,
+      shardedMode: "update",
+      useOfflineGuard: true
+    });
+  },
+
+  async setHoleResult(matchId, holeNumber, value, options = {}) {
+    const optimistic = this._cloneCurrent();
+    const target = optimistic.matches.find((m) => m.id === matchId);
+    if (!target) return;
+
+    const actor = this._resolveAuditActor();
+    const access = canActorEditScores(optimistic.settings?.resultStatus, actor.role);
+    if (!access.allowed) {
+      throw createAppError(classifyErrorCode(access.code), {
+        legacyCode: access.code,
+        message: access.message,
+        userMessage: access.message,
+        affectsData: false
+      });
+    }
+
+    const now = this.nowServer();
+    const teamAName = optimistic.settings?.teamAName || "ĐỘI A";
+    const teamBName = optimistic.settings?.teamBName || "ĐỘI B";
+
+    const preStats = MatchPlayEngine.evaluateMatch(target, teamAName, teamBName, optimistic.settings);
+    const lockState = MatchPlayEngine.getMatchLockState(target, preStats, optimistic.settings, now);
+    if (lockState.isLocked && !(actor.role === "admin" && lockState.reason === "draft")) {
+      throw createAppError(ERROR_CODES.LOCKED, {
+        legacyCode: "MATCH_LOCKED",
+        message: `MATCH_LOCKED: ${lockState.label}`,
+        userMessage: lockState.label,
+        affectsData: false
+      });
+    }
+
+    const day = normalizeMatchDay(options.day || target.day);
+    const comboId = MatchPlayEngine.resolveCourseCombo(day, optimistic.settings, target);
+    const holeRange = MatchPlayEngine.getHoleRange(day, optimistic.settings, target);
+
+    const cleanHoleNum = clampHoleForCombo(holeNumber, comboId);
+    const holeKey = String(cleanHoleNum);
+    const prevHoleVal = target.holes?.[holeKey] ?? null;
+    const prevStartHole = target.startHole;
+    const prevFinishedAt = target.finishedAt || null;
+
+    const upper = String(value || "").trim().toUpperCase();
+    let cleanVal = null;
+    if (upper === "A" || upper === "TIGER") cleanVal = "TIGER";
+    else if (upper === "B" || upper === "LION") cleanVal = "LION";
+    else if (upper === "AS" || upper === "TIED") cleanVal = "TIED";
+
+    const modifiesExisting = prevHoleVal !== null && prevHoleVal !== cleanVal;
+    const isAdminCorrection =
+      options.auditSource === "admin_correction" ||
+      (actor.role === "admin" && modifiesExisting && !options.allowAdminWithoutReason);
+
+    let cleanReason = String(options.auditReason || "").trim();
+    if (isAdminCorrection) {
+      const reasonCheck = validateAdminCorrectionReason(cleanReason);
+      if (!reasonCheck.ok) {
+        throw createAppError(ERROR_CODES.VALIDATION, {
+          legacyCode: reasonCheck.code,
+          message: reasonCheck.message,
+          userMessage: reasonCheck.message,
+          affectsData: false
+        });
+      }
+      cleanReason = reasonCheck.reason;
+    }
+
+    const auditEventId = options.auditEventId || generateAuditEventId("aud_mch");
+    const matchPlayers = [...(target.teamAPlayers || []), ...(target.teamBPlayers || [])].map(
+      (p, idx) => ({
+        id: String(p?.id || `p_${idx + 1}`),
+        name: String(p?.name || "")
+      })
+    );
+    const auditPayload = {
+      eventId: auditEventId,
+      entityType: "match",
+      entityId: matchId,
+      scope: "hole",
+      holeNumber: cleanHoleNum,
+      players: matchPlayers,
+      oldValue: prevHoleVal,
+      newValue: cleanVal,
+      actorUid: actor.actorUid,
+      actorLabel: actor.actorLabel,
+      role: actor.role,
+      clientTimestamp: now,
+      source: isAdminCorrection ? "admin_correction" : options.auditSource || "realtime",
+      reason: cleanReason
+    };
+
+    const prevUpdatedAt = target.updatedAt || 0;
+    const autoStartHole =
+      cleanVal !== null && options.autoStartHole && !target.startHoleExplicit
+        ? clampHoleForCombo(options.autoStartHole, comboId)
+        : null;
+    const resetStartHole =
+      cleanVal === null && options.resetAutoStartHole && !target.startHoleExplicit ? holeRange.min : null;
+
+    let nextFinishedAt = undefined;
+    if (!target.holes) target.holes = {};
+    if (cleanVal) {
+      target.holes[holeKey] = cleanVal;
+      if (autoStartHole !== null) target.startHole = autoStartHole;
+    } else {
+      delete target.holes[holeKey];
+      if (resetStartHole !== null) target.startHole = resetStartHole;
+    }
+
+    const postStats = MatchPlayEngine.evaluateMatch(target, teamAName, teamBName, optimistic.settings);
+    // VÁ LỖI RESET BỘ ĐẾM 60 GIÂY VÔ HẠN: chỉ gắn `finishedAt` lần đầu khi trận vừa chạm trạng thái kết thúc!
+    if (postStats.isFinished) {
+      if (!target.finishedAt) {
+        nextFinishedAt = now;
+        target.finishedAt = now;
+      }
+    } else if (target.finishedAt) {
+      nextFinishedAt = null;
+      target.finishedAt = null;
+    }
+
+    target.updatedAt = now;
+    this._recordEntityWriteWatermark?.("match", matchId, now);
+    const savedLocal = this.writeLocal(optimistic);
+    this._deliverData(savedLocal);
+
+    if (this.mode === "firebase") {
+      const holeDedupKey = `mch_${matchId}_h_${holeKey}`;
+      try {
+        await this._writeMatchHoleRemote(
+          matchId,
+          holeKey,
+          cleanVal,
+          autoStartHole,
+          resetStartHole,
+          nextFinishedAt,
+          now
+        );
+        this._clearOfflineQueueEntry(holeDedupKey);
+      } catch (err) {
+        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && this.rtdbRef) {
+          const switched = await this._tryAutoFailoverToRtdb();
+          if (switched) {
+            await this._writeMatchHoleRemote(
+              matchId,
+              holeKey,
+              cleanVal,
+              autoStartHole,
+              resetStartHole,
+              nextFinishedAt,
+              now
+            );
+            this._clearOfflineQueueEntry(holeDedupKey);
+            const auditRes = hasScoreValueChanged(prevHoleVal, cleanVal)
+              ? await this.recordAuditEvent(auditPayload)
+              : null;
+            return {
+              queuedOffline: false,
+              auditOk: auditRes ? auditRes.ok : true,
+              auditWarning: auditRes ? !auditRes.ok : false,
+              auditError: auditRes?.errorCode || "",
+              auditEventId
+            };
+          }
+        }
+
+        if (isTransientNetworkError(err)) {
+          this._enqueueOfflineMutation({
+            kind: "match_hole",
+            dedupKey: holeDedupKey,
+            matchId,
+            holeNumber: cleanHoleNum,
+            cleanVal,
+            autoStartHole,
+            resetStartHole,
+            nextFinishedAt,
+            updatedAt: now,
+            options,
+            auditMeta: auditPayload
+          });
+          return { queuedOffline: true, auditEventId };
+        }
+
+        // Rollback phẫu thuật đúng 1 hố `holeKey`
+        this._clearEntityWriteWatermark?.("match", matchId, now);
+        const latestNow = this._cloneCurrent();
+        const curM = latestNow.matches.find((m) => m.id === matchId);
+        if (curM) {
+          if (!curM.holes) curM.holes = {};
+          if (prevHoleVal) curM.holes[holeKey] = prevHoleVal;
+          else delete curM.holes[holeKey];
+          if ((autoStartHole !== null || resetStartHole !== null) && !curM.startHoleExplicit) {
+            curM.startHole = prevStartHole;
+          }
+          if (nextFinishedAt !== undefined && (curM.finishedAt || null) === nextFinishedAt) {
+            curM.finishedAt = prevFinishedAt;
+          }
+          if ((Number(curM.updatedAt) || 0) <= now) {
+            if (prevUpdatedAt) curM.updatedAt = prevUpdatedAt;
+            else delete curM.updatedAt;
+          }
+          const reverted = this.writeLocal(latestNow);
+          this._deliverData(reverted, true);
+        }
+        throw err;
+      }
+    }
+
+    const auditRes = hasScoreValueChanged(prevHoleVal, cleanVal)
+      ? await this.recordAuditEvent(auditPayload)
+      : null;
+    return {
+      queuedOffline: false,
+      auditOk: auditRes ? auditRes.ok : true,
+      auditWarning: auditRes ? !auditRes.ok : false,
+      auditError: auditRes?.errorCode || "",
+      auditEventId
+    };
+  },
+
+  async adminCorrectMatchHole(matchId, holeNumber, value, reason, options = {}) {
+    this._requireAdmin("chỉnh sửa điểm trận đấu (Admin Correction)");
+    const check = validateAdminCorrectionReason(reason);
+    if (!check.ok) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        legacyCode: check.code,
+        message: check.message,
+        userMessage: check.message,
+        affectsData: false
+      });
+    }
+    return this.setHoleResult(matchId, holeNumber, value, {
+      ...options,
+      auditSource: "admin_correction",
+      auditReason: check.reason
+    });
+  }
+};

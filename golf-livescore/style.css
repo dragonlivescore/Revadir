@@ -1,0 +1,743 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   DRAGON GOLF LINKS — UNIVERSAL GOLF LIVE SCORE FRAMEWORK
+   Supports Stroke Play (Net HDC, System 36, Stableford) & Match Play
+   ========================================================================== */
+
+:root {
+  --dragon-green: #006837;
+  --dragon-emerald: #047857;
+  --dragon-deep: #041512;
+  --dragon-gold: #eab308;
+  --team-a: #ea580c;
+  --team-a-dark: #111827;
+  --team-a-soft: rgba(234, 88, 12, 0.14);
+  --team-a-border: rgba(234, 88, 12, 0.4);
+  --team-b: #1e3a8a;
+  --team-b-accent: #eab308;
+  --team-b-soft: rgba(30, 58, 138, 0.14);
+  --team-b-border: rgba(30, 58, 138, 0.4);
+  --gold: #eab308;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-family: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: clip;
+}
+
+body {
+  background-color: #f1f5f9;
+  color: #0f172a;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dragon Golf Links Championship Broadcast Hero Background */
+.hero-broadcast {
+  position: relative;
+  background-color: #051311;
+  background-image:
+    radial-gradient(circle at 14% 18%, rgba(4, 120, 87, 0.36), transparent 46%),
+    radial-gradient(circle at 86% 22%, rgba(16, 185, 129, 0.18), transparent 44%),
+    radial-gradient(circle at 50% 0%, rgba(234, 179, 8, 0.16), transparent 40%),
+    linear-gradient(160deg, #041210 0%, #071e1a 48%, #061018 100%);
+}
+
+.dragon-navbar {
+  background: linear-gradient(90deg, rgba(4, 19, 16, 0.97) 0%, rgba(6, 24, 21, 0.96) 55%, rgba(6, 15, 24, 0.97) 100%);
+  border-bottom: 1px solid rgba(52, 211, 153, 0.22);
+}
+
+.dragon-logo-card {
+  background: #ffffff;
+  box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 0 0 1.5px rgba(52, 211, 153, 0.45);
+}
+
+.dragon-corner-credit {
+  background: rgba(6, 20, 17, 0.78);
+  color: rgba(226, 232, 240, 0.92);
+  border: 1px solid rgba(52, 211, 153, 0.26);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.35);
+}
+
+body.tv-mode .dragon-corner-credit {
+  background: rgba(4, 18, 15, 0.88);
+  border-color: rgba(234, 179, 8, 0.35);
+}
+
+.turf-grid::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.turf-grid > * {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.35);
+  }
+}
+
+.live-dot {
+  animation: livePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes scoreFlash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.8);
+    border-color: #eab308;
+  }
+  45% {
+    box-shadow: 0 0 0 8px rgba(234, 179, 8, 0.14);
+    border-color: #facc15;
+  }
+  100% {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  }
+}
+
+.match-flash {
+  animation: scoreFlash 1.5s ease-out;
+}
+
+.match-card {
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.match-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.14);
+}
+
+/* Dynamic Team Color Utilities */
+.bg-team-a { background-color: var(--team-a); }
+.bg-team-b { background-color: var(--team-b); }
+.text-team-a { color: var(--team-a); }
+.text-team-b { color: var(--team-b); }
+.border-team-a { border-color: var(--team-a); }
+.border-team-b { border-color: var(--team-b); }
+.bg-team-a-soft { background-color: var(--team-a-soft); }
+.bg-team-b-soft { background-color: var(--team-b-soft); }
+
+.badge-tiger {
+  background: linear-gradient(135deg, var(--team-a) 0%, #c2410c 100%);
+  color: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.35);
+}
+
+.badge-lion {
+  background: linear-gradient(135deg, var(--team-b) 0%, #172554 100%);
+  color: #fef08a;
+  border: 1px solid rgba(234, 179, 8, 0.55);
+}
+
+/* ==========================================================================
+   STANDARD GOLF SCORECARD SYMBOLS (EAGLE, BIRDIE, PAR, BOGEY, DOUBLE+)
+   ========================================================================== */
+.golf-sym-eagle,
+.golf-sym-birdie,
+.golf-sym-par,
+.golf-sym-bogey,
+.golf-sym-double {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Eagle / Albatross: Double Orange/Gold Circle */
+.golf-sym-eagle {
+  border-radius: 9999px;
+  background-color: #fff7ed;
+  color: #c2410c;
+  border: 2px solid #ea580c;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #f59e0b;
+}
+
+/* Birdie: Red Circle */
+.golf-sym-birdie {
+  border-radius: 9999px;
+  background-color: #fef2f2;
+  color: #dc2626;
+  border: 2px solid #dc2626;
+}
+
+/* Par: Clean neutral */
+.golf-sym-par {
+  border-radius: 6px;
+  color: #0f172a;
+  font-weight: 800;
+}
+
+/* Bogey: Single Blue Square */
+.golf-sym-bogey {
+  border-radius: 5px;
+  background-color: #eff6ff;
+  color: #1d4ed8;
+  border: 2px solid #2563eb;
+}
+
+/* Double Bogey+: Double Blue/Navy Square */
+.golf-sym-double {
+  border-radius: 5px;
+  background-color: #eff6ff;
+  color: #1e3a8a;
+  border: 2px solid #1e3a8a;
+  box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px #1e3a8a;
+}
+
+/* Caddie outdoor-friendly tactile buttons (mobile-optimized height >= 56px) */
+.caddie-btn-grid {
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.86fr) minmax(0, 1.32fr) minmax(56px, 0.68fr);
+}
+
+.caddie-btn {
+  min-height: 56px;
+  touch-action: manipulation;
+  user-select: none;
+  transition: transform 0.08s ease, box-shadow 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.caddie-stroke-quick {
+  min-height: 38px;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+/* Mask PIN characters visually without type="password" to prevent Chrome Save Password popup */
+.pin-masked-input {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+
+.pin-masked-input::placeholder {
+  -webkit-text-security: none;
+  text-security: none;
+}
+
+.pin-visibility-btn {
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.pin-visibility-btn:active {
+  transform: translateY(-50%) scale(0.92);
+}
+
+.caddie-btn:active:not(:disabled),
+.caddie-stroke-quick:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.caddie-btn:disabled,
+.caddie-stroke-quick:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.hole-card-active {
+  border-color: #ea580c !important;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.16), 0 8px 20px -6px rgba(15, 23, 42, 0.14);
+}
+
+.hole-card-editing {
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18), 0 8px 18px -6px rgba(15, 23, 42, 0.12);
+}
+
+.hole-card-locked {
+  background-color: #f8fafc;
+  opacity: 0.65;
+}
+
+/* Soft Hole Lock: làm nhạt rõ rệt phần thân nhập điểm chống chạm nhầm nhưng vẫn giữ rõ số đã lưu */
+.hole-body-soft-locked {
+  opacity: 0.55;
+  filter: grayscale(25%);
+  pointer-events: none;
+  user-select: none;
+}
+
+.hole-body-soft-locked button:disabled,
+.hole-body-soft-locked .caddie-btn:disabled,
+.hole-body-soft-locked .caddie-stroke-quick:disabled {
+  opacity: 1 !important;
+}
+
+.hole-pill {
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.hole-pill:active {
+  transform: scale(0.92);
+}
+
+/* ==========================================================================
+   TV BIG SCREEN BROADCAST MODE (MATCH PLAY & STROKE PLAY)
+   ========================================================================== */
+body.tv-mode {
+  background-color: #060d18;
+  color: #f8fafc;
+}
+
+body.tv-mode .tv-hide {
+  display: none !important;
+}
+
+body.tv-mode #leaderboard-matchplay-section,
+body.tv-mode #leaderboard-strokeplay-section {
+  max-width: 100% !important;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+
+/* TV Mode luôn ưu tiên hiển thị bảng 9 cột rộng thay vì thẻ mobile */
+body.tv-mode .stroke-desktop-table {
+  display: block !important;
+}
+
+body.tv-mode .stroke-mobile-list {
+  display: none !important;
+}
+
+/* Chống tràn ngang bộ lọc Đấu Gậy trên màn hình điện thoại dọc (360px - 430px) */
+@media (max-width: 767px) {
+  #stroke-division-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  #stroke-division-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  #stroke-status-filters,
+  #stroke-course-filters {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  #stroke-search-input {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+body.tv-mode #matches-grid {
+  grid-template-columns: repeat(auto-fill, minmax(410px, 1fr));
+  gap: 0.9rem;
+}
+
+body.tv-mode .match-card {
+  background-color: #0d1a2d;
+  border-color: rgba(255, 255, 255, 0.13);
+  color: #f8fafc;
+}
+
+body.tv-mode .match-card:hover {
+  border-color: rgba(234, 179, 8, 0.6);
+}
+
+body.tv-mode .tv-subtext {
+  color: #94a3b8 !important;
+}
+
+body.tv-mode .tv-divider {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+body.tv-mode .tv-pill-bg {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #e2e8f0 !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+body.tv-mode .tv-bar-bg {
+  background-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+body.tv-mode .tv-section-title {
+  color: #f8fafc !important;
+}
+
+body.tv-mode .tv-under-par {
+  color: #fb7185 !important;
+}
+
+body.tv-mode .tv-even-par {
+  color: #34d399 !important;
+}
+
+body.tv-mode .tv-surface {
+  background-color: #0d1a2d !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #e2e8f0 !important;
+}
+
+body.tv-mode tbody tr:hover {
+  background-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+body.tv-mode .tv-tiger-label {
+  color: #fb923c !important;
+}
+
+body.tv-mode .tv-lion-label {
+  color: #fcd34d !important;
+}
+
+@keyframes modalFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-panel {
+  animation: modalFadeIn 0.18s ease-out;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 16px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.toast-animate {
+  animation: toastIn 0.2s ease-out;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes spinOnce {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin-once {
+  animation: spinOnce 0.65s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ==========================================================================
+   CADDIE OVERLAYS (BOTTOM SHEET & MISSING-HOLE BANNER)
+   ========================================================================== */
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.caddie-sheet-panel {
+  animation: sheetSlideUp 0.16s ease-out;
+}
+
+.caddie-missing-banner {
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+  animation: toastIn 0.2s ease-out;
+}
+
+/* ==========================================================================
+   POCKET GUARD OVERLAY (CHỐNG CHẠM NHẦM TRONG TÚI)
+   ========================================================================== */
+.pocket-guard-overlay {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.pocket-guard-hold-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.pocket-guard-hold-btn.is-holding {
+  background-color: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.85);
+  transform: scale(0.97);
+}
+
+/* ==========================================================================
+   CADDIE UI V2 — STROKE PLAY KEYPAD & HIGH-CONTRAST GOLF NOTATIONS (4.4 / 4.6)
+   ========================================================================== */
+.caddie-v2-entry-wrap {
+  padding-bottom: calc(var(--caddie-dock-h, 160px) + 12px + env(safe-area-inset-bottom, 0px));
+}
+
+.caddie-v2-player-row {
+  min-height: 54px;
+  scroll-margin-bottom: calc(var(--caddie-dock-h, 160px) + 16px);
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.caddie-v2-soft-locked {
+  opacity: 0.78;
+}
+
+.caddie-v2-key {
+  min-height: 50px;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#caddie-v2-keypad-dock {
+  max-height: 42dvh;
+  overflow-y: auto;
+}
+
+.caddie-hold-clear-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.caddie-hold-clear-btn.is-holding-clear {
+  border-color: #fb7185;
+  color: #ffffff;
+}
+
+/* Đẩy Toast & Banner hố sót lên phía trên bàn phím cố định ở UI v2 */
+body.caddie-v2-active #toast {
+  bottom: calc(var(--caddie-dock-h, 160px) + 8px + env(safe-area-inset-bottom, 0px));
+}
+
+body.caddie-v2-active .caddie-missing-banner {
+  bottom: calc(var(--caddie-dock-h, 160px) + 8px + env(safe-area-inset-bottom, 0px));
+}
+
+body.caddie-v2-active #caddie-footer-credit {
+  display: none;
+}
+
+body.caddie-v2-active #caddie-finished-banner {
+  padding: 0.45rem 0.65rem;
+  margin-bottom: 0.4rem;
+  border-width: 1px;
+  border-radius: 0.75rem;
+}
+
+body.caddie-v2-active #caddie-finished-banner > div {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+body.caddie-v2-active #caddie-finished-banner > div > div:first-child {
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.875rem;
+  border-radius: 0.5rem;
+}
+
+body.caddie-v2-active #caddie-finished-title {
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+/* Ký hiệu thẻ điểm golf chuẩn kích thước lớn — phân biệt bằng hình học (không phụ thuộc màu) */
+.caddie-v2-score-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* <= -2 (Eagle / Albatross / Hole-in-one): Hai vòng tròn */
+.caddie-sym-eagle {
+  border-radius: 9999px;
+  background-color: #fff7ed;
+  color: #9a3412;
+  border: 2.5px solid #c2410c;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4.5px #ea580c;
+}
+
+/* -1 (Birdie): Một vòng tròn */
+.caddie-sym-birdie {
+  border-radius: 9999px;
+  background-color: #fef2f2;
+  color: #991b1b;
+  border: 2.5px solid #dc2626;
+}
+
+/* 0 (Par): Không viền */
+.caddie-sym-par {
+  border-radius: 8px;
+  background-color: transparent;
+  color: #0f172a;
+  border: 2px solid transparent;
+}
+
+/* +1 (Bogey): Một ô vuông */
+.caddie-sym-bogey {
+  border-radius: 6px;
+  background-color: #eff6ff;
+  color: #1e3a8a;
+  border: 2.5px solid #1d4ed8;
+}
+
+/* >= +2 (Double+): Hai ô vuông */
+.caddie-sym-double {
+  border-radius: 6px;
+  background-color: #e0e7ff;
+  color: #0f172a;
+  border: 2.5px solid #1e3a8a;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4.5px #0f172a;
+}
+
+/* Ô chưa nhập điểm */
+.caddie-sym-empty {
+  border-radius: 10px;
+  background-color: #f8fafc;
+  color: #64748b;
+  border: 2px dashed #94a3b8;
+}
+
+/* Thẻ điểm dạng lưới gọn (Phần 2) — 2 khối OUT/IN xếp chồng, không tràn ngang ở 360px */
+.caddie-grid-block {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 26px repeat(9, minmax(0, 1fr)) 32px 40px;
+}
+
+.caddie-grid-score-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  border-width: 1.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Trong thẻ điểm gọn, dùng outline mảnh thay box-shadow để vòng/ô đôi không tràn sang ô kế bên */
+.caddie-grid-score-box.caddie-sym-eagle {
+  outline: 1.5px solid #ea580c;
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+.caddie-grid-score-box.caddie-sym-double {
+  outline: 1.5px solid #0f172a;
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+@media (min-width: 390px) {
+  .caddie-grid-score-box {
+    width: 26px;
+    height: 26px;
+    font-size: 13px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .caddie-grid-score-box {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+}
+
+/* Safe-area top cho chế độ PWA standalone (black-translucent status bar trên iOS) */
+#view-caddie > .sticky,
+#main-navbar,
+#view-portal > header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Chế độ chốt điểm xoay ngang (22 cột trọn một hàng) */
+.caddie-landscape-grid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 28px repeat(9, minmax(0, 1fr)) 40px repeat(9, minmax(0, 1fr)) 40px 44px;
+}
+
+.caddie-landscape-row {
+  min-height: clamp(40px, calc((100dvh - 100px) / var(--n-players, 4)), 56px);
+}
+
+body.caddie-landscape-open #toast {
+  bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+.caddie-grid-empty-box {
+  border-radius: 8px;
+  background-color: #fef3c7;
+  color: #92400e;
+  border: 1.5px dashed #d97706;
+}
+
+.caddie-grid-legend-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}

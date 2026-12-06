@@ -1,0 +1,912 @@
+/**
+ * Định tuyến URL đa giải đấu, Portal, đồng bộ dữ liệu, điều hướng view & bộ lọc Leaderboard.
+ */
+
+import { MatchPlayEngine } from "../engines/match-play-engine.js";
+import { StrokePlayEngine, isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { DataService, sanitizeTournamentSlug, formatDateRangeVN } from "../services/data-service.js";
+import { LeaderboardUI } from "../ui/leaderboard-ui.js";
+import { CaddieUI } from "../ui/caddie-ui.js";
+import { syncCaddieUiFlagFromUrl } from "../ui/caddie/ui-flag.js";
+import { closeActiveCaddieSheet, hideMissingHolesBanner } from "../ui/caddie/bottom-sheet.js";
+import { PocketGuard } from "../ui/caddie/pocket-guard.js";
+import { escapeHtml, escapeJsStr, sanitizeHexColor, hexToRgbaSafe } from "../utils/dom.js";
+import {
+  SYSTEM_ADMIN_SESSION_KEY,
+  getAdminUI,
+  loadAdminUI,
+  getFormatShortBadge,
+  setElText,
+  toggleElHidden
+} from "./helpers.js";
+import { ERROR_CODES, formatErrorForCaddie, normalizeError } from "../utils/errors.js";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("navigation");
+
+export const navigationMixin = {
+  _restoreSystemAdminSession() {
+    // Ở chế độ Firebase, trạng thái System Admin CHỈ được cấp từ phiên Firebase Auth thật (không tin sessionStorage!).
+    if (DataService.mode === "firebase") {
+      return;
+    }
+    try {
+      const raw = sessionStorage.getItem(SYSTEM_ADMIN_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.loggedIn === true) {
+          this.state.systemAdminLoggedIn = true;
+          this.state.systemAdminUsername = String(parsed.username || "admin");
+          this.state.adminUnlocked = true;
+        }
+      }
+    } catch (e) {}
+  },
+
+  _saveSystemAdminSession(username) {
+    this.state.systemAdminLoggedIn = true;
+    this.state.systemAdminUsername = String(username || "admin");
+    this.state.adminUnlocked = true;
+    DataService.setClientContext({ adminUnlocked: true });
+    if (DataService.mode !== "firebase") {
+      try {
+        sessionStorage.setItem(
+          SYSTEM_ADMIN_SESSION_KEY,
+          JSON.stringify({
+            loggedIn: true,
+            username: this.state.systemAdminUsername,
+            at: Date.now()
+          })
+        );
+      } catch (e) {}
+    }
+  },
+
+  _clearSystemAdminSession() {
+    this.state.systemAdminLoggedIn = false;
+    this.state.systemAdminUsername = "admin";
+    this.state.adminUnlocked = false;
+    DataService.setClientContext({ adminUnlocked: false });
+    try {
+      sessionStorage.removeItem(SYSTEM_ADMIN_SESSION_KEY);
+    } catch (e) {}
+  },
+
+  getRouteSlugFromLocation() {
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      const querySlug = sanitizeTournamentSlug(params.get("t"));
+      if (querySlug) return querySlug;
+
+      const rawPath = String(window.location.pathname || "").replace(/^\/+|\/+$/g, "");
+      if (!rawPath || rawPath.toLowerCase() === "index.html") return "";
+      const firstSegment = rawPath.split("/")[0];
+      return sanitizeTournamentSlug(decodeURIComponent(firstSegment));
+    } catch (e) {
+      return "";
+    }
+  },
+
+  handleRouteChange() {
+    syncCaddieUiFlagFromUrl();
+    const params = new URLSearchParams(window.location.search || "");
+    const urlPin = params.get("pin");
+    this._pendingUrlPin = urlPin ? urlPin.trim().toUpperCase() : null;
+
+    const slug = this.getRouteSlugFromLocation();
+
+    if (!slug) {
+      DataService.disconnectTournament();
+      this._caddieResumeAttemptedForSlug = "";
+      this.state.currentSlug = "";
+      this.state.notFoundSlug = "";
+      this.state.tournament = null;
+      this.state.evaluation = null;
+      this.state.activeCaddieMatchId = null;
+      this.state.activeCaddieFlightId = null;
+      this.state.caddieSoftUnlockedHoles = {};
+
+      if (window.location.hash === "#dashboard" && this.state.systemAdminLoggedIn) {
+        this.navigate("dashboard");
+        this.refreshSystemDashboard();
+      } else {
+        this.navigate("portal");
+        this.loadPortalTournaments();
+      }
+      return;
+    }
+
+    // Chuẩn hóa bỏ dấu `/` ở cuối `/<slug>/` để các đường dẫn tương đối luôn ổn định
+    const rawPath = String(window.location.pathname || "");
+    if (rawPath.length > 1 && rawPath.endsWith("/") && window.history?.replaceState) {
+      window.history.replaceState(
+        { slug },
+        "",
+        `/${encodeURIComponent(slug)}${window.location.search || ""}${window.location.hash || ""}`
+      );
+    }
+
+    const rawHash = String(window.location.hash || "");
+    let targetView = "leaderboard";
+    if (rawHash === "#score-entry" || rawHash.startsWith("#score-entry/")) {
+      targetView = "score-entry";
+      const hashTail = rawHash.startsWith("#score-entry/") ? rawHash.slice("#score-entry/".length) : "";
+      try {
+        this._pendingScoreEntryFlightId = hashTail ? decodeURIComponent(hashTail) : "";
+      } catch {
+        this._pendingScoreEntryFlightId = hashTail;
+      }
+    } else {
+      this._pendingScoreEntryFlightId = "";
+    }
+
+    this.openTournamentSlug(slug, { pushHistory: false, targetView });
+  },
+
+  openTournamentSlug(slug, { pushHistory = true, targetView = "leaderboard" } = {}) {
+    const cleanSlug = sanitizeTournamentSlug(slug);
+    if (!cleanSlug) {
+      this.navigateToPortal();
+      return;
+    }
+
+    if (pushHistory && window.history?.pushState) {
+      const targetPath = `/${encodeURIComponent(cleanSlug)}`;
+      if (window.location.pathname !== targetPath || window.location.search || window.location.hash) {
+        window.history.pushState({ slug: cleanSlug }, "", targetPath);
+      }
+    }
+
+    this.flushAllPendingCaddieDrafts();
+    this.clearCaddieLockTimer();
+    this._clearPeriodicBackupTimer();
+
+    if (!this.state.systemAdminLoggedIn) {
+      this.state.adminUnlocked = false;
+    }
+
+    this._pendingOpenViewAfterLoad =
+      targetView === "admin" || targetView === "score-entry" ? targetView : "leaderboard";
+    if (this.state.scoreEntry) {
+      this.state.scoreEntry.open = false;
+      this.state.scoreEntry.dirty = false;
+    }
+    this._caddieResumeAttemptedForSlug = "";
+    this.state.currentSlug = cleanSlug;
+    this._loadPersistedCaddieDrafts(cleanSlug);
+    this.state.notFoundSlug = "";
+    this.state.tournament = null;
+    this.state.evaluation = null;
+    this.state.prevItemSignatures = {};
+    this.state.activeCaddieMatchId = null;
+    this.state.activeCaddieFlightId = null;
+    this.state.caddieSoftUnlockedHoles = {};
+    this.state.serverBackups = [];
+    this.state.serverBackupsLoadedOnce = false;
+    this._initializedDefaultDayTab = false;
+    LeaderboardUI.resetRenderCache?.();
+
+    setElText("loading-slug-text", `Đang tải giải đấu "/${cleanSlug}"...`);
+    this.navigate("loading");
+
+    DataService.connectTournament(cleanSlug, {
+      onData: (tournamentData) => this.handleDataUpdate(tournamentData),
+      onNotFound: (missingSlug) => this.handleTournamentNotFound(missingSlug),
+      onConnectionChange: (connInfo) => this.handleConnectionUpdate(connInfo),
+      onStatsChange: () => {
+        if (this.state.view === "admin" || this.state.engineModalOpen) {
+          getAdminUI()?.renderEngineControlUI(this);
+        }
+        if (this.state.view === "admin" || this.state.opsDashboardOpen) {
+          this._safeRenderOpsDashboard?.();
+        }
+      },
+      onPresenceChange: () => {
+        if (this.state.view === "admin" || this.state.engineModalOpen) {
+          getAdminUI()?.renderPresenceBadge(this);
+          if (this.state.engineModalOpen) {
+            getAdminUI()?.renderEngineControlUI(this);
+          }
+        }
+        if (this.state.view === "admin" || this.state.opsDashboardOpen) {
+          this._safeRenderOpsDashboard?.();
+        }
+      },
+      onOfflineMutationRejected: ({ op, errorCode, standardCode, errorMessage }) => {
+        const holeLabel =
+          op?.holeNumber !== undefined && op?.holeNumber !== null
+            ? `Hố ${op.holeNumber}`
+            : op?.kind?.includes("start_hole")
+              ? "Hố xuất phát"
+              : "Điểm chờ gửi";
+        const norm = normalizeError({ code: standardCode || errorCode, message: errorMessage });
+        log.userActionRequired("Offline mutation rejected by server", {
+          code: norm.code,
+          userMessage: norm.caddieMessage,
+          affectsData: true,
+          retryable: false,
+          details: { holeLabel, kind: op?.kind || "" }
+        });
+        const reasonText =
+          norm.code === ERROR_CODES.RESULT_OFFICIAL_LOCKED
+            ? "kết quả đã chốt CHÍNH THỨC"
+            : norm.code === ERROR_CODES.TOURNAMENT_ARCHIVED
+              ? "giải đấu đã đóng (ARCHIVED)"
+              : norm.code === ERROR_CODES.PERMISSION_DENIED
+                ? "hết quyền ghi trên máy chủ"
+                : "bảng điểm đã khóa";
+        this.showToast(
+          `⚠️ ${holeLabel} bị máy chủ từ chối (${reasonText}) — đã hoàn tác về bản xác nhận!`
+        );
+        if (this.state.view === "caddie") {
+          DataService.manualRefresh().catch(() => {});
+        }
+        if (this.state.view === "admin" || this.state.opsDashboardOpen) {
+          this._safeRenderOpsDashboard?.();
+        }
+      },
+      onStorageError: () => {
+        const now = Date.now();
+        if (!this._lastStorageWarnAt || now - this._lastStorageWarnAt > 15000) {
+          this._lastStorageWarnAt = now;
+          this.showToast("⚠️ Bộ nhớ trình duyệt bị đầy — vui lòng giữ sóng ổn định để điểm lưu trực tiếp lên máy chủ!");
+        }
+      },
+      onAutoFailover: (newEngine) => {
+        this.showToast(
+          newEngine === "firestore"
+            ? "⚡ Firebase RTDB gặp sự cố — Đã tự động chuyển nóng sang Cloud Firestore dự phòng an toàn!"
+            : "⚡ Cloud Firestore chạm giới hạn đọc ngày — Đã tự động chuyển nóng sang Firebase Realtime DB an toàn!"
+        );
+        getAdminUI()?.renderEngineControlUI(this);
+        if (this.state.view === "admin" || this.state.opsDashboardOpen) {
+          this._safeRenderOpsDashboard?.();
+        }
+      },
+      onAuditWriteWarning: (warn) => {
+        const msg = warn?.queuedForRetry
+          ? "⚠️ Điểm đã lưu nhưng Audit Log tạm thời chưa gửi được (đã xếp hàng gửi lại)!"
+          : `⚠️ CẢNH BÁO AUDIT LOG: ${warn?.errorMessage || "Không thể ghi lịch sử thay đổi điểm lên máy chủ!"}`;
+        this.showToast(msg);
+        if (this.state.view === "admin" || this.state.auditModalOpen) {
+          this._safeRenderAuditModal?.();
+        }
+      }
+    });
+  },
+
+  handleTournamentNotFound(missingSlug) {
+    const clean = String(missingSlug || this.state.currentSlug || "").trim();
+    this.state.notFoundSlug = clean;
+    this.state.tournament = null;
+    this.state.evaluation = null;
+    document.title = `Chưa tìm thấy giải đấu • Dragon Golf Links`;
+    setElText("not-found-slug-title", clean ? `Không tìm thấy giải đấu "/${clean}"` : "Không tìm thấy giải đấu");
+    setElText(
+      "not-found-slug-desc",
+      clean
+        ? `Giải đấu tại đường dẫn "/${clean}" chưa được khởi tạo trên máy chủ hoặc đã thay đổi. Vui lòng kiểm tra lại link từ Ban Tổ Chức hoặc quay về Trang chủ.`
+        : "Đường dẫn giải đấu không tồn tại trên hệ thống. Vui lòng quay về Trang chủ."
+    );
+    this.navigate("not-found");
+  },
+
+  async navigateToPortal() {
+    if (this.hasUnsavedScoreEntryWork?.()) {
+      const ok = await this.showConfirmDialog?.({
+        title: "Còn thay đổi chưa lưu",
+        message: "Trang Nhập Điểm Tay đang có điểm/thông tin CHƯA LƯU. Bạn có muốn rời giải đấu và bỏ các thay đổi này?",
+        confirmText: "Rời đi & bỏ nháp",
+        cancelText: "Ở lại",
+        tone: "amber",
+        icon: "⚠️"
+      });
+      if (!ok) return;
+    }
+    if (this.state.scoreEntry) {
+      this.state.scoreEntry.open = false;
+      this.state.scoreEntry.dirty = false;
+    }
+    this.flushAllPendingCaddieDrafts();
+    this.clearCaddieLockTimer();
+    this._clearPeriodicBackupTimer();
+    this.closeOpsDashboard?.();
+    this.closeAuditModal?.();
+    DataService.disconnectTournament();
+
+    this.state.currentSlug = "";
+    this.state.notFoundSlug = "";
+    this.state.tournament = null;
+    this.state.evaluation = null;
+    this.state.activeCaddieMatchId = null;
+    this.state.activeCaddieFlightId = null;
+    this.state.caddieSoftUnlockedHoles = {};
+    this._pendingUrlPin = null;
+
+    if (window.history?.pushState && (window.location.pathname !== "/" || window.location.search || window.location.hash)) {
+      window.history.pushState({}, "", "/");
+    }
+
+    document.title = "Dragon Golf Links • Hệ Thống Live Score";
+    this.navigate("portal");
+    this.loadPortalTournaments();
+  },
+
+  async loadPortalTournaments() {
+    this.state.portalLoading = true;
+    this.renderPortalAuthButtons();
+    toggleElHidden("portal-public-loading", false);
+    toggleElHidden("portal-public-empty", true);
+
+    try {
+      const list = await DataService.loadTournamentsIndex();
+      this.state.tournamentsIndex = Array.isArray(list) ? list : [];
+    } catch (err) {
+      log.logError(err, { details: { action: "loadPortalTournaments" } });
+      this.state.tournamentsIndex = [];
+    } finally {
+      this.state.portalLoading = false;
+      toggleElHidden("portal-public-loading", true);
+      this.renderPortalPublicTournaments();
+    }
+  },
+
+  async refreshPortalTournaments() {
+    await this.loadPortalTournaments();
+    this.showToast("Đã cập nhật danh sách giải đấu công khai!");
+  },
+
+  renderPortalAuthButtons() {
+    const loggedIn = Boolean(this.state.systemAdminLoggedIn);
+    toggleElHidden("btn-portal-login", loggedIn);
+    toggleElHidden("btn-portal-dashboard", !loggedIn);
+    toggleElHidden("btn-portal-logout", !loggedIn);
+  },
+
+  renderPortalPublicTournaments() {
+    this.renderPortalAuthButtons();
+    const listEl = document.getElementById("portal-public-list");
+    if (!listEl) return;
+
+    // Chỉ hiển thị các giải được bật isPublicOnPortal === true
+    const publicList = (this.state.tournamentsIndex || []).filter((t) => t && t.isPublicOnPortal === true);
+
+    if (publicList.length === 0) {
+      listEl.innerHTML = "";
+      toggleElHidden("portal-public-empty", false);
+      return;
+    }
+
+    toggleElHidden("portal-public-empty", true);
+    listEl.innerHTML = publicList
+      .map((item) => {
+        const safeSlug = escapeJsStr(item.slug);
+        const combos = (item.activeCourseCombos || [item.courseCombo || "AB"]).map((c) => `Sân ${c}`).join(" + ");
+        const fmtBadge = getFormatShortBadge(item.formatType);
+        return `
+          <article onclick="App.openTournamentSlug('${safeSlug}')" class="cursor-pointer group bg-white rounded-2xl border border-slate-200 hover:border-emerald-500 shadow-xs hover:shadow-lg transition p-5 flex flex-col justify-between gap-4">
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span>
+                  <span>${escapeHtml(fmtBadge)}</span>
+                </span>
+                <span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-black">
+                  ⛳ ${escapeHtml(combos)}
+                </span>
+              </div>
+              <div>
+                <h3 class="text-base sm:text-lg font-black text-slate-900 group-hover:text-emerald-800 transition leading-snug">
+                  ${escapeHtml(item.name)}
+                </h3>
+                ${
+                  item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate)
+                    ? `<div class="text-[11px] font-bold text-emerald-700 mt-1">📅 ${escapeHtml(item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate))}</div>`
+                    : ""
+                }
+                <p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHtml(item.subtitle || "Dragon Golf Links")}</p>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+              <span class="font-mono font-bold text-slate-400 truncate">/${escapeHtml(item.slug)}</span>
+              <span class="font-extrabold text-emerald-700 group-hover:translate-x-0.5 transition shrink-0">
+                Xem Live Score →
+              </span>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  },
+
+  handleConnectionUpdate(conn) {
+    this.state.connection = conn;
+    const demoBanner = document.getElementById("demo-banner");
+    const caddieSyncPill = document.getElementById("caddie-sync-pill");
+    const caddieSyncDot = document.getElementById("caddie-sync-dot");
+    const caddieSyncText = document.getElementById("caddie-sync-text");
+    const adminQuickBtn = document.getElementById("btn-admin-quick-engine");
+
+    if (adminQuickBtn) {
+      adminQuickBtn.innerHTML =
+        conn.mode === "firebase"
+          ? `<span>⚡ Chuyển đổi DB (${conn.engine === "rtdb" ? "RTDB" : "Firestore"})</span>`
+          : `<span>⚡ Chuyển đổi DB</span>`;
+    }
+
+    if (conn.mode === "firebase") {
+      if (demoBanner) demoBanner.classList.add("hidden");
+      const isRtdb = conn.engine === "rtdb";
+      const pendingCount = Number(conn.pendingQueueCount) || 0;
+      const isStorageDirty = Boolean(conn.storageDirty);
+      const isOnline = Boolean(conn.connected) && (typeof navigator === "undefined" || navigator.onLine !== false);
+      if (caddieSyncPill && caddieSyncText) {
+        if (this._savingHoleKeys.size > 0) {
+          caddieSyncPill.className =
+            "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/25 text-sky-200 text-[11px] font-bold shrink-0";
+          if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse";
+          caddieSyncText.textContent = "Đang lưu…";
+          caddieSyncPill.title = "Đang gửi điểm lên máy chủ";
+        } else if (pendingCount > 0 && isStorageDirty) {
+          caddieSyncPill.className =
+            "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600/35 text-rose-100 text-[11px] font-extrabold shrink-0 hover:brightness-110 active:scale-95 transition";
+          if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-rose-300 animate-pulse";
+          caddieSyncText.textContent = `Bộ nhớ đầy • Chờ gửi (${pendingCount})`;
+          caddieSyncPill.title = `Bộ nhớ trình duyệt bị đầy — giữ nguyên trang để đồng bộ ${pendingCount} thao tác trong RAM!`;
+        } else if (pendingCount > 0) {
+          caddieSyncPill.className = isOnline
+            ? "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/30 text-amber-200 text-[11px] font-extrabold shrink-0 hover:brightness-110 active:scale-95 transition"
+            : "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/30 text-rose-200 text-[11px] font-extrabold shrink-0";
+          if (caddieSyncDot) {
+            caddieSyncDot.className = isOnline
+              ? "w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"
+              : "w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse";
+          }
+          caddieSyncText.textContent = isOnline
+            ? `Đang chờ gửi (${pendingCount})`
+            : `Mất kết nối • Chờ gửi (${pendingCount})`;
+          caddieSyncPill.title = `Có ${pendingCount} thao tác lưu tạm trên máy — bấm để thử đồng bộ ngay`;
+        } else if (isOnline) {
+          caddieSyncPill.className =
+            "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-bold shrink-0 hover:brightness-110 active:scale-95 transition";
+          if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot";
+          caddieSyncText.textContent = "Đã lưu";
+          caddieSyncPill.title = `Đã đồng bộ (${isRtdb ? "RTDB" : "Firestore"}) — bấm để làm mới`;
+        } else if (conn.error) {
+          caddieSyncPill.className =
+            "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/25 text-rose-200 text-[11px] font-bold shrink-0";
+          if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-rose-400";
+          caddieSyncText.textContent = "Lỗi đồng bộ";
+          caddieSyncPill.title = formatErrorForCaddie({
+            code: conn.standardCode || conn.error
+          });
+        } else {
+          caddieSyncPill.className =
+            "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/25 text-rose-200 text-[11px] font-bold shrink-0";
+          if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-rose-400";
+          caddieSyncText.textContent = "Mất kết nối";
+          caddieSyncPill.title = "Đang ngoại tuyến — điểm mới nhập sẽ được lưu tạm trên máy";
+        }
+      }
+    } else {
+      if (demoBanner) {
+        const showDemo = this.state.view === "leaderboard" || this.state.view === "admin";
+        demoBanner.classList.toggle("hidden", !showDemo);
+      }
+      if (caddieSyncPill && caddieSyncText) {
+        caddieSyncPill.className =
+          "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 text-amber-300 text-[11px] font-bold shrink-0";
+        if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+        caddieSyncText.textContent = "Local";
+      }
+    }
+
+    if (PocketGuard.isEngaged()) {
+      PocketGuard.refreshOverlay();
+    }
+
+    if (this.state.view === "admin" || this.state.engineModalOpen) {
+      getAdminUI()?.renderEngineControlUI(this);
+    }
+    if (this.state.view === "admin" || this.state.opsDashboardOpen) {
+      this._safeRenderOpsDashboard?.();
+    }
+    if (this.state.view === "score-entry") {
+      getAdminUI()?.renderScoreEntryTopbar?.(this);
+    }
+  },
+
+  handleDataUpdate(tournament) {
+    const isStroke = isStrokePlayFormat(tournament.settings.formatType);
+    const evaluation = isStroke
+      ? StrokePlayEngine.evaluateTournament(tournament)
+      : MatchPlayEngine.evaluateTournament(tournament);
+
+    const prevSigs = this.state.prevItemSignatures;
+    const changedIds = new Set();
+    const nextSigs = {};
+
+    if (isStroke) {
+      evaluation.grossLeaderboard.forEach((g) => {
+        const sig = `${g.played}|${g.rawGrossTotal}|${g.officialNet}|${g.stablefordTotal}`;
+        nextSigs[g.id] = sig;
+        if (prevSigs[g.id] && prevSigs[g.id] !== sig) changedIds.add(g.id);
+      });
+    } else {
+      evaluation.evaluatedMatches.forEach((m) => {
+        const sig = `${m.stats.played}|${m.stats.shortStatus}|${m.stats.winner}|${m.stats.startingUp}`;
+        nextSigs[m.id] = sig;
+        if (prevSigs[m.id] && prevSigs[m.id] !== sig) changedIds.add(m.id);
+      });
+      // Tự động nhảy tab Ngày 2 nếu Ngày 2 đã mở công khai, ngược lại ở Ngày 1
+      if (!this._initializedDefaultDayTab) {
+        this._initializedDefaultDayTab = true;
+        this.state.leaderboardDay = tournament.settings.showDay2Public ? "2" : "1";
+      }
+    }
+
+    this.state.tournament = tournament;
+    this.state.evaluation = evaluation;
+    this.state.prevItemSignatures = nextSigs;
+
+    this.applyTeamThemeColors(tournament.settings);
+
+    // Deep-link ?pin=... cho cả Flight (Đấu gậy) và Match (Đối kháng) — xác thực qua Server Hash Claim
+    if (this._pendingUrlPin && !this._resolvingUrlPin) {
+      const pin = this._pendingUrlPin;
+      this._pendingUrlPin = null;
+      this._resolvingUrlPin = true;
+      this.showToast("⏳ Đang xác thực mã PIN…");
+      DataService.verifyTournamentPin(pin, "caddie")
+        .then((res) => {
+          if (res && res.ok && res.role === "caddie") {
+            if (res.entityType === "flight") this.enterCaddieFlight(res.entityId);
+            else if (res.entityType === "match") this.enterCaddieMatch(res.entityId);
+          } else if (res?.error) {
+            this.showToast(`⚠️ ${res.error}`);
+          }
+        })
+        .finally(() => {
+          this._resolvingUrlPin = false;
+        });
+    }
+
+    // Nếu đang ở màn hình loading / not-found / portal / dashboard khi nhận dữ liệu giải -> mở đúng view đích (`admin`, `score-entry` hoặc `leaderboard`)
+    if (
+      this.state.view === "loading" ||
+      this.state.view === "not-found" ||
+      this.state.view === "portal" ||
+      this.state.view === "dashboard"
+    ) {
+      const pendingView = this._pendingOpenViewAfterLoad;
+      this._pendingOpenViewAfterLoad = null;
+      if (pendingView === "score-entry") {
+        const pendingFid = this._pendingScoreEntryFlightId || "";
+        this._pendingScoreEntryFlightId = "";
+        if (isStroke && (this.state.adminUnlocked || this.state.systemAdminLoggedIn)) {
+          this.openScoreEntry(pendingFid);
+        } else if (isStroke) {
+          this.navigate("leaderboard");
+          this._pendingOpenScoreEntryFlightId = pendingFid || "__default__";
+          this.openPinModal("admin");
+        } else {
+          this.navigate("leaderboard");
+        }
+      } else {
+        const nextTargetView = pendingView === "admin" && this.state.adminUnlocked ? "admin" : "leaderboard";
+        this.navigate(nextTargetView);
+      }
+    } else if (this.state.view === "leaderboard") {
+      // Gộp nhiều event trong cùng tick và chỉ keyed-patch khi người dùng thực sự đang xem Leaderboard
+      if (typeof LeaderboardUI.scheduleRender === "function") {
+        LeaderboardUI.scheduleRender(this, changedIds);
+      } else {
+        LeaderboardUI.render(this, changedIds);
+      }
+    }
+
+    // Tự động khôi phục màn hình Caddie nếu reload trang trong vòng 24h (không cần nhập lại PIN)
+    this._tryResumeCaddieSession();
+
+    if (this.state.view === "caddie") {
+      if (isStroke) {
+        const exists = tournament.flights.some((f) => f.id === this.state.activeCaddieFlightId);
+        if (exists) CaddieUI.render(this);
+        else {
+          this.showToast("Flight này không còn tồn tại.");
+          this.exitCaddieMode();
+        }
+      } else {
+        const exists = tournament.matches.some((m) => m.id === this.state.activeCaddieMatchId);
+        if (exists) CaddieUI.render(this);
+        else {
+          this.showToast("Trận đấu này không còn tồn tại.");
+          this.exitCaddieMode();
+        }
+      }
+      if (PocketGuard.isEngaged()) {
+        PocketGuard.refreshOverlay();
+      }
+    }
+
+    if (this.state.adminUnlocked) {
+      this.maybeSchedulePeriodicServerBackup(tournament);
+    }
+
+    if (this.state.view === "admin") {
+      getAdminUI()?.renderAll(this, { fromBackground: true });
+      if (this.state.officialExportModalOpen) {
+        this._safeRenderOfficialExportModal?.();
+      }
+    } else if (this.state.view === "score-entry") {
+      this.refreshScoreEntryIfOpen?.();
+      if (this.state.auditModalOpen) {
+        this._safeRenderAuditModal?.();
+      }
+    } else if (this.state.opsDashboardOpen) {
+      this._safeRenderOpsDashboard?.();
+    } else if (this.state.auditModalOpen) {
+      this._safeRenderAuditModal?.();
+    } else if (this.state.officialExportModalOpen) {
+      this._safeRenderOfficialExportModal?.();
+    }
+
+    if (this.state.openScorecardId) {
+      if (this.state.openScorecardType === "golfer") {
+        const ok = LeaderboardUI.renderGolferScorecardModal(this, this.state.openScorecardId);
+        if (!ok) this.closeScorecardModal();
+      } else if (this.state.openScorecardType === "match") {
+        const ok = LeaderboardUI.renderMatchScorecardModal(this, this.state.openScorecardId);
+        if (!ok) this.closeScorecardModal();
+      }
+    }
+  },
+
+  applyTeamThemeColors(settings) {
+    const colorA = sanitizeHexColor(settings.teamAColor, "#ea580c");
+    const colorB = sanitizeHexColor(settings.teamBColor, "#1e3a8a");
+    const root = document.documentElement.style;
+    root.setProperty("--team-a", colorA);
+    root.setProperty("--team-a-soft", hexToRgbaSafe(colorA, 0.14, "#ea580c"));
+    root.setProperty("--team-a-border", hexToRgbaSafe(colorA, 0.4, "#ea580c"));
+    root.setProperty("--team-b", colorB);
+    root.setProperty("--team-b-soft", hexToRgbaSafe(colorB, 0.14, "#1e3a8a"));
+    root.setProperty("--team-b-border", hexToRgbaSafe(colorB, 0.4, "#1e3a8a"));
+  },
+
+  // ==========================================================================
+  // 2. ĐIỀU HƯỚNG, TV MODE & BỘ LỌC BẢNG XẾP HẠNG
+  // ==========================================================================
+  navigate(viewName) {
+    if (this.state.view === "caddie" && viewName !== "caddie") {
+      this.flushAllPendingCaddieDrafts();
+      this.clearCaddieLockTimer();
+      PocketGuard.destroy();
+      CaddieUI.cleanupStrokeV2Ui?.();
+      closeActiveCaddieSheet();
+      hideMissingHolesBanner();
+      this.state.caddieSoftUnlockedHoles = {};
+      this.state.caddieActiveHole = null;
+      this.state.caddieActivePlayerId = null;
+      this.state.caddieV2Tab = "entry";
+      this.state.caddieHolePickerOpen = false;
+      this.state.caddieTenPlusOpen = false;
+      this.state.caddieForceEntry = false;
+    }
+    if (this.state.view === "score-entry" && viewName !== "score-entry" && this.state.scoreEntry) {
+      this.state.scoreEntry.open = false;
+    }
+    if (viewName !== "admin" && this.state.opsDashboardOpen) {
+      this.closeOpsDashboard?.();
+    }
+    if (viewName !== "admin" && viewName !== "score-entry" && this.state.auditModalOpen) {
+      this.closeAuditModal?.();
+    }
+    if (viewName !== "admin" && this.state.officialExportModalOpen) {
+      this.closeOfficialExportModal?.();
+    }
+
+    if (this.state.view === "caddie" && viewName !== "caddie") {
+      Promise.resolve(this.flushAllPendingCaddieDrafts?.())
+        .catch(() => {})
+        .then(() => DataService.flushOfflineQueue?.())
+        .catch(() => {});
+    }
+
+    this.state.view = viewName;
+    const btnTv = document.getElementById("btn-tv-mode");
+    const isTournamentNavbarView = viewName === "leaderboard" || viewName === "admin";
+
+    toggleElHidden("view-portal", viewName !== "portal");
+    toggleElHidden("view-dashboard", viewName !== "dashboard");
+    toggleElHidden("view-loading", viewName !== "loading");
+    toggleElHidden("view-not-found", viewName !== "not-found");
+    toggleElHidden("view-leaderboard", viewName !== "leaderboard");
+    toggleElHidden("view-caddie", viewName !== "caddie");
+    toggleElHidden("view-admin", viewName !== "admin");
+    toggleElHidden("view-admin-score-entry", viewName !== "score-entry");
+    toggleElHidden("main-navbar", !isTournamentNavbarView);
+
+    const demoBanner = document.getElementById("demo-banner");
+    if (demoBanner) {
+      const showDemo = this.state.connection?.mode !== "firebase" && (viewName === "leaderboard" || viewName === "admin");
+      demoBanner.classList.toggle("hidden", !showDemo);
+    }
+
+    if (btnTv) {
+      btnTv.classList.toggle("sm:inline-flex", viewName === "leaderboard");
+      if (viewName !== "leaderboard") btnTv.classList.add("hidden");
+    }
+
+    if (viewName !== "leaderboard" && this.state.tvMode) {
+      this.setTvMode(false);
+    }
+
+    const caddieEntityType =
+      viewName === "caddie"
+        ? this.state.activeCaddieFlightId
+          ? "flight"
+          : this.state.activeCaddieMatchId
+            ? "match"
+            : ""
+        : "";
+    const caddieEntityId =
+      viewName === "caddie"
+        ? this.state.activeCaddieFlightId || this.state.activeCaddieMatchId || ""
+        : "";
+
+    DataService.setClientContext({
+      view: viewName === "score-entry" ? "admin" : viewName,
+      tvMode: this.state.tvMode,
+      adminUnlocked: this.state.adminUnlocked,
+      caddieEntityType,
+      caddieEntityId
+    });
+
+    if (viewName === "portal") {
+      this.renderPortalAuthButtons();
+    } else if (viewName === "dashboard") {
+      if (getAdminUI()) {
+        getAdminUI().ensureMounted();
+        setElText("dashboard-admin-user", this.state.systemAdminUsername || "admin");
+        getAdminUI().renderDashboardList(this);
+      } else {
+        const dashEl = document.getElementById("view-dashboard");
+        if (dashEl && dashEl.dataset.mounted !== "1") {
+          dashEl.innerHTML = `<div class="min-h-[60vh] flex items-center justify-center p-6 text-sm font-bold text-slate-500">Đang tải giao diện Quản lý giải đấu…</div>`;
+        }
+        loadAdminUI()
+          .then((ui) => {
+            if (this.state.view !== "dashboard") return;
+            setElText("dashboard-admin-user", this.state.systemAdminUsername || "admin");
+            ui.renderDashboardList(this);
+          })
+          .catch((err) => {
+            log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "dashboard" } });
+            this.showToast("⚠️ Không tải được giao diện Quản lý giải đấu!");
+          });
+      }
+    } else if (viewName === "leaderboard") {
+      LeaderboardUI.render(this);
+    } else if (viewName === "caddie") {
+      CaddieUI.render(this);
+    } else if (viewName === "admin") {
+      if (getAdminUI()) {
+        this._renderAdminViewOnEnter(getAdminUI());
+      } else {
+        const adminEl = document.getElementById("view-admin");
+        if (adminEl && adminEl.dataset.mounted !== "1") {
+          adminEl.innerHTML = `<div class="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-6 text-sm font-bold text-slate-600"><span class="w-8 h-8 rounded-full border-4 border-emerald-200 border-t-emerald-600 animate-spin"></span><span>Đang tải giao diện Quản trị…</span></div>`;
+        }
+        loadAdminUI()
+          .then((ui) => {
+            if (this.state.view !== "admin") return;
+            this._renderAdminViewOnEnter(ui);
+          })
+          .catch((err) => {
+            log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "admin" } });
+            this.showToast("⚠️ Không tải được giao diện Quản trị. Kiểm tra mạng!");
+          });
+      }
+    }
+
+    window.scrollTo({ top: 0, behavior: "instant" });
+  },
+
+  _renderAdminViewOnEnter(ui) {
+    ui.ensureMounted();
+    ui.initSetupDraftFromCurrent(this);
+    if (isStrokePlayFormat(this.state.tournament?.settings?.formatType)) {
+      ui.initStrokeFlightDraft(this, null);
+    } else {
+      this.resetMatchForm();
+    }
+    ui.renderAll(this);
+  },
+
+  toggleTvMode() {
+    this.setTvMode(!this.state.tvMode);
+  },
+
+  setTvMode(enabled) {
+    this.state.tvMode = enabled;
+    document.body.classList.toggle("tv-mode", enabled);
+    DataService.setClientContext({ tvMode: enabled });
+    setElText("btn-tv-mode-label", enabled ? "Thoát TV Mode" : "Màn hình TV");
+
+    if (enabled) {
+      this.state.leaderboardFilter = "all";
+      this.state.strokeStatusFilter = "all";
+      this.state.strokeCourseFilter = "all";
+      LeaderboardUI.render(this);
+      if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } else if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  },
+
+  setLeaderboardDay(day) {
+    this.state.leaderboardDay = String(day);
+    LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+  },
+
+  setLeaderboardFilter(filter) {
+    this.state.leaderboardFilter = filter;
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  setStrokeDivisionTab(tabId) {
+    this.state.strokeDivisionTab = tabId;
+    this.state.strokeDisplayMode = "table";
+    LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+  },
+
+  setStrokeDisplayMode(mode) {
+    this.state.strokeDisplayMode = mode === "flights" ? "flights" : "table";
+    LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+  },
+
+  setStrokeStatusFilter(status) {
+    this.state.strokeStatusFilter = status;
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  setStrokeCourseFilter(courseId) {
+    this.state.strokeCourseFilter = courseId || "all";
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  onStrokeSearchInput(val) {
+    this.state.strokeSearchQuery = String(val || "");
+    if (typeof LeaderboardUI.scheduleRender === "function") {
+      LeaderboardUI.scheduleRender(this, new Set(), { debounceMs: 80, forceFullRender: false });
+    } else {
+      LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+    }
+  },
+
+  async manualRefreshNow() {
+    const icon = document.getElementById("icon-manual-refresh");
+    if (icon) {
+      icon.classList.remove("spin-once");
+      void icon.offsetWidth;
+      icon.classList.add("spin-once");
+    }
+    const res = await DataService.manualRefresh();
+    if (res.throttled) this.showToast("Dữ liệu vừa được cập nhật tức thì!");
+    else if (res.ok) this.showToast("Đã làm mới bảng điểm mới nhất!");
+    else this.showToast("Không thể làm mới lúc này. Kiểm tra mạng!");
+  },
+
+  onSyncBadgeClick(event) {
+    if (event) event.stopPropagation();
+    if (this.state.adminUnlocked || (event && (event.altKey || event.shiftKey))) {
+      this.openEngineModal();
+      return;
+    }
+    this.manualRefreshNow();
+  }
+};
