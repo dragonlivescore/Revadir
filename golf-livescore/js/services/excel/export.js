@@ -277,5 +277,107 @@ export const excelExportMixin = {
     const csvName = `${slug}_DanhSach_MatchPlay.csv`;
     downloadCsvFallback(sheetData, csvName);
     return csvName;
+  },
+
+  buildStrokeScoreSummaryRows(tournament, evaluation = null) {
+    const settings = tournament?.settings || {};
+    const formatType = settings.formatType || "stroke_net";
+    const isStableford = formatType === "stroke_stableford";
+    const resolvedEval =
+      evaluation && evaluation.mode === "stroke"
+        ? evaluation
+        : StrokePlayEngine.evaluateTournament(tournament || {});
+
+    const competing = Array.isArray(resolvedEval?.netLeaderboard) ? resolvedEval.netLeaderboard : [];
+    const excluded = Array.isArray(resolvedEval?.excludedGolfers) ? resolvedEval.excludedGolfers : [];
+    const allRows = [...competing, ...excluded];
+
+    const headers = [
+      "STT",
+      "Flight",
+      "Họ và Tên Golfer",
+      "CLB / Đội",
+      "Bảng Đấu",
+      "HDC Sân",
+      "Gross",
+      isStableford ? "Điểm Stableford" : "Net",
+      "+/- Par",
+      "Số hố",
+      "Trạng thái",
+      "Giải thưởng dự kiến"
+    ];
+
+    const rows = allRows.map((g, idx) => {
+      const flightLabel =
+        g.flightName || (g.flightNumber ? `Flight ${String(g.flightNumber).padStart(2, "0")}` : "");
+      const hasNumericHdc =
+        g.effectiveHdc !== "" &&
+        g.effectiveHdc !== null &&
+        g.effectiveHdc !== undefined &&
+        Number.isFinite(Number(g.effectiveHdc));
+      const hdcCell = hasNumericHdc ? Number(g.effectiveHdc) : g.effectiveHdc || "";
+      const played = Number(g.played) || 0;
+      const grossCell = played > 0 && Number.isFinite(g.rawGrossTotal) ? g.rawGrossTotal : "";
+      const netCell =
+        played > 0
+          ? isStableford
+            ? Number.isFinite(g.stablefordTotal)
+              ? g.stablefordTotal
+              : ""
+            : Number.isFinite(g.officialNet)
+              ? g.officialNet
+              : ""
+          : "";
+      const toParCell =
+        !isStableford && played > 0 && Number.isFinite(g.officialNetToPar) ? g.officialNetToPar : "";
+      const statusText = g.excluded
+        ? "OB"
+        : g.isFinished
+          ? "Hoàn thành"
+          : played > 0
+            ? "Đang đánh"
+            : "Chưa xuất phát";
+
+      return [
+        idx + 1,
+        flightLabel,
+        g.name || "",
+        g.club || "",
+        g.divisionName || "",
+        hdcCell,
+        grossCell,
+        netCell,
+        toParCell,
+        played,
+        statusText,
+        g.prizeBadge?.label || ""
+      ];
+    });
+
+    return {
+      headers,
+      rows,
+      sheetData: sanitizeSheetRows([headers, ...rows]),
+      slug: sanitizeFileSlug(settings.name)
+    };
+  },
+
+  async downloadStrokeScoreSummary(tournament, evaluation = null) {
+    await ensureSheetJsLoaded();
+    const { sheetData, slug } = this.buildStrokeScoreSummaryRows(tournament, evaluation);
+    const xlsxName = `${slug}_KetQua_Diem.xlsx`;
+
+    if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
+      const wb = window.XLSX.utils.book_new();
+      const ws = window.XLSX.utils.aoa_to_sheet(sheetData);
+      ws["!cols"] = [6, 12, 28, 18, 12, 10, 10, 14, 10, 9, 16, 26].map((wch) => ({ wch }));
+      window.XLSX.utils.book_append_sheet(wb, ws, "KetQua_Diem");
+      window.XLSX.writeFile(wb, xlsxName);
+      return xlsxName;
+    }
+
+    const csvName = `${slug}_KetQua_Diem.csv`;
+    downloadCsvFallback(sheetData, csvName);
+    return csvName;
   }
 };

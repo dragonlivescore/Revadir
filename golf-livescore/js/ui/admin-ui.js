@@ -91,6 +91,7 @@ export const AdminUI = {
     const strokeCol = document.getElementById("admin-stroke-roster-col");
     const matchCol = document.getElementById("admin-match-roster-col");
     document.getElementById("btn-admin-score-entry")?.classList.toggle("hidden", !isStroke);
+    document.getElementById("btn-admin-excel-results")?.classList.toggle("hidden", !isStroke);
     if (strokeCol) strokeCol.classList.toggle("hidden", !isStroke);
     if (matchCol) matchCol.classList.toggle("hidden", isStroke);
 

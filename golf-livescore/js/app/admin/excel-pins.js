@@ -29,6 +29,23 @@ export const adminExcelPinsMixin = {
     }
   },
 
+  async downloadScoreResultsExcel() {
+    if (!this.state.tournament) return;
+    if (!isStrokePlayFormat(this.state.tournament.settings?.formatType)) {
+      this.showToast("⚠️ Tính năng xuất Excel kết quả điểm áp dụng cho giải Đấu Gậy (Stroke Play).");
+      return;
+    }
+    this.showToast("⏳ Đang xuất file Excel kết quả điểm...");
+    try {
+      const excelSvc = await loadExcelService();
+      const fileName = await excelSvc.downloadStrokeScoreSummary(this.state.tournament, this.state.evaluation);
+      this.showToast(`📥 Đã tải file kết quả điểm: ${fileName}`);
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { action: "downloadScoreResultsExcel" } });
+      this.showToast("⚠️ Không xuất được file Excel kết quả điểm. Kiểm tra kết nối mạng!");
+    }
+  },
+
   async handleExcelUpload(event) {
     const input = event.target;
     const file = input.files && input.files[0];

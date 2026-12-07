@@ -100,6 +100,9 @@ export const ADMIN_VIEW_INNER_HTML = `
         <button type="button" id="btn-admin-official-export" onclick="App.openOfficialExportModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-95">
           <span>📄 Xuất Kết Quả Word</span>
         </button>
+        <button type="button" id="btn-admin-excel-results" onclick="App.downloadScoreResultsExcel()" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-95">
+          <span>📊 Xuất excel kết quả điểm</span>
+        </button>
         <button type="button" id="btn-admin-quick-add" onclick="App.quickAddRosterItem()" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-amber-300 border border-amber-400/40 text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-95">
           <span>+ Thêm Mới</span>
         </button>
