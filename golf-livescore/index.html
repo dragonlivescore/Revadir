@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#051814" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Dragon Golf Links • Hệ Thống Live Score</title>
+  <link rel="icon" type="image/jpeg" href="/logo-dragon.jpg" />
+  <link rel="apple-touch-icon" href="/logo-dragon.jpg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+
+  <!-- Google Font: Be Vietnam Pro -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS (Compiled statically via Vite + PostCSS) & Custom Styles -->
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body class="antialiased selection:bg-emerald-200 selection:text-slate-950">
+
+  <!-- ======================================================================
+       MÀN HÌNH 0A: TRANG CHỦ HỆ THỐNG LIVE SCORE (ROUTE `/`)
+       ====================================================================== -->
+  <section id="view-portal" class="min-h-screen flex flex-col">
+    <!-- Portal Top Bar -->
+    <header class="sticky top-0 z-40 dragon-navbar backdrop-blur-md text-white">
+      <div class="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+        <button type="button" onclick="App.navigateToPortal()" class="flex items-center gap-2.5 sm:gap-3 text-left group min-w-0">
+          <div class="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-lg shrink-0 ring-1 ring-emerald-400/70 overflow-hidden">
+            <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+          </div>
+          <div class="min-w-0">
+            <div class="text-[10px] sm:text-xs font-black tracking-[0.18em] uppercase text-emerald-300 leading-none truncate">
+              DRAGON GOLF LINKS
+            </div>
+            <div class="text-xs sm:text-sm font-extrabold text-white mt-0.5 truncate">
+              Hệ Thống Live Score Trực Tuyến
+            </div>
+          </div>
+        </button>
+
+        <!-- Auth Buttons (Góc trên bên phải) -->
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button id="btn-portal-login" type="button" onclick="App.openSystemLoginModal()" class="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/40 border border-emerald-400/35 transition active:scale-95">
+            <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+            </svg>
+            <span>Đăng nhập</span>
+          </button>
+
+          <button id="btn-portal-dashboard" type="button" onclick="App.openSystemDashboard()" class="hidden inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-lg transition active:scale-95">
+            <span>⚙️ Quản lý giải đấu</span>
+          </button>
+
+          <button id="btn-portal-logout" type="button" onclick="App.logoutSystemAdmin()" class="hidden inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 text-slate-200 border border-white/15 transition active:scale-95">
+            <span>Đăng xuất</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Portal Hero Giới Thiệu Hệ Thống -->
+    <div class="hero-broadcast turf-grid text-white border-b border-emerald-400/20 shadow-xl">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        <div class="flex flex-col items-center text-center max-w-3xl mx-auto">
+          <div class="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl dragon-logo-card p-2 flex items-center justify-center overflow-hidden mb-5">
+            <img src="/logo-dragon.jpg" alt="Logo Dragon Golf Links" class="w-full h-full object-contain" />
+          </div>
+
+          <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[11px] sm:text-xs font-black tracking-[0.18em] uppercase mb-3">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 live-dot"></span>
+            <span>DRAGON GOLF LINKS • 27 HỐ • GREG NORMAN DESIGN</span>
+          </div>
+
+          <h1 class="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white leading-tight">
+            Hệ Thống Live Score Giải Golf Đa Năng
+          </h1>
+
+          <p class="mt-3 text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-2xl">
+            Nền tảng nhập điểm Caddie trực tuyến và Bảng Xếp Hạng Broadcast chuẩn giải đấu chuyên nghiệp dành riêng cho sân <strong class="text-emerald-300">Dragon Golf Links</strong> — hỗ trợ linh hoạt 3 cụm sân <strong class="text-amber-300">AB • BC • CA</strong>.
+          </p>
+        </div>
+
+        <!-- 2 Thẻ Giới Thiệu Thể Thức -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-8 max-w-4xl mx-auto">
+          <div class="rounded-2xl bg-black/35 backdrop-blur-md border border-emerald-400/25 p-5 text-left">
+            <div class="flex items-center gap-2.5 mb-2">
+              <span class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center text-lg font-black">⛳</span>
+              <div>
+                <h2 class="text-base font-black text-white">Đấu Gậy (Stroke Play)</h2>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-300/90">Net HDC • System 36 • Stableford</p>
+              </div>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Nhập điểm theo Flight 1–4 golfer, tự động áp dụng Điểm trần (Double Par / Net Double Bogey), chia bảng, Cắt âm, Countback 9-6-3-1 liên cụm sân và trao giải chống trùng tự động.
+            </p>
+          </div>
+
+          <div class="rounded-2xl bg-black/35 backdrop-blur-md border border-amber-400/25 p-5 text-left">
+            <div class="flex items-center gap-2.5 mb-2">
+              <span class="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/35 text-amber-300 flex items-center justify-center text-lg font-black">⚔️</span>
+              <div>
+                <h2 class="text-base font-black text-white">Đối Kháng (Match Play)</h2>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-amber-300/90">Fourball (4B) • Single Match (SM)</p>
+              </div>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Cập nhật tỷ số Confirmed &amp; Projected tức thì, hỗ trợ Chấp UP đầu trận hoặc Scratch, cộng dồn 1–3 ngày đấu, tự nhận diện Shotgun, Dormie và kết thúc sớm X&amp;Y chuẩn TV Mode.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Khu vực Giải Đấu Đang Công Khai -->
+    <div id="portal-public-tournaments-section" class="max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 flex-1">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div>
+          <span class="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-700">LIVE LEADERBOARD</span>
+          <h2 class="text-xl sm:text-2xl font-black text-slate-900 mt-0.5">Giải Đấu Đang Công Khai</h2>
+        </div>
+        <button type="button" onclick="App.refreshPortalTournaments()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-extrabold text-slate-700 shadow-xs transition active:scale-95">
+          <span>↻ Làm mới danh sách</span>
+        </button>
+      </div>
+
+      <div id="portal-public-loading" class="hidden py-10 text-center text-sm font-semibold text-slate-500">
+        Đang tải danh sách giải đấu công khai...
+      </div>
+
+      <div id="portal-public-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+
+      <div id="portal-public-empty" class="hidden text-center py-12 px-6 bg-white rounded-3xl border border-slate-200 shadow-xs">
+        <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto mb-3 text-2xl">⛳</div>
+        <h3 class="text-base font-extrabold text-slate-900 mb-1">Hiện chưa có giải đấu nào công khai trên Trang chủ</h3>
+        <p class="text-xs sm:text-sm text-slate-500 max-w-lg mx-auto leading-relaxed">
+          Nếu bạn tham gia giải nội bộ có đường dẫn riêng (<code class="font-mono font-bold text-slate-700">/ten-giai</code>), hãy truy cập trực tiếp bằng đường dẫn Ban Tổ Chức cung cấp.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       MÀN HÌNH 0B: QUẢN LÝ DANH SÁCH GIẢI ĐẤU HỆ THỐNG (VIEW-DASHBOARD)
+       ====================================================================== -->
+  <section id="view-dashboard" class="hidden min-h-screen bg-slate-100 pb-16">
+  </section>
+
+  <!-- ======================================================================
+       MÀN HÌNH 0C: ĐANG TẢI GIẢI ĐẤU THEO SLUG
+       ====================================================================== -->
+  <section id="view-loading" class="hidden min-h-[70vh] flex items-center justify-center px-4 py-16">
+    <div class="text-center space-y-3">
+      <div class="w-16 h-16 rounded-2xl bg-white p-1.5 shadow-md ring-1 ring-emerald-300 mx-auto overflow-hidden">
+        <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+      </div>
+      <div class="text-sm font-extrabold text-slate-800" id="loading-slug-text">Đang tải dữ liệu giải đấu...</div>
+      <p class="text-xs text-slate-500">Dragon Golf Links Live Score</p>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       MÀN HÌNH 0D: KHÔNG TÌM THẤY GIẢI ĐẤU (ROUTE `/<slug>` CHƯA TỒN TẠI)
+       ====================================================================== -->
+  <section id="view-not-found" class="hidden min-h-[75vh] flex items-center justify-center px-4 py-14">
+    <div class="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-lg p-7 sm:p-8 text-center space-y-4">
+      <div class="w-16 h-16 rounded-2xl bg-white p-1.5 shadow-md ring-2 ring-emerald-200 mx-auto overflow-hidden">
+        <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+      </div>
+      <div>
+        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[11px] font-black uppercase">
+          Chưa tìm thấy giải đấu
+        </span>
+        <h2 id="not-found-slug-title" class="text-xl font-black text-slate-900 mt-2">
+          Giải đấu không tồn tại trên hệ thống
+        </h2>
+        <p id="not-found-slug-desc" class="text-xs sm:text-sm text-slate-500 mt-1.5 leading-relaxed">
+          Đường dẫn giải đấu chưa được khởi tạo trên máy chủ hoặc đã thay đổi. Vui lòng kiểm tra lại đường dẫn từ Ban Tổ Chức hoặc quay về Trang chủ.
+        </p>
+      </div>
+      <div class="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+        <button type="button" onclick="App.navigateToPortal()" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-extrabold shadow-sm transition">
+          ← Về Trang Chủ (/)
+        </button>
+        <button type="button" onclick="App.openSystemLoginModal()" class="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition">
+          Đăng nhập BTC
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       TOP NAVIGATION BAR — DRAGON GOLF LINKS OFFICIAL LIVE SCORE (`/<slug>`)
+       ====================================================================== -->
+  <header id="main-navbar" class="hidden sticky top-0 z-40 dragon-navbar backdrop-blur-md text-white">
+    <div class="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+      <!-- Brand / Dragon Golf Links Home Lockup -->
+      <div class="flex items-center gap-2 sm:gap-2.5 min-w-0">
+        <button onclick="App.navigate('leaderboard')" class="flex items-center gap-2 sm:gap-3 text-left group min-w-0">
+          <div class="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-lg shrink-0 ring-1 ring-emerald-400/70 overflow-hidden transition group-hover:scale-[1.03]">
+            <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[9px] sm:text-[10px] font-black tracking-[0.16em] uppercase text-emerald-300 leading-none truncate">DRAGON GOLF LINKS</span>
+              <span class="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 text-[9px] font-extrabold text-emerald-200 leading-none">LIVE SCORE</span>
+            </div>
+            <div class="flex items-center gap-1.5 mt-0.5">
+              <span id="nav-title" class="font-extrabold text-xs sm:text-sm tracking-tight text-white truncate leading-tight">DRAGON GOLF LINKS LIVE SCORE</span>
+            </div>
+            <p id="nav-subtitle" class="text-[10px] text-slate-300/80 truncate hidden sm:block leading-tight">Dragon Golf Links • 27 Hố</p>
+          </div>
+        </button>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <!-- Back to Portal Button -->
+        <button type="button" onclick="App.navigateToPortal()" title="Về Trang chủ Dragon Golf Links (/)" class="tv-hide inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-slate-200 border border-white/10 transition active:scale-95">
+          <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+          </svg>
+          <span class="hidden xl:inline">Trang chủ</span>
+        </button>
+        <!-- Manual Instant Refresh Button (Tiết kiệm lượt đọc Firestore) -->
+        <button id="btn-manual-refresh" type="button" onclick="App.manualRefreshNow()" title="Làm mới điểm số ngay lập tức" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-emerald-200 border border-white/10 transition active:scale-95">
+          <svg id="icon-manual-refresh" class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          <span class="hidden lg:inline">Làm mới</span>
+        </button>
+
+        <!-- TV Mode Toggle -->
+        <button id="btn-tv-mode" onclick="App.toggleTvMode()" title="Chế độ màn hình lớn (TV)" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-slate-100 border border-white/10 transition">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          </svg>
+          <span id="btn-tv-mode-label">Màn hình TV</span>
+        </button>
+
+        <!-- Caddie Scoring Button -->
+        <button onclick="App.openPinModal('caddie')" class="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-orange-500 hover:bg-orange-400 text-white shadow-lg shadow-orange-950/40 transition active:scale-95">
+          <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.3">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+          </svg>
+          <span>Caddie Nhập Điểm</span>
+        </button>
+
+        <!-- Admin Button -->
+        <button onclick="App.openPinModal('admin')" title="Quản trị giải đấu" class="tv-hide inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/10 transition active:scale-95">
+          <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span class="hidden md:inline">Admin</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Demo Mode Info Banner (chỉ hiện khi chưa điền firebase-config.js) -->
+  <div id="demo-banner" class="hidden bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs sm:text-sm">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <span class="font-bold px-2 py-0.5 rounded bg-amber-200/80 text-amber-950 text-[11px]">CHẾ ĐỘ LOCAL</span>
+        <span>Chưa điền cấu hình trong <code class="font-mono font-bold bg-amber-100 px-1 rounded">firebase-config.js</code>. Dữ liệu đang lưu tạm trên trình duyệt này.</span>
+      </div>
+      <span class="text-amber-800 font-medium text-xs">Sau khi dán config Firebase, web sẽ tự động đồng bộ trực tiếp (LIVE SYNC).</span>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MÀN HÌNH 1: LIVE LEADERBOARD (HỖ TRỢ ĐẤU GẬY & ĐỐI KHÁNG)
+       ====================================================================== -->
+  <main id="view-leaderboard" class="hidden pb-14">
+
+    <!-- 1A. HERO BROADCAST CHO ĐỐI KHÁNG (MATCH PLAY) -->
+    <section id="hero-matchplay" class="hero-broadcast turf-grid text-white border-b border-emerald-400/20 shadow-xl">
+    </section>
+
+    <!-- 1B. HERO BROADCAST CHO ĐẤU GẬY (STROKE PLAY) -->
+    <section id="hero-strokeplay" class="hidden hero-broadcast turf-grid text-white border-b border-emerald-400/20 shadow-xl">
+      <div id="hero-strokeplay-inner" class="max-w-7xl mx-auto px-3 sm:px-6 py-5 sm:py-7"></div>
+    </section>
+
+    <!-- 1C. KHU VỰC DANH SÁCH TRẬN ĐẤU ĐỐI KHÁNG (MATCH PLAY) -->
+    <section id="leaderboard-matchplay-section" class="max-w-7xl mx-auto px-3 sm:px-6 mt-5 sm:mt-6">
+    </section>
+
+    <!-- 1D. KHU VỰC BẢNG XẾP HẠNG ĐẤU GẬY (STROKE PLAY) -->
+    <section id="leaderboard-strokeplay-section" class="hidden max-w-7xl mx-auto px-3 sm:px-6 mt-5 sm:mt-6 space-y-4">
+      <!-- Tabs Best Gross / Best Net & Các Bảng đấu -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div id="stroke-division-tabs" class="inline-flex p-1 rounded-2xl bg-slate-200/90 tv-surface border border-slate-300/60 overflow-x-auto no-scrollbar max-w-full"></div>
+
+        <div class="tv-hide flex flex-wrap items-center gap-2">
+          <div class="inline-flex items-center gap-1">
+            <button id="btn-stroke-mode-table" type="button" onclick="App.setStrokeDisplayMode('table')">Bảng Xếp Hạng</button>
+            <button id="btn-stroke-mode-flights" type="button" onclick="App.setStrokeDisplayMode('flights')">Theo Flight</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bộ lọc Cụm sân (tự hiện khi giải có 2 hoặc cả 3 cụm sân AB, BC, CA) -->
+      <div id="stroke-course-filters" class="tv-hide hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"></div>
+
+      <!-- Bộ lọc trạng thái & Tìm kiếm Golfer -->
+      <div class="tv-hide flex flex-wrap items-center justify-between gap-2.5">
+        <div id="stroke-status-filters" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button type="button" onclick="App.setStrokeStatusFilter('all')" data-sfilter="all" class="sfilter-btn">Tất cả</button>
+          <button type="button" onclick="App.setStrokeStatusFilter('live')" data-sfilter="live" class="sfilter-btn">Đang đánh</button>
+          <button type="button" onclick="App.setStrokeStatusFilter('finished')" data-sfilter="finished" class="sfilter-btn">Đã xong 18 hố</button>
+          <button type="button" onclick="App.setStrokeStatusFilter('upcoming')" data-sfilter="upcoming" class="sfilter-btn">Chưa đấu</button>
+        </div>
+
+        <div class="w-full sm:w-64">
+          <input id="stroke-search-input" type="search" oninput="App.onStrokeSearchInput(this.value)" placeholder="🔍 Tìm tên Golfer, CLB, Flight, VGA..."
+            class="w-full px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium outline-none focus:border-orange-500" />
+        </div>
+      </div>
+
+      <!-- Bảng Điểm Cá Nhân / Grid Flights -->
+      <div id="stroke-leaderboard-body"></div>
+
+      <!-- Empty State khi mới tạo giải Đấu gậy chưa nạp Golfer -->
+      <div id="stroke-empty-state" class="hidden text-center py-14 px-6 bg-white tv-surface rounded-2xl border border-slate-200 shadow-sm">
+        <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3 text-2xl">🏌️</div>
+        <h4 class="text-base font-extrabold text-slate-900 tv-section-title mb-1">Chưa có danh sách Golfer trong giải đấu</h4>
+        <p class="text-sm text-slate-500 tv-subtext mb-4">Vào trang Admin để tải File Excel Mẫu (.xlsx), nạp danh sách các Flight hoặc bấm chạy thử điểm giả lập!</p>
+        <button onclick="App.openPinModal('admin')" class="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-extrabold shadow-sm transition">Mở Trang Quản Trị (Admin)</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- ======================================================================
+       MÀN HÌNH 2: GIAO DIỆN NHẬP ĐIỂM CADDIE (MOBILE-FIRST)
+       ====================================================================== -->
+  <section id="view-caddie" class="hidden min-h-screen bg-slate-100 pb-16">
+    <div class="sticky top-0 z-40 bg-[#07111e] text-white shadow-lg border-b border-white/10">
+      <div class="max-w-2xl mx-auto px-2.5 py-1.5">
+        <!-- Top Row (≤ 44px, nút biểu tượng 44x44) -->
+        <div class="flex items-center justify-between gap-1.5 mb-1">
+          <button type="button" onclick="App.exitCaddieMode()" aria-label="Về bảng xếp hạng" title="Về bảng xếp hạng"
+            class="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white shrink-0 transition active:scale-95 touch-manipulation">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+
+          <span id="caddie-match-label" class="min-w-0 flex-1 px-2 py-1 rounded-lg bg-amber-400/20 text-amber-300 border border-amber-300/30 text-xs sm:text-sm font-extrabold tracking-wide truncate">Flight #01</span>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="caddie-sync-pill" onclick="App.manualRefreshNow()" title="Tải lại điểm mới nhất từ Server" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-bold shrink-0">
+              <span id="caddie-sync-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot"></span>
+              <span id="caddie-sync-text">Đã lưu</span>
+            </button>
+            <button type="button" id="btn-caddie-pocket-lock" onclick="App.engageCaddiePocketGuard()" aria-label="Khóa màn hình chống chạm nhầm trong túi" title="Khóa màn hình chống chạm nhầm trong túi" class="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-300/40 text-base font-black shrink-0 transition active:scale-95 touch-manipulation">
+              <span aria-hidden="true">🔒</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Sticky Header Box cho Match Play -->
+        <div id="caddie-header-match-box" class="rounded-xl bg-white/10 border border-white/15 p-2">
+          <div class="grid grid-cols-12 items-center gap-1.5">
+            <div class="col-span-4 min-w-0">
+              <div class="flex items-center gap-1 mb-0.5">
+                <span class="w-2 h-2 rounded-full bg-team-a shrink-0"></span>
+                <span id="caddie-team-a" class="text-xs font-black uppercase tracking-wider text-orange-300 truncate">ĐỘI A</span>
+              </div>
+              <div id="caddie-golfer-a" class="text-sm font-black text-white leading-tight"></div>
+            </div>
+
+            <div class="col-span-4 flex flex-col items-center justify-center text-center">
+              <div id="caddie-status-badge" class="px-2.5 py-0.5 rounded-lg text-base font-black tracking-tight bg-slate-600 text-white shadow-sm whitespace-nowrap">VS</div>
+              <div id="caddie-thru-text" class="text-xs text-slate-200 font-bold mt-0.5">Chưa đấu</div>
+            </div>
+
+            <div class="col-span-4 min-w-0 text-right">
+              <div class="flex items-center justify-end gap-1 mb-0.5">
+                <span id="caddie-team-b" class="text-xs font-black uppercase tracking-wider text-amber-300 truncate">ĐỘI B</span>
+                <span class="w-2 h-2 rounded-full bg-team-b ring-1 ring-amber-400 shrink-0"></span>
+              </div>
+              <div id="caddie-golfer-b" class="text-sm font-black text-white leading-tight"></div>
+            </div>
+          </div>
+          <div id="caddie-handicap-bar" class="mt-1.5 pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5 text-xs"></div>
+          <div id="caddie-mini-strip" class="grid grid-cols-9 gap-1 mt-1.5 pt-1.5 border-t border-white/10"></div>
+        </div>
+
+        <!-- Sticky Header Box cho Stroke Play (Flight 1-4 Golfer) -->
+        <div id="caddie-header-stroke-box" class="hidden rounded-xl bg-white/10 border border-white/15 p-1"></div>
+      </div>
+    </div>
+
+    <div class="max-w-2xl mx-auto px-3 pt-2.5">
+      <div id="caddie-lock-banner" class="hidden mb-2.5"></div>
+
+      <div id="caddie-finished-banner" class="hidden mb-2.5 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-400 p-3 shadow-sm">
+        <div class="flex items-start gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0 font-black text-base">🏆</div>
+          <div class="min-w-0">
+            <h3 id="caddie-finished-title" class="text-sm sm:text-base font-extrabold text-slate-900">Đã hoàn thành 18 hố!</h3>
+            <p id="caddie-finished-desc" class="text-xs text-slate-700 mt-0.5 leading-relaxed"></p>
+          </div>
+        </div>
+      </div>
+
+      <div id="caddie-dormie-banner" class="hidden mb-2.5 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 flex items-center gap-2 text-amber-950 text-xs font-semibold">
+        <span class="px-2 py-0.5 rounded-md bg-amber-400 text-amber-950 text-[10px] font-black uppercase tracking-wider shrink-0">DORMIE</span>
+        <span id="caddie-dormie-text"></span>
+      </div>
+
+      <div id="caddie-v1-filter-bar" class="flex items-center justify-between gap-2 mb-2.5">
+        <div class="inline-flex p-0.5 rounded-xl bg-slate-200/90 w-full sm:w-auto">
+          <button onclick="App.setCaddieHoleFilter('all')" data-cfilter="all" class="caddie-filter-btn flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition">Tất cả 18 hố</button>
+          <button onclick="App.setCaddieHoleFilter('front')" data-cfilter="front" class="caddie-filter-btn flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition">9 Hố đầu</button>
+          <button onclick="App.setCaddieHoleFilter('back')" data-cfilter="back" class="caddie-filter-btn flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition">9 Hố sau</button>
+        </div>
+
+        <button onclick="App.scrollToNextHole()" id="btn-jump-next-hole" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-sm transition shrink-0">
+          <span>Hố tiếp theo</span>
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="caddie-holes-list" class="space-y-2"></div>
+
+      <!-- Nhận diện sân & credit gọn ở cuối trang Caddie -->
+      <div id="caddie-footer-credit" class="mt-6 pt-3 border-t border-slate-200/80 flex items-center justify-between text-[11px] text-slate-400 select-none">
+        <span class="inline-flex items-center gap-1.5 font-bold text-emerald-800/80">
+          <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-4 h-4 rounded object-contain bg-white ring-1 ring-emerald-200" />
+          <span>Dragon Golf Links</span>
+        </span>
+        <span class="font-semibold">by phihung</span>
+      </div>
+    </div>
+
+    <!-- Container độc lập cho Bottom Sheet, Missing-Hole Banner & Pocket Guard (không bị ghi đè khi render lại danh sách hố) -->
+    <div id="caddie-overlay-root"></div>
+  </section>
+
+  <!-- ======================================================================
+       MÀN HÌNH 3: TRANG QUẢN TRỊ GIẢI ĐẤU ĐA NĂNG (ADMIN SETUP)
+       ====================================================================== -->
+  <section id="view-admin" class="hidden max-w-6xl mx-auto px-3 sm:px-6 py-6 pb-20">
+  </section>
+
+  <!-- ======================================================================
+       MÀN HÌNH 4: TRANG NHẬP / SỬA ĐIỂM THỦ CÔNG TOÀN MÀN HÌNH (ADMIN — ĐẤU GẬY)
+       ====================================================================== -->
+  <section id="view-admin-score-entry" class="hidden min-h-screen bg-[#e8e5de] flex flex-col">
+  </section>
+
+  <!-- ======================================================================
+       MODAL 1: NHẬP MÃ PIN (CADDIE FLIGHT / MATCH HOẶC ADMIN)
+       ====================================================================== -->
+  <div id="modal-pin" class="hidden fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target === this) App.closePinModal()">
+    <div class="modal-panel w-full max-w-sm bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200">
+      <div class="bg-[#051814] px-6 py-5 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-white p-0.5 shrink-0 ring-1 ring-emerald-400/60 overflow-hidden">
+            <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+          </div>
+          <div class="min-w-0">
+            <span id="pin-modal-eyebrow" class="text-[10px] font-black uppercase tracking-wider text-emerald-300">DRAGON GOLF LINKS</span>
+            <h3 id="pin-modal-title" class="text-lg sm:text-xl font-black mt-0.5 truncate">Caddie Nhập Điểm</h3>
+          </div>
+        </div>
+        <button onclick="App.closePinModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition">✕</button>
+      </div>
+
+      <div class="p-6 space-y-4">
+        <p id="pin-modal-desc" class="text-sm text-slate-600 leading-relaxed"></p>
+        <div>
+          <div class="relative">
+            <input id="pin-modal-input" type="text" name="caddie_access_code" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" onkeydown="if(event.key === 'Enter'){ event.preventDefault(); App.submitPinModal(); }" placeholder="Nhập mã PIN..."
+              class="pin-masked-input w-full px-11 py-3.5 rounded-2xl border-2 border-slate-300 focus:border-orange-500 focus:ring-4 focus:ring-orange-100 outline-none text-center text-xl font-mono font-black tracking-widest uppercase text-slate-900" />
+            <button id="btn-toggle-pin-visibility" type="button" onclick="App.togglePinModalVisibility()" aria-label="Hiện mã PIN" aria-pressed="false" title="Hiện mã PIN"
+              class="pin-visibility-btn absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition">
+              <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+              </svg>
+            </button>
+          </div>
+          <p id="pin-modal-error" class="hidden mt-2 text-xs font-bold text-rose-600 text-center"></p>
+        </div>
+        <button id="pin-modal-submit-btn" type="button" onclick="App.submitPinModal()" class="w-full py-3.5 rounded-2xl bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-base shadow-lg shadow-orange-600/25 transition active:scale-[0.98] inline-flex items-center justify-center gap-2">
+          Xác Nhận
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 2: CHI TIẾT SCORECARD 18 HỐ (GOLFER ĐẤU GẬY HOẶC TRẬN ĐỐI KHÁNG)
+       ====================================================================== -->
+  <div id="modal-scorecard" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeScorecardModal()">
+    <div class="modal-panel w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div class="bg-[#07111e] text-white px-5 sm:px-6 py-4 flex items-center justify-between gap-3 shrink-0">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span id="sc-match-label" class="px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 text-xs font-extrabold">Scorecard</span>
+            <span id="sc-match-meta" class="text-xs text-slate-300 font-medium truncate"></span>
+          </div>
+          <h3 id="sc-match-title" class="text-sm sm:text-base font-extrabold text-white mt-1 leading-snug">Chi tiết 18 hố</h3>
+        </div>
+        <button onclick="App.closeScorecardModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition">✕</button>
+      </div>
+      <div id="sc-modal-body" class="p-4 sm:p-6 overflow-y-auto space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- Các Modal Quản trị (#modal-engine-switch, #modal-system-login, #modal-create-tournament) được gắn động khi tải admin-ui.js -->
+  <div id="admin-modals-root"></div>
+
+  <!-- MODAL XÁC NHẬN GIỮA MÀN HÌNH DÙNG CHUNG (Thay thế hộp thoại window.confirm trình duyệt) -->
+  <div id="modal-app-confirm" class="hidden fixed inset-0 z-[75] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target === this) App.resolveConfirmDialog(false)">
+    <div class="modal-panel w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200" role="alertdialog" aria-modal="true" aria-labelledby="confirm-dialog-title">
+      <div id="confirm-dialog-header" class="px-5 py-3.5 bg-[#051814] text-white flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span id="confirm-dialog-icon" class="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center text-sm shrink-0">⚠️</span>
+          <h3 id="confirm-dialog-title" class="text-sm sm:text-base font-black truncate">Xác nhận thao tác</h3>
+        </div>
+        <button id="confirm-dialog-close" type="button" onclick="App.resolveConfirmDialog(false)" aria-label="Đóng" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white text-xs transition shrink-0">✕</button>
+      </div>
+      <div class="p-5 space-y-3">
+        <p id="confirm-dialog-message" class="text-sm font-semibold text-slate-700 leading-relaxed whitespace-pre-line"></p>
+        <ul id="confirm-dialog-details" class="hidden rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 space-y-1 text-xs font-bold text-slate-700 max-h-48 overflow-y-auto"></ul>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+        <button id="confirm-dialog-cancel" type="button" onclick="App.resolveConfirmDialog(false)" class="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs sm:text-sm font-extrabold transition">
+          Hủy
+        </button>
+        <button id="confirm-dialog-ok" type="button" onclick="App.resolveConfirmDialog(true)" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-95">
+          Xác nhận
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Service Worker Update Banner -->
+  <div id="sw-update-banner" class="hidden fixed bottom-16 sm:bottom-5 left-1/2 -translate-x-1/2 z-[65] max-w-[94vw] px-3.5 py-2.5 rounded-2xl bg-[#051814] text-white border border-emerald-400/40 shadow-2xl flex items-center gap-2.5">
+    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+    <span class="text-xs sm:text-sm font-bold leading-snug whitespace-nowrap">Có phiên bản mới</span>
+    <button type="button" id="btn-sw-apply-update" onclick="App.applyServiceWorkerUpdate()" class="px-3 py-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition active:scale-95 shrink-0 whitespace-nowrap">
+      Bấm để cập nhật
+    </button>
+    <button type="button" onclick="App.dismissServiceWorkerUpdate()" aria-label="Đóng thông báo cập nhật" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 text-xs font-bold flex items-center justify-center shrink-0 transition">✕</button>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-2xl bg-slate-900 text-white text-xs sm:text-sm font-bold shadow-2xl border border-white/10 max-w-[92vw] text-center toast-animate">
+    <span id="toast-message">Đã lưu!</span>
+  </div>
+
+  <!-- Footer: Dragon Golf Links Identity & Corner Credit -->
+  <footer class="max-w-7xl mx-auto px-4 sm:px-6 pb-6 pt-3 border-t border-slate-200/70 tv-divider flex flex-wrap items-center justify-between gap-2 select-none">
+    <div class="inline-flex items-center gap-2 text-xs text-slate-500 tv-subtext">
+      <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-5 h-5 rounded-md bg-white p-0.5 object-contain ring-1 ring-emerald-200 shadow-xs" />
+      <span class="font-extrabold text-emerald-900 tv-section-title">Dragon Golf Links</span>
+      <span class="opacity-45">•</span>
+      <span class="text-[11px] font-medium">27-Hole Live Score System</span>
+    </div>
+    <span class="text-[11px] font-semibold tracking-wide text-slate-400 tv-subtext">by phihung</span>
+  </footer>
+
+  <!-- Floating Corner Signature (Hiển thị tinh tế ở góc phải dưới trên Desktop & TV Broadcast Mode) -->
+  <div class="hidden sm:inline-flex fixed bottom-2.5 right-3.5 z-30 pointer-events-none select-none items-center gap-1.5 px-2.5 py-1 rounded-full dragon-corner-credit text-[11px]">
+    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+    <span class="font-bold tracking-wide text-emerald-200">Dragon Golf Links</span>
+    <span class="text-white/30">•</span>
+    <span class="font-semibold text-slate-300">by phihung</span>
+  </div>
+
+  <!-- Lưu ý: Firebase Modular SDK được đóng gói (tree-shaken) vào bundle qua npm (`js/services/firebase-adapter.js`). -->
+  <!-- SheetJS (.xlsx) vẫn nạp động (lazy-load) chỉ khi Admin bấm dùng Excel. -->
+
+  <!-- Cấu hình Firebase (nằm trong public/firebase-config.js, giữ nguyên khi Vite build) -->
+  <script src="/firebase-config.js"></script>
+
+  <!-- ES Module Entry Point (Bundled by Vite -> Cloudflare Pages) -->
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

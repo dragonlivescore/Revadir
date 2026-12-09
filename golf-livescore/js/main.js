@@ -1,0 +1,646 @@
+/**
+ * ============================================================================
+ * KHỞI TẠO & ĐIỀU PHỐI TRUNG TÂM (UNIVERSAL GOLF LIVE SCORE FRAMEWORK)
+ * ============================================================================
+ * Tổ hợp các module điều phối giao diện trong `js/app/`:
+ * - `helpers.js`           : Lazy loader AdminUI & ExcelService + DOM helpers
+ * - `navigation.js`        : Định tuyến URL, Portal, sync & bộ lọc Leaderboard
+ * - `dashboard-actions.js` : Đăng nhập System Admin, Dashboard & tạo giải mới
+ * - `caddie-actions.js`    : Lưu/khôi phục phiên Caddie, nháp, khóa mềm & ghi điểm
+ * - `admin-actions.js`     : Cấu hình giải, Flight/Trận, Excel & sinh mã PIN
+ * - `backup-tools.js`      : Khóa toàn giải, đổi DB, sao lưu/khôi phục & công cụ BTC
+ * - `modals-utils.js`      : Scorecard modal, PIN modal, cập nhật SW & tiện ích
+ */
+
+import {
+  DataService,
+  sanitizeLogoUrl,
+  normalizeClubsList,
+  sanitizeClubName
+} from "./services/data-service.js";
+import { navigationMixin } from "./app/navigation.js";
+import { dashboardActionsMixin } from "./app/dashboard-actions.js";
+import { caddieActionsMixin } from "./app/caddie-actions.js";
+import { adminActionsMixin } from "./app/admin-actions.js";
+import { backupToolsMixin } from "./app/backup-tools.js";
+import { modalsUtilsMixin } from "./app/modals-utils.js";
+
+const PIN_EYE_OPEN_SVG = `
+  <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+    <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+    <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+  </svg>
+`;
+
+const PIN_EYE_SLASH_SVG = `
+  <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+    <path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+  </svg>
+`;
+
+function extractLogoSettingsFromDraft(draft) {
+  if (!draft || typeof draft !== "object") return null;
+  return {
+    tournamentLogoUrl: sanitizeLogoUrl(draft.tournamentLogoUrl),
+    teamALogoUrl: sanitizeLogoUrl(draft.teamALogoUrl),
+    teamBLogoUrl: sanitizeLogoUrl(draft.teamBLogoUrl),
+    clubs: normalizeClubsList(draft.clubs)
+  };
+}
+
+function settingsMatchesLogoPatch(settings, patch) {
+  if (!settings || !patch) return true;
+  if (sanitizeLogoUrl(settings.tournamentLogoUrl) !== patch.tournamentLogoUrl) return false;
+  if (sanitizeLogoUrl(settings.teamALogoUrl) !== patch.teamALogoUrl) return false;
+  if (sanitizeLogoUrl(settings.teamBLogoUrl) !== patch.teamBLogoUrl) return false;
+  return JSON.stringify(normalizeClubsList(settings.clubs)) === JSON.stringify(patch.clubs);
+}
+
+function buildPendingClubsSnapshotFromPlayers(players, flightId = "") {
+  const byId = new Map();
+  const byName = new Map();
+  if (Array.isArray(players)) {
+    players.forEach((p) => {
+      if (!p) return;
+      const clubVal = sanitizeClubName(p.club);
+      if (p.id) byId.set(p.id, clubVal);
+      const normName = String(p.name || "").trim().toLowerCase();
+      if (normName) byName.set(normName, clubVal);
+    });
+  }
+  return { byId, byName, flightId };
+}
+
+export const App = {
+  state: {
+    // Điều hướng đa giải đấu & Hệ thống Portal
+    currentSlug: "",
+    notFoundSlug: "",
+    tournamentsIndex: [],
+    portalLoading: false,
+    systemAdminLoggedIn: false,
+    systemAdminUsername: "admin",
+    createTournamentDraft: null,
+
+    tournament: null,
+    evaluation: null,
+    view: "portal", // 'portal' | 'dashboard' | 'loading' | 'not-found' | 'leaderboard' | 'caddie' | 'admin'
+
+    // Trạng thái lọc Leaderboard Đối Kháng
+    leaderboardDay: "1",
+    leaderboardFilter: "all",
+
+    // Trạng thái lọc Leaderboard Đấu Gậy
+    strokeDivisionTab: "gross",
+    strokeDisplayMode: "table", // 'table' | 'flights'
+    strokeStatusFilter: "all",  // 'all' | 'live' | 'finished' | 'upcoming'
+    strokeCourseFilter: "all",  // 'all' | 'AB' | 'BC' | 'CA'
+    strokeSearchQuery: "",
+
+    // Trạng thái Caddie
+    activeCaddieMatchId: null,
+    activeCaddieFlightId: null,
+    caddieHoleFilter: "all",
+    caddiePendingDrafts: {}, // { [flightId]: { [holeNum]: { [playerId]: strokesOrNull } } }
+    caddieSoftUnlockedHoles: {}, // { [`${entityId}_${holeNum}`]: true } - chỉ cục bộ trên máy Caddie
+    caddieActiveHole: null,
+    caddieActivePlayerId: null,
+    caddieV2Tab: "entry",
+    caddieHolePickerOpen: false,
+    caddieTenPlusOpen: false,
+    caddieForceEntry: false,
+
+    // Trạng thái Modal Scorecard & Engine
+    openScorecardType: null, // 'match' | 'golfer' | null
+    openScorecardId: null,
+    engineModalOpen: false,
+    opsDashboardOpen: false,
+    opsDashboardFilter: "all",
+    auditModalOpen: false,
+    auditLogs: [],
+    auditLoading: false,
+    auditEntityFilter: "all",
+    officialExportModalOpen: false,
+    officialExportOptions: null,
+    confirmDialogOpen: false,
+    pinModalTarget: "caddie",
+
+    // Trạng thái Admin
+    adminUnlocked: false,
+    adminDayFilter: "1",
+    adminFlightCourseFilter: "all",
+    showAdminPins: false,
+    openAdminAccordion: "setup",
+    setupDraft: null,
+    flightFormDraft: null,
+    scoreEntry: null, // Trang Nhập / Sửa Điểm Thủ Công toàn màn hình (app/admin/score-entry-actions.js)
+    pendingExcelImport: null,
+    pendingBackupRestore: null,
+    serverBackups: [],
+    serverBackupsLoadedOnce: false,
+
+    // Hiệu ứng & Kết nối
+    tvMode: false,
+    prevItemSignatures: {},
+    lastEngineErrorDetail: "",
+    connection: { mode: "local", engine: "local", firestoreSyncMode: "eco", connected: true }
+  },
+
+  toastTimer: null,
+  _caddieBatchTimers: {},
+  _savingHoleKeys: new Set(),
+  _pendingMatchHoleRescore: {},
+  _pinSubmitting: false,
+  _caddieResumeAttemptedForSlug: "",
+  _swWaitingWorker: null,
+  _swReloadingOnUpdate: false,
+  _opsRefreshTimer: null,
+
+  init() {
+    DataService.ensureFirebaseReady();
+    this._restoreSystemAdminSession();
+
+    DataService.onSystemAuthStateChange((authInfo) => {
+      if (DataService.mode !== "firebase") return;
+      if (authInfo.isSystemAdmin && authInfo.uid && !authInfo.isAnonymous) {
+        this.state.systemAdminLoggedIn = true;
+        this.state.systemAdminUsername = authInfo.email || "admin";
+        this.state.adminUnlocked = true;
+        this.renderPortalAuthButtons();
+        if (this._pendingOpenScoreEntryFlightId && this.state.tournament) {
+          const fid = this._pendingOpenScoreEntryFlightId;
+          this._pendingOpenScoreEntryFlightId = null;
+          this.closePinModal();
+          this.openScoreEntry(fid === "__default__" ? "" : fid);
+        } else if (window.location.hash === "#dashboard" && this.state.view === "portal") {
+          this.navigate("dashboard");
+          this.refreshSystemDashboard();
+        }
+      } else if (!authInfo.isAnonymous && !authInfo.uid && this.state.systemAdminLoggedIn) {
+        this.state.systemAdminLoggedIn = false;
+        this.state.systemAdminUsername = "admin";
+        this.renderPortalAuthButtons();
+      }
+      this._tryResumeCaddieSession();
+    });
+
+    if (import.meta.env?.PROD && "serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        this._registerServiceWorker();
+      });
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (this.state.confirmDialogOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.resolveConfirmDialog(false);
+          return;
+        }
+        if (e.key === "Tab") {
+          const focusables = ["confirm-dialog-ok", "confirm-dialog-cancel", "confirm-dialog-close"]
+            .map((id) => document.getElementById(id))
+            .filter((el) => el && !el.classList.contains("hidden") && !el.disabled);
+          if (focusables.length > 0) {
+            e.preventDefault();
+            const curIdx = focusables.indexOf(document.activeElement);
+            const nextIdx = e.shiftKey
+              ? (curIdx <= 0 ? focusables.length - 1 : curIdx - 1)
+              : (curIdx < 0 || curIdx >= focusables.length - 1 ? 0 : curIdx + 1);
+            focusables[nextIdx].focus();
+          }
+          return;
+        }
+        if (e.key === "Enter") {
+          const activeId = document.activeElement?.id;
+          e.preventDefault();
+          if (activeId === "confirm-dialog-cancel" || activeId === "confirm-dialog-close") {
+            this.resolveConfirmDialog(false);
+          } else {
+            this.resolveConfirmDialog(true);
+          }
+          return;
+        }
+        return;
+      }
+      if (this.state.view === "score-entry" && this._scoreEntryOnGlobalKeydown?.(e)) {
+        return;
+      }
+      if (e.key === "Escape") {
+        this.closePinModal();
+        this.closeScorecardModal();
+        this.closeEngineModal();
+        this.closeOpsDashboard();
+        this.closeAuditModal();
+        this.closeSystemLoginModal();
+        this.closeCreateTournamentModal();
+      }
+      if (e.altKey && (e.key === "d" || e.key === "D") && this.state.currentSlug) {
+        e.preventDefault();
+        this.openEngineModal();
+      }
+    });
+
+    // Tự động đẩy ngay mọi điểm nháp & hàng đợi offline trên máy Caddie nếu khóa màn hình / rời trang
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        this._handlePageVisibilityHidden?.();
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      this._handlePageVisibilityHidden?.();
+    });
+    window.addEventListener("beforeunload", (e) => {
+      return this._handleBeforeUnload?.(e);
+    });
+
+    // Hỗ trợ nút Back / Forward trình duyệt giữa `/` và `/<slug>`
+    window.addEventListener("popstate", () => {
+      this.handleRouteChange();
+    });
+
+    this.handleRouteChange();
+  }
+};
+
+Object.assign(
+  App,
+  navigationMixin,
+  dashboardActionsMixin,
+  caddieActionsMixin,
+  adminActionsMixin,
+  backupToolsMixin,
+  modalsUtilsMixin
+);
+
+// ============================================================================
+// NÂNG CẤP 5: NÚT CON MẮT HIỆN / ẨN MÃ PIN (KHÔNG ĐỔI input.type="password")
+// ============================================================================
+App.setPinModalVisibility = function (visible) {
+  const input = document.getElementById("pin-modal-input");
+  const btn = document.getElementById("btn-toggle-pin-visibility");
+  const showPin = Boolean(visible);
+
+  if (input) {
+    // Luôn giữ input.type === "text" để không kích hoạt popup "Lưu mật khẩu?" của Chrome
+    input.classList.toggle("pin-masked-input", !showPin);
+  }
+  if (btn) {
+    btn.innerHTML = showPin ? PIN_EYE_SLASH_SVG : PIN_EYE_OPEN_SVG;
+    btn.setAttribute("aria-label", showPin ? "Ẩn mã PIN" : "Hiện mã PIN");
+    btn.setAttribute("aria-pressed", showPin ? "true" : "false");
+    btn.title = showPin ? "Ẩn mã PIN" : "Hiện mã PIN";
+  }
+};
+
+App.togglePinModalVisibility = function () {
+  const input = document.getElementById("pin-modal-input");
+  if (!input) return;
+  const isMasked = input.classList.contains("pin-masked-input");
+  this.setPinModalVisibility(isMasked);
+  try {
+    input.focus();
+  } catch (e) {}
+};
+
+const _origOpenPinModal = App.openPinModal;
+App.openPinModal = function (...args) {
+  this.setPinModalVisibility(false);
+  const res = typeof _origOpenPinModal === "function" ? _origOpenPinModal.apply(this, args) : undefined;
+  this.setPinModalVisibility(false);
+  return res;
+};
+
+const _origClosePinModal = App.closePinModal;
+App.closePinModal = function (...args) {
+  const res = typeof _origClosePinModal === "function" ? _origClosePinModal.apply(this, args) : undefined;
+  this.setPinModalVisibility(false);
+  return res;
+};
+
+// ============================================================================
+// NÂNG CẤP 4: XỬ LÝ LOGO GIẢI / ĐỘI / CLB (LAZY-LOAD ADMIN-UI, KHÔNG PHÁ CHUNK)
+// ============================================================================
+App._getLogoDraftByKey = function (draftKey) {
+  if (draftKey === "setupDraft") return this.state.setupDraft;
+  if (draftKey === "createTournamentDraft") return this.state.createTournamentDraft;
+  return null;
+};
+
+App._rerenderLogoDraft = async function (draftKey) {
+  const { AdminUI } = await import("./ui/admin-ui.js");
+  if (draftKey === "setupDraft") {
+    AdminUI.renderTournamentSetupPanel(this);
+  } else if (draftKey === "createTournamentDraft") {
+    AdminUI.renderCreateTournamentModal(this);
+  }
+};
+
+App.handleDraftLogoFileChange = async function (draftKey, field, inputEl, clubIdx = null) {
+  const file = inputEl && inputEl.files ? inputEl.files[0] : null;
+  if (!file) return;
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+
+  try {
+    const { AdminUI } = await import("./ui/admin-ui.js");
+    const dataUrl = await AdminUI.compressImageFileToDataUrl(file, 160, 0.82);
+    if (field === "clubs" && clubIdx !== null && clubIdx !== undefined) {
+      if (!Array.isArray(draft.clubs)) draft.clubs = [];
+      if (draft.clubs[clubIdx]) {
+        draft.clubs[clubIdx].logoUrl = dataUrl;
+      }
+    } else {
+      draft[field] = dataUrl;
+    }
+    await this._rerenderLogoDraft(draftKey);
+    if (typeof this.showToast === "function") {
+      this.showToast("Đã nén và gắn logo thành công!");
+    }
+  } catch (err) {
+    if (typeof this.showToast === "function") {
+      this.showToast(err?.message || "Không thể xử lý ảnh logo.");
+    }
+  } finally {
+    if (inputEl) inputEl.value = "";
+  }
+};
+
+App.updateDraftLogoUrl = function (draftKey, field, value, clubIdx = null, previewId = "") {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+  const trimmed = String(value == null ? "" : value).trim();
+  const safeUrl = sanitizeLogoUrl(trimmed);
+
+  if (field === "clubs" && clubIdx !== null && clubIdx !== undefined) {
+    if (!Array.isArray(draft.clubs)) draft.clubs = [];
+    if (draft.clubs[clubIdx]) {
+      draft.clubs[clubIdx].logoUrl = trimmed;
+    }
+  } else {
+    draft[field] = trimmed;
+  }
+
+  if (previewId) {
+    const box = document.getElementById(previewId);
+    const clearBtn = document.getElementById(`${previewId}-clear`);
+    const badgeEl = document.getElementById(`${previewId}-badge`);
+    if (box) {
+      if (safeUrl) {
+        const img = document.createElement("img");
+        img.src = safeUrl;
+        img.alt = "Logo";
+        img.className = "w-full h-full object-contain";
+        img.onerror = () => {
+          img.style.display = "none";
+        };
+        box.innerHTML = "";
+        box.appendChild(img);
+      } else {
+        box.innerHTML = `<span class="text-slate-300 text-base select-none">🖼️</span>`;
+      }
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", !safeUrl);
+    }
+    if (badgeEl) {
+      badgeEl.classList.toggle("hidden", !safeUrl.startsWith("data:image/"));
+    }
+  }
+};
+
+App.clearDraftLogo = async function (draftKey, field, clubIdx = null) {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+  if (field === "clubs" && clubIdx !== null && clubIdx !== undefined) {
+    if (Array.isArray(draft.clubs) && draft.clubs[clubIdx]) {
+      draft.clubs[clubIdx].logoUrl = "";
+    }
+  } else {
+    draft[field] = "";
+  }
+  await this._rerenderLogoDraft(draftKey);
+};
+
+App.addDraftClub = async function (draftKey) {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+  if (!Array.isArray(draft.clubs)) draft.clubs = [];
+  draft.clubs.push({
+    id: `club_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    name: "",
+    logoUrl: ""
+  });
+  await this._rerenderLogoDraft(draftKey);
+};
+
+App.removeDraftClub = async function (draftKey, clubIdx) {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft || !Array.isArray(draft.clubs)) return;
+  draft.clubs.splice(clubIdx, 1);
+  await this._rerenderLogoDraft(draftKey);
+};
+
+App.updateDraftClubName = function (draftKey, clubIdx, value) {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft || !Array.isArray(draft.clubs) || !draft.clubs[clubIdx]) return;
+  draft.clubs[clubIdx].name = String(value == null ? "" : value);
+};
+
+// Bảo toàn trường `club` trong Form thêm/sửa Flight thủ công
+const _origUpdateFlightDraftPlayer = App.updateFlightDraftPlayer;
+App.updateFlightDraftPlayer = function (idx, field, value) {
+  if (field === "club") {
+    const fd = this.state.flightFormDraft;
+    if (fd && Array.isArray(fd.players) && fd.players[idx]) {
+      fd.players[idx].club = String(value == null ? "" : value);
+    }
+    return;
+  }
+  if (typeof _origUpdateFlightDraftPlayer === "function") {
+    return _origUpdateFlightDraftPlayer.call(this, idx, field, value);
+  }
+};
+
+const _origAddFlightDraftPlayer = App.addFlightDraftPlayer;
+App.addFlightDraftPlayer = function (...args) {
+  const res = typeof _origAddFlightDraftPlayer === "function" ? _origAddFlightDraftPlayer.apply(this, args) : undefined;
+  const fd = this.state.flightFormDraft;
+  if (fd && Array.isArray(fd.players)) {
+    fd.players.forEach((p) => {
+      if (p && p.club === undefined) p.club = "";
+    });
+  }
+  return res;
+};
+
+// Bảo toàn logo giải / logo 2 đội / danh sách logo CLB khi lưu Cấu hình hoặc Tạo giải mới
+const _origSaveSetupToCurrentTournament = App.saveSetupToCurrentTournament;
+if (typeof _origSaveSetupToCurrentTournament === "function") {
+  App.saveSetupToCurrentTournament = async function (...args) {
+    const logoPatch = extractLogoSettingsFromDraft(this.state.setupDraft);
+    const seqBefore = DataService._writeMutationSeq || 0;
+    DataService._pendingSettingsLogoPatch = logoPatch;
+    try {
+      const res = await _origSaveSetupToCurrentTournament.apply(this, args);
+      if (
+        logoPatch &&
+        (DataService._writeMutationSeq || 0) > seqBefore &&
+        this.state.tournament?.settings &&
+        !settingsMatchesLogoPatch(this.state.tournament.settings, logoPatch)
+      ) {
+        await DataService._persistLogoSettingsFallback(logoPatch);
+        if (this.state.setupDraft) {
+          Object.assign(this.state.setupDraft, JSON.parse(JSON.stringify(logoPatch)));
+        }
+      }
+      return res;
+    } finally {
+      DataService._pendingSettingsLogoPatch = null;
+    }
+  };
+}
+
+const _origCreateNewTournamentFromWizard = App.createNewTournamentFromWizard;
+if (typeof _origCreateNewTournamentFromWizard === "function") {
+  App.createNewTournamentFromWizard = async function (...args) {
+    const logoPatch = extractLogoSettingsFromDraft(this.state.setupDraft);
+    const seqBefore = DataService._writeMutationSeq || 0;
+    DataService._pendingSettingsLogoPatch = logoPatch;
+    try {
+      const res = await _origCreateNewTournamentFromWizard.apply(this, args);
+      if (
+        logoPatch &&
+        (DataService._writeMutationSeq || 0) > seqBefore &&
+        this.state.tournament?.settings &&
+        !settingsMatchesLogoPatch(this.state.tournament.settings, logoPatch)
+      ) {
+        await DataService._persistLogoSettingsFallback(logoPatch);
+        if (this.state.setupDraft) {
+          Object.assign(this.state.setupDraft, JSON.parse(JSON.stringify(logoPatch)));
+        }
+      }
+      return res;
+    } finally {
+      DataService._pendingSettingsLogoPatch = null;
+    }
+  };
+}
+
+const _origSubmitCreateTournament = App.submitCreateTournament;
+if (typeof _origSubmitCreateTournament === "function") {
+  App.submitCreateTournament = async function (...args) {
+    const logoPatch = extractLogoSettingsFromDraft(this.state.createTournamentDraft);
+    DataService._pendingSettingsLogoPatch = logoPatch;
+    try {
+      return await _origSubmitCreateTournament.apply(this, args);
+    } finally {
+      DataService._pendingSettingsLogoPatch = null;
+    }
+  };
+}
+
+// Bảo toàn trường `club` của từng Golfer khi lưu Flight thủ công hoặc nạp Excel
+const _origSaveAdminFlight = App.saveAdminFlight;
+if (typeof _origSaveAdminFlight === "function") {
+  App.saveAdminFlight = async function (...args) {
+    const fd = this.state.flightFormDraft;
+    const clubsSnapshot = fd ? buildPendingClubsSnapshotFromPlayers(fd.players, fd.editId || "") : null;
+    const seqBefore = DataService._writeMutationSeq || 0;
+    DataService._pendingFlightClubsMap = clubsSnapshot;
+    try {
+      const res = await _origSaveAdminFlight.apply(this, args);
+      if (
+        clubsSnapshot &&
+        (DataService._writeMutationSeq || 0) > seqBefore &&
+        Array.isArray(this.state.tournament?.flights)
+      ) {
+        const flightsToPatch = [];
+        this.state.tournament.flights.forEach((fl) => {
+          if (clubsSnapshot.flightId && fl.id !== clubsSnapshot.flightId) return;
+          let needsPatch = false;
+          const nextPlayers = (fl.players || []).map((p) => {
+            const normName = String(p?.name || "").trim().toLowerCase();
+            let expected = undefined;
+            if (p?.id && clubsSnapshot.byId.has(p.id)) expected = clubsSnapshot.byId.get(p.id);
+            else if (normName && clubsSnapshot.byName.has(normName)) expected = clubsSnapshot.byName.get(normName);
+            if (expected !== undefined && sanitizeClubName(p.club) !== expected) {
+              needsPatch = true;
+              return { ...p, club: expected };
+            }
+            return p;
+          });
+          if (needsPatch) {
+            flightsToPatch.push({ ...fl, players: nextPlayers });
+          }
+        });
+        if (flightsToPatch.length > 0) {
+          await DataService._persistFlightClubsFallback(flightsToPatch);
+        }
+      }
+      return res;
+    } finally {
+      DataService._pendingFlightClubsMap = null;
+    }
+  };
+}
+
+const _origApplyPendingExcelImport = App.applyPendingExcelImport;
+if (typeof _origApplyPendingExcelImport === "function") {
+  App.applyPendingExcelImport = async function (...args) {
+    const pending = this.state.pendingExcelImport;
+    let clubsSnapshot = null;
+    if (pending && pending.importKind === "stroke_roster" && Array.isArray(pending.flights)) {
+      const allPendingPlayers = pending.flights.flatMap((fl) => fl.players || []);
+      clubsSnapshot = buildPendingClubsSnapshotFromPlayers(allPendingPlayers, "");
+    }
+    const seqBefore = DataService._writeMutationSeq || 0;
+    DataService._pendingFlightClubsMap = clubsSnapshot;
+    try {
+      const res = await _origApplyPendingExcelImport.apply(this, args);
+      if (
+        clubsSnapshot &&
+        (DataService._writeMutationSeq || 0) > seqBefore &&
+        Array.isArray(this.state.tournament?.flights)
+      ) {
+        const flightsToPatch = [];
+        this.state.tournament.flights.forEach((fl) => {
+          let needsPatch = false;
+          const nextPlayers = (fl.players || []).map((p) => {
+            const normName = String(p?.name || "").trim().toLowerCase();
+            let expected = undefined;
+            if (p?.id && clubsSnapshot.byId.has(p.id)) expected = clubsSnapshot.byId.get(p.id);
+            else if (normName && clubsSnapshot.byName.has(normName)) expected = clubsSnapshot.byName.get(normName);
+            if (expected !== undefined && sanitizeClubName(p.club) !== expected) {
+              needsPatch = true;
+              return { ...p, club: expected };
+            }
+            return p;
+          });
+          if (needsPatch) {
+            flightsToPatch.push({ ...fl, players: nextPlayers });
+          }
+        });
+        if (flightsToPatch.length > 0) {
+          await DataService._persistFlightClubsFallback(flightsToPatch);
+        }
+      }
+      return res;
+    } finally {
+      DataService._pendingFlightClubsMap = null;
+    }
+  };
+}
+
+// Gắn đối tượng điều phối giao diện `App` cho các thuộc tính onclick="..." trong HTML
+if (typeof window !== "undefined") {
+  window.App = App;
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => App.init());
+  } else {
+    App.init();
+  }
+}

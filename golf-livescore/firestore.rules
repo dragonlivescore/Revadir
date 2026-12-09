@@ -1,0 +1,199 @@
+rules_version = '2';
+
+// ============================================================================
+// CLOUD FIRESTORE SECURITY RULES — DRAGON GOLF LINKS (SPARK FREE PLAN)
+// ============================================================================
+// Thiết kế chuyên biệt cho gói Firebase Spark Miễn Phí (không cần Cloud Functions):
+// - System Admin xác thực bằng Firebase Auth (Email/Password) -> lưu UID tại `system_admins/{uid}`.
+// - Trọng tài / BTC giải hoặc Caddie xác thực bằng mã PIN băm SHA-256 thông qua
+//   `pin_claims/{pinHash}` + phiên riêng `caddie_sessions/{uid}` (Anonymous Auth).
+// - Khán giả đọc công khai `tournaments/{slug}`, `flights/{id}`, `matches/{id}`,
+//   nhưng TUYỆT ĐỐI KHÔNG đọc được `private_pins` hay liệt kê `pin_claims`.
+// - Caddie chỉ được sửa điểm đúng `flightId` / `matchId` đã mở bằng PIN, không được sửa
+//   tên golfer/HDC/cờ mở khóa, và bị kiểm tra thời gian tự động khóa bằng giờ máy chủ `request.time`.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPasswordUser() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
+    function isSystemAdmin() {
+      return isPasswordUser() &&
+        exists(/databases/$(database)/documents/system_admins/$(request.auth.uid));
+    }
+
+    function hasValidSessionClaim(slug, expectedRole, expectedType, expectedEntityId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)).data.role == expectedRole &&
+        get(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)).data.entityType == expectedType &&
+        get(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)).data.entityId == expectedEntityId &&
+        get(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)).data.pinHash is string &&
+        exists(/databases/$(database)/documents/tournaments/$(slug)/pin_claims/$(
+          get(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)).data.pinHash
+        ));
+    }
+
+    function isTournamentAdmin(slug) {
+      return isSystemAdmin() || hasValidSessionClaim(slug, 'admin', 'admin', '_admin');
+    }
+
+    function isWithinAutoLockWindow(tSettings, entityData) {
+      return !('finishedAt' in entityData) ||
+        entityData.finishedAt == null ||
+        (('autoLockEnabled' in tSettings) && tSettings.autoLockEnabled == false) ||
+        (
+          request.time.toMillis() <=
+          entityData.finishedAt +
+          ((('autoLockDelaySeconds' in tSettings) ? tSettings.autoLockDelaySeconds : 60) * 1000) +
+          5000
+        );
+    }
+
+    function isEntityOpenForCaddie(slug, entityData) {
+      let tDoc = get(/databases/$(database)/documents/tournaments/$(slug)).data;
+      let tSettings = ('settings' in tDoc) ? tDoc.settings : {};
+      let resultStatus = ('resultStatus' in tSettings) ? tSettings.resultStatus : 'LIVE';
+      let statusBlocksCaddie = resultStatus == 'OFFICIAL' || resultStatus == 'ARCHIVED' || resultStatus == 'DRAFT';
+      let globalLocked = ('scoringLocked' in tSettings) && tSettings.scoringLocked == true;
+      let manualLocked = ('locked' in entityData) && entityData.locked == true;
+      let adminOverride = ('adminUnlockedOverride' in entityData) && entityData.adminUnlockedOverride == true;
+
+      return !statusBlocksCaddie && !manualLocked && (adminOverride || (!globalLocked && isWithinAutoLockWindow(tSettings, entityData)));
+    }
+
+    function isSafeCaddieLockTransition(oldData, newData) {
+      // Caddie chỉ được phép KHÓA (`locked: true`), tuyệt đối không được tự mở khóa (`locked: false` hoặc `adminUnlockedOverride: true`)
+      let lockOk = !('locked' in newData) || newData.locked == oldData.locked || newData.locked == true;
+      let overrideOk = !('adminUnlockedOverride' in newData) ||
+        newData.adminUnlockedOverride == oldData.adminUnlockedOverride ||
+        newData.adminUnlockedOverride == false;
+      return lockOk && overrideOk;
+    }
+
+    // 1. Hồ sơ Quản trị viên hệ thống (tự động bootstrap chủ sở hữu đầu tiên)
+    match /system_config/admin_bootstrap {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isPasswordUser() &&
+        !exists(/databases/$(database)/documents/system_config/admin_bootstrap) &&
+        request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if isSystemAdmin();
+    }
+
+    match /system_admins/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isSystemAdmin());
+      allow list: if isSystemAdmin();
+      allow create: if isPasswordUser() && (
+        isSystemAdmin() ||
+        (
+          request.auth.uid == uid &&
+          get(/databases/$(database)/documents/system_config/admin_bootstrap).data.ownerUid == request.auth.uid
+        )
+      );
+      allow update, delete: if isSystemAdmin();
+    }
+
+    // 2. Danh mục giải đấu hiển thị trên Trang chủ & Dashboard
+    match /system_config/tournaments_index {
+      allow read: if true;
+      allow write: if isSystemAdmin();
+    }
+
+    // Chặn tuyệt đối tài liệu mật khẩu chữ rõ cũ (nếu còn sót từ phiên bản cũ)
+    match /system_config/admin {
+      allow read, write: if false;
+    }
+
+    // 3. Bản sao lưu giải đấu trên Server (chỉ Admin được đọc/ghi)
+    match /tournament_backups/{backupId} {
+      allow read: if isSystemAdmin() ||
+        (resource != null && ('tournamentSlug' in resource.data) && isTournamentAdmin(resource.data.tournamentSlug));
+      allow create, update: if isSystemAdmin() ||
+        (('tournamentSlug' in request.resource.data) && isTournamentAdmin(request.resource.data.tournamentSlug));
+      allow delete: if isSystemAdmin();
+    }
+
+    // 4. Giải đấu & các Subcollection Sharded v2
+    match /tournaments/{slug} {
+      allow read: if true;
+      allow create: if isSystemAdmin();
+      allow update: if isTournamentAdmin(slug);
+      allow delete: if isSystemAdmin();
+
+      // Kho lưu mã PIN gốc: CHỈ Admin giải đấu / System Admin đọc & ghi
+      match /private_pins/{docId} {
+        allow read, write: if isTournamentAdmin(slug);
+      }
+
+      // Bảng băm SHA-256 tra cứu mã PIN: chỉ cho `get` từng mã băm cụ thể, CẤM `list`!
+      match /pin_claims/{pinHash} {
+        allow get: if isSignedIn();
+        allow list: if isTournamentAdmin(slug);
+        allow write: if isTournamentAdmin(slug);
+      }
+
+      // Phiên làm việc gắn với UID của Caddie / Trọng tài
+      match /caddie_sessions/{uid} {
+        allow read: if isSignedIn() && (request.auth.uid == uid || isTournamentAdmin(slug));
+        allow create, update: if isSignedIn() &&
+          request.auth.uid == uid &&
+          ('pinHash' in request.resource.data) &&
+          request.resource.data.pinHash is string &&
+          request.resource.data.pinHash.size() == 64 &&
+          exists(/databases/$(database)/documents/tournaments/$(slug)/pin_claims/$(request.resource.data.pinHash)) &&
+          get(/databases/$(database)/documents/tournaments/$(slug)/pin_claims/$(request.resource.data.pinHash)).data.role == request.resource.data.role &&
+          get(/databases/$(database)/documents/tournaments/$(slug)/pin_claims/$(request.resource.data.pinHash)).data.entityType == request.resource.data.entityType &&
+          get(/databases/$(database)/documents/tournaments/$(slug)/pin_claims/$(request.resource.data.pinHash)).data.entityId == request.resource.data.entityId;
+        allow delete: if isSignedIn() && (request.auth.uid == uid || isTournamentAdmin(slug));
+      }
+
+      // Document riêng của từng Flight Đấu Gậy
+      match /flights/{flightId} {
+        allow read: if true;
+        allow create, delete: if isTournamentAdmin(slug);
+        allow update: if isTournamentAdmin(slug) || (
+          hasValidSessionClaim(slug, 'caddie', 'flight', flightId) &&
+          isEntityOpenForCaddie(slug, resource.data) &&
+          isSafeCaddieLockTransition(resource.data, request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['scores', 'startHole', 'startHoleExplicit', 'finishedAt', 'locked', 'adminUnlockedOverride', 'updatedAt'])
+        );
+      }
+
+      // Document riêng của từng Trận Đối Kháng
+      match /matches/{matchId} {
+        allow read: if true;
+        allow create, delete: if isTournamentAdmin(slug);
+        allow update: if isTournamentAdmin(slug) || (
+          hasValidSessionClaim(slug, 'caddie', 'match', matchId) &&
+          isEntityOpenForCaddie(slug, resource.data) &&
+          isSafeCaddieLockTransition(resource.data, request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['holes', 'startHole', 'startHoleExplicit', 'finishedAt', 'locked', 'adminUnlockedOverride', 'updatedAt'])
+        );
+      }
+
+      // Nhật ký Audit Log bất biến (append-only: cấm sửa hoặc xóa)
+      match /audit_logs/{eventId} {
+        allow read: if isTournamentAdmin(slug);
+        allow create: if isSignedIn() &&
+          request.resource.data.eventId == eventId &&
+          request.resource.data.actorUid == request.auth.uid && (
+            isTournamentAdmin(slug) ||
+            (
+              exists(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/tournaments/$(slug)/caddie_sessions/$(request.auth.uid)).data.role == 'caddie' &&
+              request.resource.data.role == 'caddie'
+            )
+          );
+        allow update, delete: if false;
+      }
+    }
+  }
+}
