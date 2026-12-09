@@ -1,0 +1,222 @@
+/**
+ * ============================================================================
+ * ADMIN ACTIONS — EXCEL IMPORT / TEMPLATE & RANDOM PIN GENERATION
+ * ============================================================================
+ */
+
+import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
+import { DataService } from "../../services/data-service.js";
+import { getAdminUI, loadAdminUI, loadExcelService } from "../helpers.js";
+import { ERROR_CODES } from "../../utils/errors.js";
+import { createLogger } from "../../utils/logger.js";
+
+const log = createLogger("admin-excel-pins");
+
+export const adminExcelPinsMixin = {
+  // ==========================================================================
+  // 5. EXCEL MẪU, UPLOAD PREVIEW & RANDOM PIN
+  // ==========================================================================
+  async downloadDynamicExcelTemplate() {
+    if (!this.state.tournament) return;
+    this.showToast("⏳ Đang chuẩn bị file Excel mẫu...");
+    try {
+      const excelSvc = await loadExcelService();
+      const fileName = await excelSvc.downloadDynamicTemplate(this.state.tournament);
+      this.showToast(`📥 Đã tải file mẫu: ${fileName}`);
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { action: "downloadDynamicExcelTemplate" } });
+      this.showToast("⚠️ Không tải được module Excel. Kiểm tra kết nối mạng!");
+    }
+  },
+
+  async exportGolferRosterExcel(options = {}) {
+    if (!this.state.tournament || this._exportingRosterExcel) return null;
+    const isStroke = isStrokePlayFormat(this.state.tournament.settings?.formatType);
+    const hasRosterData = isStroke
+      ? (this.state.tournament.flights || []).some((fl) => Array.isArray(fl?.players) && fl.players.length > 0)
+      : (this.state.tournament.matches || []).length > 0;
+
+    if (!hasRosterData) {
+      this.showToast("⚠️ Chưa có golfer nào để xuất. Hãy tải file mẫu để điền danh sách.");
+      return null;
+    }
+
+    let includePins = true;
+    if (typeof options?.includePins === "boolean") {
+      includePins = options.includePins;
+    } else if (typeof document !== "undefined") {
+      const hidePinsEl = document.getElementById("opt-export-roster-hide-pins");
+      if (hidePinsEl && hidePinsEl.checked) includePins = false;
+    }
+
+    const actionButtons =
+      typeof document !== "undefined"
+        ? Array.from(document.querySelectorAll('[data-action="export-roster-excel"]'))
+        : [];
+    this._exportingRosterExcel = true;
+    actionButtons.forEach((btn) => {
+      btn.disabled = true;
+      btn.classList.add("opacity-60", "cursor-wait");
+    });
+
+    this.showToast("⏳ Đang chuẩn bị file danh sách golfer...");
+    try {
+      const excelSvc = await loadExcelService();
+      const fileName = await excelSvc.downloadRosterExport(this.state.tournament, {
+        includePins,
+        slug: this.state.currentSlug || ""
+      });
+      if (!fileName) {
+        this.showToast("⚠️ Chưa có golfer nào để xuất. Hãy tải file mẫu để điền danh sách.");
+        return null;
+      }
+      const isCsv = String(fileName).toLowerCase().endsWith(".csv");
+      if (isCsv) {
+        this.showToast(
+          includePins
+            ? `📥 Không tải được thư viện Excel (offline) — đã xuất CSV: ${fileName}`
+            : `📥 Đã xuất CSV (đã ẩn mã PIN, chỉ để in/gửi — KHÔNG dùng để nạp lại): ${fileName}`
+        );
+      } else if (!includePins) {
+        this.showToast(`📥 Đã tải: ${fileName} (đã ẩn mã PIN — chỉ để in/gửi, KHÔNG dùng để nạp lại)`);
+      } else {
+        this.showToast(`📥 Đã tải: ${fileName} — sửa xong có thể tải lên lại ở bước 2`);
+      }
+      return fileName;
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { action: "exportGolferRosterExcel" } });
+      this.showToast("⚠️ Không thể xuất file danh sách golfer. Kiểm tra kết nối mạng!");
+      return null;
+    } finally {
+      this._exportingRosterExcel = false;
+      actionButtons.forEach((btn) => {
+        btn.disabled = false;
+        btn.classList.remove("opacity-60", "cursor-wait");
+      });
+    }
+  },
+
+  async handleExcelUpload(event) {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    if (!file || !this.state.tournament) return;
+    try {
+      const [excelSvc, ui] = await Promise.all([loadExcelService(), loadAdminUI()]);
+      const parsed = await excelSvc.readUploadedFile(file, this.state.tournament);
+      this.state.pendingExcelImport = parsed;
+      input.value = "";
+      ui.renderExcelImportPreview(this);
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { action: "handleExcelUpload" } });
+      input.value = "";
+      this.showToast("⚠️ Lỗi nạp module đọc file Excel. Kiểm tra kết nối mạng!");
+    }
+  },
+
+  cancelPendingExcelImport() {
+    this.state.pendingExcelImport = null;
+    getAdminUI()?.renderExcelImportPreview(this);
+  },
+
+  async applyPendingExcelImport(mode = "replace") {
+    const pending = this.state.pendingExcelImport;
+    if (!pending || !pending.valid || !this.state.tournament) return;
+
+    this.captureSnapshot(`Tự lưu trước khi nạp Excel (${pending.fileName})`, true);
+
+    try {
+      if (pending.importKind === "pins_only") {
+        const pairs = pending.changes.map((c) => ({ id: c.id, pin: String(c.newPin ?? "").trim() }));
+        if (pending.isStroke) await DataService.updateFlightPins(pairs);
+        else await DataService.updateMatchPins(pairs);
+        this.state.pendingExcelImport = null;
+        getAdminUI()?.renderExcelImportPreview(this);
+        this.showToast(`✅ Đã cập nhật & đồng bộ mã PIN cho ${pairs.length} mục!`);
+        return;
+      }
+
+      if (pending.importKind === "stroke_roster") {
+        const cleanFlights = pending.flights.map(({ previewPlayers, ...rest }) => ({
+          ...rest,
+          pin: rest.pin !== undefined && rest.pin !== null ? String(rest.pin).trim().toUpperCase().replace(/\s+/g, "") : ""
+        }));
+        if (mode === "append") {
+          const baseNum = this.state.tournament.flights.length;
+          for (let i = 0; i < cleanFlights.length; i++) {
+            const fl = {
+              ...cleanFlights[i],
+              id: `fl_${Date.now().toString(36)}_${i + 1}`,
+              flightNumber: baseNum + i + 1,
+              order: baseNum + i + 1
+            };
+            await DataService.upsertFlight(fl);
+          }
+          this.showToast(`✅ Đã nối thêm ${cleanFlights.length} Flight mới (giữ nguyên điểm nhóm cũ)!`);
+        } else {
+          await DataService.setFullTournament({
+            ...this.state.tournament,
+            flights: cleanFlights
+          });
+          this.showToast(`✅ Đã nạp thành công ${cleanFlights.length} Flight (${pending.totalGolfers} Golfer) lên Server!`);
+        }
+        this.state.pendingExcelImport = null;
+        getAdminUI()?.initStrokeFlightDraft(this, null);
+        getAdminUI()?.renderAll(this);
+        return;
+      }
+
+      if (pending.importKind === "match_roster") {
+        const cleanMatches = (pending.matches || []).map((m) => ({
+          ...m,
+          pin: m.pin !== undefined && m.pin !== null ? String(m.pin).trim().toUpperCase().replace(/\s+/g, "") : ""
+        }));
+        await DataService.setFullTournament({
+          ...this.state.tournament,
+          matches: cleanMatches
+        });
+        this.state.pendingExcelImport = null;
+        this.resetMatchForm();
+        getAdminUI()?.renderAll(this);
+        this.showToast(`✅ Đã nạp thành công ${pending.totalMatches} trận đấu lên Server!`);
+      }
+    } catch (err) {
+      log.logError(err, { details: { action: "applyPendingExcelImport", importKind: pending.importKind } });
+      const msg = err?.message || "Lỗi nạp Excel hoặc đồng bộ bảng mã PIN lên Firestore!";
+      this.showToast(`⚠️ ${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+    }
+  },
+
+  async randomizeAllPins() {
+    if (!this.state.tournament) return;
+    const isStroke = isStrokePlayFormat(this.state.tournament.settings.formatType);
+    const items = isStroke ? this.state.tournament.flights : this.state.tournament.matches;
+    if (!items.length) {
+      this.showToast("Chưa có Flight / Trận đấu nào để tạo mã PIN!");
+      return;
+    }
+    if (!window.confirm(`Tạo mới ngẫu nhiên mã PIN 4 chữ số cho toàn bộ ${items.length} ${isStroke ? "Flight" : "trận đấu"}?`)) return;
+
+    const adminPin = String(this.state.tournament.settings.adminPin || "8386").toUpperCase();
+    const used = new Set([adminPin, "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999", "1234"]);
+    const nextPin = () => {
+      let c = "";
+      do {
+        c = String(Math.floor(1000 + Math.random() * 9000));
+      } while (used.has(c));
+      used.add(c);
+      return c;
+    };
+    const pairs = items.map((it) => ({ id: it.id, pin: nextPin() }));
+    try {
+      if (isStroke) await DataService.updateFlightPins(pairs);
+      else await DataService.updateMatchPins(pairs);
+      this.showToast("🎲 Đã tạo mã PIN 4 chữ số ngẫu nhiên! Bấm 'Tải File Excel Mẫu' hoặc 'Copy Zalo PIN' để phát Caddie.");
+    } catch (err) {
+      log.logError(err, { details: { action: "randomizeAllPins", count: pairs.length } });
+      const msg = err?.message || "Lỗi đồng bộ mã PIN mới lên Firestore!";
+      this.showToast(`⚠️ ${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+    }
+  }
+};

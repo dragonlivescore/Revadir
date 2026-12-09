@@ -1,0 +1,659 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { DataService } from "../js/services/data-service.js";
+import { StrokePlayEngine } from "../js/engines/stroke-play-engine.js";
+import { MatchPlayEngine } from "../js/engines/match-play-engine.js";
+import { LeaderboardUI } from "../js/ui/leaderboard-ui.js";
+import { navigationMixin } from "../js/app/navigation.js";
+
+function createDomEnvironment() {
+  const metrics = {
+    created: 0,
+    innerHtmlWrites: 0,
+    textWrites: 0,
+    classWrites: 0,
+    inserts: 0,
+    removes: 0,
+    reset() {
+      this.created = 0;
+      this.innerHtmlWrites = 0;
+      this.textWrites = 0;
+      this.classWrites = 0;
+      this.inserts = 0;
+      this.removes = 0;
+    }
+  };
+
+  const VOID_TAGS = new Set(["img", "input", "br", "hr", "meta", "link"]);
+  const idMap = new Map();
+
+  function parseHtmlIntoChildren(parent, htmlStr) {
+    parent.children.length = 0;
+    const str = String(htmlStr || "");
+    if (!str.includes("<")) return;
+
+    const stack = [parent];
+    const tagRe = /<\/?([a-zA-Z0-9-]+)([^>]*)>/g;
+    let match;
+    while ((match = tagRe.exec(str)) !== null) {
+      const full = match[0];
+      const tag = match[1].toLowerCase();
+      const attrs = match[2] || "";
+      if (full.startsWith("</")) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+
+      const el = new FakeElement(tag, false);
+      const idM = /\bid="([^"]*)"/.exec(attrs);
+      if (idM) {
+        el.id = idM[1];
+        idMap.set(el.id, el);
+      }
+      const clsM = /\bclass="([^"]*)"/.exec(attrs);
+      if (clsM) el._className = clsM[1];
+      const slotM = /\bdata-slot-key="([^"]*)"/.exec(attrs);
+      if (slotM) el.dataset.slotKey = slotM[1];
+      const cellM = /\bdata-cell-key="([^"]*)"/.exec(attrs);
+      if (cellM) el.dataset.cellKey = cellM[1];
+      const rowM = /\bdata-row-key="([^"]*)"/.exec(attrs);
+      if (rowM) el.dataset.rowKey = rowM[1];
+      const sfilterM = /\bdata-sfilter="([^"]*)"/.exec(attrs);
+      if (sfilterM) el.dataset.sfilter = sfilterM[1];
+      const filterM = /\bdata-filter="([^"]*)"/.exec(attrs);
+      if (filterM) el.dataset.filter = filterM[1];
+
+      const top = stack[stack.length - 1];
+      el.parentNode = top;
+      top.children.push(el);
+
+      const selfClosing = VOID_TAGS.has(tag) || full.endsWith("/>");
+      if (!selfClosing) {
+        stack.push(el);
+      }
+    }
+  }
+
+  class FakeElement {
+    constructor(tagName = "div", countCreate = true) {
+      this.tagName = tagName.toUpperCase();
+      this.id = "";
+      this.children = [];
+      this.parentNode = null;
+      this.dataset = {};
+      this.style = {};
+      this.scrollLeft = 0;
+      this.onclick = null;
+      this._className = "";
+      this._innerHTML = "";
+      this._textContent = "";
+      if (countCreate) metrics.created++;
+    }
+
+    get firstChild() {
+      return this.children[0] || null;
+    }
+
+    get className() {
+      return this._className;
+    }
+
+    set className(val) {
+      this._className = String(val ?? "");
+      metrics.classWrites++;
+    }
+
+    get classList() {
+      const self = this;
+      return {
+        add: (...cls) => {
+          const set = new Set(self._className.split(/\s+/).filter(Boolean));
+          cls.forEach((c) => c && set.add(c));
+          self._className = Array.from(set).join(" ");
+        },
+        remove: (...cls) => {
+          const rm = new Set(cls);
+          self._className = self._className
+            .split(/\s+/)
+            .filter((c) => c && !rm.has(c))
+            .join(" ");
+        },
+        toggle: (c, force) => {
+          const has = self._className.split(/\s+/).includes(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) {
+            if (!has) self._className = `${self._className} ${c}`.trim();
+          } else {
+            self._className = self._className
+              .split(/\s+/)
+              .filter((x) => x && x !== c)
+              .join(" ");
+          }
+          return next;
+        },
+        contains: (c) => self._className.split(/\s+/).includes(c)
+      };
+    }
+
+    get innerHTML() {
+      return this._innerHTML;
+    }
+
+    set innerHTML(val) {
+      this._innerHTML = String(val ?? "");
+      metrics.innerHtmlWrites++;
+      parseHtmlIntoChildren(this, this._innerHTML);
+    }
+
+    get textContent() {
+      return this._textContent;
+    }
+
+    set textContent(val) {
+      this._textContent = String(val ?? "");
+      metrics.textWrites++;
+    }
+
+    getAttribute(name) {
+      if (name === "data-slot-key") return this.dataset.slotKey ?? null;
+      if (name === "data-row-key") return this.dataset.rowKey ?? null;
+      if (name === "data-cell-key") return this.dataset.cellKey ?? null;
+      if (name === "data-shell-mode") return this.dataset.shellMode ?? null;
+      return null;
+    }
+
+    setAttribute(name, val) {
+      if (name === "data-slot-key") this.dataset.slotKey = String(val);
+      if (name === "data-row-key") this.dataset.rowKey = String(val);
+      if (name === "data-cell-key") this.dataset.cellKey = String(val);
+      if (name === "data-shell-mode") this.dataset.shellMode = String(val);
+    }
+
+    removeAttribute() {}
+
+    appendChild(child) {
+      if (!child) return child;
+      if (child.parentNode) {
+        child.parentNode.removeChild(child);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      metrics.inserts++;
+      return child;
+    }
+
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+        metrics.removes++;
+      }
+      return child;
+    }
+
+    insertBefore(newNode, refNode) {
+      if (!refNode) return this.appendChild(newNode);
+      if (newNode.parentNode) {
+        newNode.parentNode.removeChild(newNode);
+      }
+      const idx = this.children.indexOf(refNode);
+      newNode.parentNode = this;
+      if (idx >= 0) this.children.splice(idx, 0, newNode);
+      else this.children.push(newNode);
+      metrics.inserts++;
+      return newNode;
+    }
+
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+
+    querySelectorAll(sel) {
+      const results = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          let match = false;
+          if (sel === "[data-slot-key]") {
+            match = child.dataset.slotKey !== undefined;
+          } else if (sel.startsWith('[data-slot-key="')) {
+            const target = sel.slice(16, -2);
+            match = child.dataset.slotKey === target;
+          } else if (sel.startsWith(".")) {
+            const cls = sel.slice(1);
+            match = child._className.split(/\s+/).includes(cls);
+          }
+          if (match) results.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return results;
+    }
+  }
+
+  const registerId = (id, tag = "div") => {
+    const el = new FakeElement(tag, false);
+    el.id = id;
+    idMap.set(id, el);
+    return el;
+  };
+
+  [
+    "hero-matchplay",
+    "hero-strokeplay",
+    "hero-strokeplay-inner",
+    "leaderboard-matchplay-section",
+    "leaderboard-strokeplay-section",
+    "nav-title",
+    "nav-subtitle",
+    "stroke-division-tabs",
+    "stroke-course-filters",
+    "btn-stroke-mode-table",
+    "btn-stroke-mode-flights",
+    "stroke-leaderboard-body",
+    "stroke-empty-state",
+    "matches-grid",
+    "matches-empty",
+    "matches-empty-title",
+    "matches-empty-desc",
+    "lb-total-matches-pill",
+    "lb-tournament-name",
+    "lb-tournament-subtitle",
+    "lb-match-result-status-wrap",
+    "lb-hero-eyebrow",
+    "lb-right-crest",
+    "lb-mobile-tournament-logo",
+    "lb-team-a-logo-wrap",
+    "lb-team-b-logo-wrap",
+    "lb-team-a-name",
+    "lb-team-b-name",
+    "lb-captain-a",
+    "lb-captain-b",
+    "lb-confirmed-a",
+    "lb-confirmed-b",
+    "lb-projected-a",
+    "lb-projected-b",
+    "lb-target-badge",
+    "lb-days-breakdown",
+    "lb-match-counts",
+    "lb-bar-a",
+    "lb-bar-b",
+    "lb-victory-banner",
+    "lb-victory-text",
+    "lb-ntp-note",
+    "lb-day-tabs",
+    "lb-section-heading"
+  ].forEach((id) => registerId(id));
+
+  const documentMock = {
+    hidden: false,
+    title: "",
+    activeElement: null,
+    documentElement: { style: { setProperty: vi.fn() } },
+    body: { classList: { toggle: vi.fn() }, style: {} },
+    getElementById: (id) => idMap.get(id) || null,
+    querySelector: (sel) => (sel === ".stroke-desktop-table" ? idMap.get("stroke-leaderboard-body")?.querySelector(".stroke-desktop-table") || null : null),
+    querySelectorAll: () => [],
+    createElement: (tag) => new FakeElement(tag, true),
+    addEventListener: vi.fn()
+  };
+
+  return { documentMock, idMap, metrics, FakeElement };
+}
+
+function make144GolferStrokeTournament() {
+  const flights = {};
+  for (let f = 1; f <= 36; f++) {
+    const fId = `fl_${String(f).padStart(2, "0")}`;
+    const players = [];
+    const scores = {};
+    for (let j = 1; j <= 4; j++) {
+      const pIdx = (f - 1) * 4 + j;
+      const pId = `p_${String(pIdx).padStart(3, "0")}`;
+      const hdc = pIdx % 25;
+      players.push({ id: pId, name: `Golfer ${pIdx}`, hdc, divisionId: hdc <= 12 ? "div_a" : "div_b" });
+      scores[pId] = { "1": 4, "2": 4, "3": 4 };
+    }
+    flights[fId] = {
+      id: fId,
+      flightNumber: f,
+      flightName: `Flight ${String(f).padStart(2, "0")}`,
+      courseCombo: "AB",
+      startHole: 1,
+      players,
+      scores
+    };
+  }
+  return DataService.normalizeTournament({
+    schemaVersion: 6,
+    storageLayout: "sharded_v2",
+    settings: {
+      name: "Giải 144 Golfer Test",
+      formatType: "stroke_net",
+      courseCombo: "AB",
+      activeCourseCombos: ["AB"]
+    },
+    flights,
+    matches: {}
+  });
+}
+
+function makeMatchTournament(count = 20) {
+  const matches = {};
+  for (let i = 1; i <= count; i++) {
+    const id = `d1_m${String(i).padStart(2, "0")}`;
+    matches[id] = {
+      id,
+      day: 1,
+      matchNumber: i,
+      format: "SM",
+      courseCombo: "AB",
+      startHole: 1,
+      teamAPlayers: [{ name: `Tiger ${i}`, hdc: 10 }],
+      teamBPlayers: [{ name: `Lion ${i}`, hdc: 10 }],
+      holes: { "1": i % 2 === 0 ? "TIGER" : "LION" }
+    };
+  }
+  return DataService.normalizeTournament({
+    schemaVersion: 6,
+    storageLayout: "sharded_v2",
+    settings: {
+      name: "Giải Match Play P1.2",
+      formatType: "match_up_cap",
+      multiDayMatchPlay: false,
+      matchDaysCount: 1,
+      teamAName: "ICT TIGER",
+      teamBName: "ICT LION"
+    },
+    matches,
+    flights: {}
+  });
+}
+
+describe("Task P1.2 — Keyed Patching & Render Batching cho Leaderboard", () => {
+  let dom;
+
+  beforeEach(() => {
+    dom = createDomEnvironment();
+    vi.stubGlobal("document", dom.documentMock);
+    vi.stubGlobal("window", {
+      scrollTo: vi.fn(),
+      addEventListener: vi.fn(),
+      location: { search: "", pathname: "/test-p12", origin: "http://localhost:4173" }
+    });
+    vi.stubGlobal("navigator", { onLine: true });
+    LeaderboardUI.resetRenderCache();
+  });
+
+  afterEach(() => {
+    LeaderboardUI.resetRenderCache();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("1. Stroke Play 144 golfer: cập nhật 1 golfer tái sử dụng 100% node tr/mobile, chỉ patch đúng row/cell đổi và giữ handler + scrollLeft", () => {
+    const tournament = make144GolferStrokeTournament();
+    // Cho golfer cuối bảng (p_144) có điểm kém nhất ngay từ đầu để luôn giữ nguyên vị trí 144 khi cộng thêm điểm hố 4
+    tournament.flights[35].scores.p_144 = { "1": 8, "2": 8, "3": 8 };
+    const evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    const openScorecardSpy = vi.fn();
+
+    const app = {
+      state: {
+        tournament,
+        evaluation,
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: ""
+      },
+      openGolferScorecard: openScorecardSpy
+    };
+    globalThis.window.App = app;
+
+    LeaderboardUI.render(app, new Set());
+    expect(LeaderboardUI._lastPatchStats.desktop.total).toBe(144);
+    expect(LeaderboardUI._lastPatchStats.desktop.created).toBe(144);
+
+    const bodyEl = dom.idMap.get("stroke-leaderboard-body");
+    const tbody = bodyEl.querySelector('[data-slot-key="desktop-tbody"]');
+    const scrollBox = bodyEl.querySelector(".stroke-desktop-table");
+    scrollBox.scrollLeft = 240;
+
+    // Lưu tham chiếu node & focus input để kiểm tra giữ nguyên danh tính DOM sau patch
+    const firstRowRef = tbody.children[0];
+    const unchangedRowRef = tbody.children[50];
+    const unchangedCells = unchangedRowRef.children.slice();
+    const searchInput = { id: "stroke-search-input" };
+    dom.documentMock.activeElement = searchInput;
+
+    // Cập nhật điểm hố 4 cho đúng 1 golfer đang đứng cuối (Golfer p_144) -> chỉ đổi 1 golfer, chưa vượt hạng
+    dom.metrics.reset();
+    tournament.flights[35].scores.p_144["4"] = 9; // +5 ở hố 4 để giữ vị trí cuối bảng, chỉ đổi Thru/Gross/ToPar/Net
+    app.state.evaluation = StrokePlayEngine.evaluateTournament(tournament);
+
+    LeaderboardUI.render(app, new Set(["p_144"]));
+
+    expect(LeaderboardUI._lastPatchStats.desktop.reused).toBe(144);
+    expect(LeaderboardUI._lastPatchStats.desktop.created).toBe(0);
+    expect(LeaderboardUI._lastPatchStats.desktop.moved).toBe(0);
+    expect(LeaderboardUI._lastPatchStats.desktop.nodesPatched).toBe(1);
+    expect(LeaderboardUI._lastPatchStats.desktop.cellsPatched).toBeGreaterThanOrEqual(4);
+    expect(LeaderboardUI._lastPatchStats.desktop.cellsPatched).toBeLessThanOrEqual(6);
+
+    // Node <tr> và <td> của golfer không đổi được giữ nguyên danh tính 100%
+    expect(tbody.children[0]).toBe(firstRowRef);
+    expect(tbody.children[50]).toBe(unchangedRowRef);
+    expect(unchangedRowRef.children[4]).toBe(unchangedCells[4]);
+    expect(dom.metrics.created).toBe(0);
+
+    // Scroll & activeElement & click handler trên node cũ vẫn nguyên vẹn
+    expect(scrollBox.scrollLeft).toBe(240);
+    expect(dom.documentMock.activeElement).toBe(searchInput);
+    tbody.children[0].onclick();
+    expect(openScorecardSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("2. Đảo hạng khi 1 golfer bứt lên giữ nguyên danh tính row và khớp thứ tự StrokePlayEngine", () => {
+    const tournament = make144GolferStrokeTournament();
+    const app = {
+      state: {
+        tournament,
+        evaluation: StrokePlayEngine.evaluateTournament(tournament),
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: ""
+      },
+      openGolferScorecard: vi.fn()
+    };
+
+    LeaderboardUI.render(app);
+    const tbody = dom.idMap.get("stroke-leaderboard-body").querySelector('[data-slot-key="desktop-tbody"]');
+    const targetOldRef = tbody.children.find((r) => r.dataset.rowKey === "p_144");
+
+    // Golfer p_144 ghi chuỗi birdie hố 4..6 -> leo lên top 1!
+    tournament.flights[35].scores.p_144 = { "1": 3, "2": 3, "3": 3, "4": 3, "5": 3 };
+    app.state.evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    LeaderboardUI.render(app, new Set(["p_144"]));
+
+    expect(app.state.evaluation.grossLeaderboard[0].id).toBe("p_144");
+    expect(tbody.children[0].dataset.rowKey).toBe("p_144");
+    expect(tbody.children[0]).toBe(targetOldRef);
+    expect(LeaderboardUI._lastPatchStats.desktop.created).toBe(0);
+    expect(LeaderboardUI._lastPatchStats.desktop.reused).toBe(144);
+  });
+
+  it("3. Filter/search, chuyển division tab (intentional full rebuild) và chế độ Flight Grid", () => {
+    const tournament = make144GolferStrokeTournament();
+    const app = {
+      ...navigationMixin,
+      state: {
+        tournament,
+        evaluation: StrokePlayEngine.evaluateTournament(tournament),
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: ""
+      },
+      openGolferScorecard: vi.fn()
+    };
+
+    LeaderboardUI.render(app);
+    expect(LeaderboardUI._lastPatchStats.desktop.total).toBe(144);
+
+    // Search đúng tên "Golfer 99"
+    app.state.strokeSearchQuery = "Golfer 99";
+    app.setStrokeStatusFilter("live");
+    expect(LeaderboardUI._lastPatchStats.desktop.total).toBe(1);
+
+    // Bỏ search -> khôi phục đủ 144
+    app.state.strokeSearchQuery = "";
+    app.setStrokeStatusFilter("all");
+    expect(LeaderboardUI._lastPatchStats.desktop.total).toBe(144);
+
+    // Đổi sang Bảng khác có chủ đích -> forceFullRender tạo lại node sạch
+    app.setStrokeDivisionTab("div_a");
+    expect(LeaderboardUI._lastPatchStats.desktop.created).toBe(LeaderboardUI._lastPatchStats.desktop.total);
+
+    // Chuyển sang Flight Grid & patch đúng 1 flight thay đổi (dùng điểm cao để không đảo danh hiệu prize badge giữa các flight)
+    app.setStrokeDisplayMode("flights");
+    expect(LeaderboardUI._lastPatchStats.mode).toBe("stroke_flights");
+    expect(LeaderboardUI._lastPatchStats.flights.total).toBe(36);
+
+    tournament.flights[35].scores.p_144["4"] = 9;
+    app.state.evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    LeaderboardUI.render(app, new Set(["p_144"]));
+    expect(LeaderboardUI._lastPatchStats.flights.reused).toBe(36);
+    expect(LeaderboardUI._lastPatchStats.flights.nodesPatched).toBe(1);
+  });
+
+  it("4. Match Play keyed card patching: chỉ sửa card trận thay đổi và giữ nguyên node/handler các trận khác", () => {
+    const tournament = makeMatchTournament(20);
+    const openMatchSpy = vi.fn();
+    const app = {
+      state: {
+        tournament,
+        evaluation: MatchPlayEngine.evaluateTournament(tournament),
+        view: "leaderboard",
+        leaderboardDay: "1",
+        leaderboardFilter: "all"
+      },
+      openScorecardModal: openMatchSpy
+    };
+    globalThis.window.App = app;
+
+    LeaderboardUI.render(app);
+    expect(LeaderboardUI._lastPatchStats.mode).toBe("match");
+    expect(LeaderboardUI._lastPatchStats.matches.total).toBe(20);
+
+    const grid = dom.idMap.get("matches-grid");
+    const untouchedCard = grid.children[10];
+    const changedCard = grid.children[0];
+
+    dom.metrics.reset();
+    tournament.matches[0].holes["2"] = "TIGER";
+    app.state.evaluation = MatchPlayEngine.evaluateTournament(tournament);
+    LeaderboardUI.render(app, new Set(["d1_m01"]));
+
+    expect(LeaderboardUI._lastPatchStats.matches.reused).toBe(20);
+    expect(LeaderboardUI._lastPatchStats.matches.created).toBe(0);
+    expect(LeaderboardUI._lastPatchStats.matches.nodesPatched).toBe(1);
+    expect(grid.children[10]).toBe(untouchedCard);
+    expect(grid.children[0]).toBe(changedCard);
+
+    changedCard.onclick();
+    expect(openMatchSpy).toHaveBeenCalledWith("d1_m01");
+  });
+
+  it("5. Coalescing nhiều event cùng tick trong handleDataUpdate & debounce search", async () => {
+    const tournament = make144GolferStrokeTournament();
+    const renderSpy = vi.spyOn(LeaderboardUI, "render");
+    const app = {
+      ...navigationMixin,
+      state: {
+        tournament: null,
+        evaluation: null,
+        prevItemSignatures: {},
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: "",
+        openScorecardId: null
+      },
+      applyTeamThemeColors: vi.fn(),
+      _tryResumeCaddieSession: vi.fn(),
+      openGolferScorecard: vi.fn()
+    };
+
+    // Bắn 5 handleDataUpdate liên tiếp trong cùng 1 tick -> gộp thành 1 lần LeaderboardUI.render duy nhất!
+    for (let k = 1; k <= 5; k++) {
+      const clone = JSON.parse(JSON.stringify(tournament));
+      clone.flights[0].scores.p_001["4"] = k + 2;
+      app.handleDataUpdate(clone);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+
+    // Search gõ liên tiếp -> debounce chỉ render 1 lần sau 80ms
+    vi.useFakeTimers();
+    try {
+      renderSpy.mockClear();
+      app.onStrokeSearchInput("G");
+      app.onStrokeSearchInput("Go");
+      app.onStrokeSearchInput("Golfer 1");
+      expect(renderSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(85);
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("6. Benchmark đơn giản với 144 golfer: 20 lượt cập nhật liên tiếp chỉ chạm < 2% số ô DOM", () => {
+    const tournament = make144GolferStrokeTournament();
+    const app = {
+      state: {
+        tournament,
+        evaluation: StrokePlayEngine.evaluateTournament(tournament),
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: ""
+      },
+      openGolferScorecard: vi.fn()
+    };
+
+    LeaderboardUI.render(app);
+    dom.metrics.reset();
+
+    let totalCellsPatched = 0;
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i++) {
+      // Sửa điểm hố 4 ở đúng golfer đứng cuối bảng (p_144) để đo chi phí update tuần tự
+      tournament.flights[35].scores.p_144["4"] = 8 + (i % 2);
+      app.state.evaluation = StrokePlayEngine.evaluateTournament(tournament);
+      LeaderboardUI.render(app, new Set(["p_144"]));
+      totalCellsPatched += LeaderboardUI._lastPatchStats.desktop.cellsPatched;
+    }
+    const elapsedMs = performance.now() - t0;
+
+    // Nếu rebuild toàn bộ 20 lần: 20 * 144 * 9 = 25,920 ô; keyed patching chỉ sửa đúng dòng đổi (< 2% số ô)
+    const fullRebuildCells = 20 * 144 * 9;
+    expect(totalCellsPatched).toBeLessThan(fullRebuildCells * 0.02);
+    expect(dom.metrics.created).toBe(0);
+    expect(elapsedMs).toBeLessThan(2000);
+  });
+});
