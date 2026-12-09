@@ -579,15 +579,15 @@ export const strokeViewMixin = {
             <table class="w-full text-left border-collapse min-w-[760px]">
               <thead>
                 <tr class="bg-slate-100/90 tv-surface text-[11px] font-extrabold uppercase tracking-wider text-slate-600 tv-subtext border-b border-slate-200 tv-divider">
-                  <th class="py-3 px-3 text-center w-14">Hạng</th>
-                  <th class="py-3 px-3">Golfer (HDC)</th>
-                  <th class="py-3 px-2.5 text-center">Bảng</th>
-                  <th class="py-3 px-2.5 text-center">Thru</th>
-                  <th class="py-3 px-2.5 text-center">Gross</th>
-                  <th class="py-3 px-2.5 text-center">+/- Par</th>
-                  <th data-slot-key="hdc-col-header" class="py-3 px-2.5 text-center"></th>
-                  <th data-slot-key="net-col-header" class="py-3 px-3 text-center"></th>
-                  <th class="py-3 px-3 text-right">Danh hiệu dự kiến</th>
+                  <th class="tv-col-rank py-3 px-3 text-center w-14">Hạng</th>
+                  <th class="tv-col-golfer py-3 px-3">Golfer (HDC)</th>
+                  <th class="tv-col-div py-3 px-2.5 text-center">Bảng</th>
+                  <th class="tv-col-thru py-3 px-2.5 text-center">Thru</th>
+                  <th class="tv-col-gross py-3 px-2.5 text-center">Gross</th>
+                  <th class="tv-col-topar py-3 px-2.5 text-center">+/- Par</th>
+                  <th data-slot-key="hdc-col-header" class="tv-col-hdc tv-hide py-3 px-2.5 text-center"></th>
+                  <th data-slot-key="net-col-header" class="tv-col-net py-3 px-3 text-center"></th>
+                  <th class="tv-col-prize py-3 px-3 text-right">Danh hiệu dự kiến</th>
                 </tr>
               </thead>
               <tbody data-slot-key="desktop-tbody" class="divide-y divide-slate-100 tv-divider text-xs sm:text-sm"></tbody>
@@ -660,7 +660,7 @@ export const strokeViewMixin = {
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
             tr.className = `cursor-pointer hover:bg-orange-50/50 transition ${flashCls}`.trim();
             tr.onclick = () => invokeScorecard(g.id);
-            patchKeyedCells(tr, this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap));
+            patchKeyedCells(tr, this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app));
             return tr;
           },
           patchNode: (tr, g) => {
@@ -669,7 +669,7 @@ export const strokeViewMixin = {
             const clsChanged = patchClassIfChanged(tr, nextCls);
             const cellRes = patchKeyedCells(
               tr,
-              this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap)
+              this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app)
             );
             return {
               mutated: clsChanged || cellRes.mutated,
@@ -919,17 +919,24 @@ export const strokeViewMixin = {
     `;
   },
 
-  _buildStrokeGolferRowCells(g, settings, showCourseTag = false, clubMap = null) {
+  _buildStrokeGolferRowCells(g, settings, showCourseTag = false, clubMap = null, app = null) {
     const clubInfo = resolveGolferClubInfo(g, clubMap);
+    const rankDelta = app?.state?.tvMode ? Number(app.state.tvRankDeltaMap?.[g.id] || 0) : 0;
+    const rankDeltaHtml =
+      rankDelta > 0
+        ? `<span class="tv-rank-delta text-emerald-400 font-black ml-1">▲</span>`
+        : rankDelta < 0
+          ? `<span class="tv-rank-delta text-rose-400 font-black ml-1">▼</span>`
+          : "";
     let rankBadge = `<span class="text-slate-400 font-bold">-</span>`;
     if (g.rank === 1) {
-      rankBadge = `<span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-amber-400 text-slate-950 font-black text-xs shadow-sm">1</span>`;
+      rankBadge = `<span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-amber-400 text-slate-950 font-black text-xs shadow-sm">1</span>${rankDeltaHtml}`;
     } else if (g.rank === 2) {
-      rankBadge = `<span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-slate-300 text-slate-900 font-black text-xs">2</span>`;
+      rankBadge = `<span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-slate-300 text-slate-900 font-black text-xs">2</span>${rankDeltaHtml}`;
     } else if (g.rank === 3) {
-      rankBadge = `<span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-orange-200 text-orange-950 font-black text-xs">3</span>`;
+      rankBadge = `<span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-orange-200 text-orange-950 font-black text-xs">3</span>${rankDeltaHtml}`;
     } else if (g.rank) {
-      rankBadge = `<span class="font-extrabold text-slate-700 tv-section-title tabular-nums">${g.rank}</span>`;
+      rankBadge = `<span class="font-extrabold text-slate-700 tv-section-title tabular-nums">${g.rank}</span>${rankDeltaHtml}`;
     }
 
     let thruHtml = `<span class="text-xs text-slate-400 tv-subtext">${escapeHtml(g.thruLabel)}</span>`;
@@ -1025,21 +1032,21 @@ export const strokeViewMixin = {
       : "";
 
     const golferHtml = `
-      <div class="flex items-center gap-1.5 flex-wrap">
+      <div class="flex items-center gap-1.5 flex-wrap tv-golfer-primary-row">
         ${renderClubLogoImgHTML(clubInfo, "w-5 h-5")}
-        <span class="font-extrabold text-slate-900 tv-section-title">${escapeHtml(g.name)}</span>
+        <span class="tv-golfer-name font-extrabold text-slate-900 tv-section-title truncate">${escapeHtml(g.name)}</span>
         ${
           clubInfo
-            ? `<span class="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold whitespace-nowrap">${escapeHtml(clubInfo.name)}</span>`
+            ? `<span class="tv-club-pill px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold whitespace-nowrap">${escapeHtml(clubInfo.name)}</span>`
             : ""
         }
         ${
           settings.formatType !== "stroke_sys36"
-            ? `<span class="px-1.5 py-0.2 rounded bg-slate-100 tv-pill-bg text-slate-600 text-[10px] font-extrabold tabular-nums">HDC ${escapeHtml(g.inputHdc)}</span>`
+            ? `<span class="tv-hide px-1.5 py-0.2 rounded bg-slate-100 tv-pill-bg text-slate-600 text-[10px] font-extrabold tabular-nums">HDC ${escapeHtml(g.inputHdc)}</span>`
             : ""
         }
       </div>
-      <div class="flex items-center gap-2 text-[11px] text-slate-500 tv-subtext mt-0.5 flex-wrap">
+      <div class="tv-hide flex items-center gap-2 text-[11px] text-slate-500 tv-subtext mt-0.5 flex-wrap">
         <span class="font-semibold">${escapeHtml(g.flightName)}</span>
         ${courseTag}
         ${shotgunTag}
@@ -1048,19 +1055,19 @@ export const strokeViewMixin = {
     `;
 
     return [
-      { key: "rank", className: "py-3 px-3 text-center", html: rankBadge },
-      { key: "golfer", className: "py-3 px-3", html: golferHtml },
+      { key: "rank", className: "tv-col-rank py-3 px-3 text-center", html: rankBadge },
+      { key: "golfer", className: "tv-col-golfer py-3 px-3", html: golferHtml },
       {
         key: "division",
-        className: "py-3 px-2.5 text-center",
+        className: "tv-col-div py-3 px-2.5 text-center",
         html: `<span class="px-2 py-0.5 rounded-lg bg-slate-100 tv-pill-bg text-slate-700 text-[11px] font-bold whitespace-nowrap">${escapeHtml(g.divisionName)}</span>`
       },
-      { key: "thru", className: "py-3 px-2.5 text-center", html: thruHtml },
-      { key: "gross", className: "py-3 px-2.5 text-center", html: grossHtml },
-      { key: "toPar", className: "py-3 px-2.5 text-center", html: toParHtml },
-      { key: "hdc", className: "py-3 px-2.5 text-center", html: hdcCellHtml },
-      { key: "net", className: "py-3 px-3 text-center", html: netCellHtml },
-      { key: "prize", className: "py-3 px-3 text-right", html: renderPrizeBadgeHTML(g.prizeBadge) }
+      { key: "thru", className: "tv-col-thru py-3 px-2.5 text-center", html: thruHtml },
+      { key: "gross", className: "tv-col-gross py-3 px-2.5 text-center", html: grossHtml },
+      { key: "toPar", className: "tv-col-topar py-3 px-2.5 text-center", html: toParHtml },
+      { key: "hdc", className: "tv-col-hdc tv-hide py-3 px-2.5 text-center", html: hdcCellHtml },
+      { key: "net", className: "tv-col-net py-3 px-3 text-center", html: netCellHtml },
+      { key: "prize", className: "tv-col-prize py-3 px-3 text-right", html: renderPrizeBadgeHTML(g.prizeBadge) }
     ];
   },
 

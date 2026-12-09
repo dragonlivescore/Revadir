@@ -21,6 +21,7 @@ import {
 } from "./helpers.js";
 import { ERROR_CODES, formatErrorForCaddie, normalizeError } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
+import { parseTvUrlParams } from "./tv-mode.js";
 
 const log = createLogger("navigation");
 
@@ -92,6 +93,8 @@ export const navigationMixin = {
     const params = new URLSearchParams(window.location.search || "");
     const urlPin = params.get("pin");
     this._pendingUrlPin = urlPin ? urlPin.trim().toUpperCase() : null;
+    const tvParams = parseTvUrlParams(window.location.search || "");
+    this._pendingUrlTvConfig = tvParams.enabled && !tvParams.hasPin ? tvParams : null;
 
     const slug = this.getRouteSlugFromLocation();
 
@@ -523,6 +526,7 @@ export const navigationMixin = {
     if (this.state.view === "score-entry") {
       getAdminUI()?.renderScoreEntryTopbar?.(this);
     }
+    this._updateTvFooterStatus?.();
   },
 
   handleDataUpdate(tournament) {
@@ -557,6 +561,7 @@ export const navigationMixin = {
     this.state.tournament = tournament;
     this.state.evaluation = evaluation;
     this.state.prevItemSignatures = nextSigs;
+    this._onTvDataUpdated?.(tournament, evaluation);
 
     this.applyTeamThemeColors(tournament.settings);
 
@@ -604,6 +609,16 @@ export const navigationMixin = {
       } else {
         const nextTargetView = pendingView === "admin" && this.state.adminUnlocked ? "admin" : "leaderboard";
         this.navigate(nextTargetView);
+      }
+      if (this._pendingUrlTvConfig?.enabled && this.state.view === "leaderboard" && !this._pendingUrlPin) {
+        const tvCfg = this._pendingUrlTvConfig;
+        this._pendingUrlTvConfig = null;
+        this.setTvMode(true, {
+          fromUrl: true,
+          pageSec: tvCfg.pageSec,
+          rotateEnabled: tvCfg.rotateEnabled,
+          rotateSec: tvCfg.rotateSec
+        });
       }
     } else if (this.state.view === "leaderboard") {
       // Gộp nhiều event trong cùng tick và chỉ keyed-patch khi người dùng thực sự đang xem Leaderboard
@@ -841,29 +856,6 @@ export const navigationMixin = {
       this.resetMatchForm();
     }
     ui.renderAll(this);
-  },
-
-  toggleTvMode() {
-    this.setTvMode(!this.state.tvMode);
-  },
-
-  setTvMode(enabled) {
-    this.state.tvMode = enabled;
-    document.body.classList.toggle("tv-mode", enabled);
-    DataService.setClientContext({ tvMode: enabled });
-    setElText("btn-tv-mode-label", enabled ? "Thoát TV Mode" : "Màn hình TV");
-
-    if (enabled) {
-      this.state.leaderboardFilter = "all";
-      this.state.strokeStatusFilter = "all";
-      this.state.strokeCourseFilter = "all";
-      LeaderboardUI.render(this);
-      if (document.documentElement.requestFullscreen) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      }
-    } else if (document.fullscreenElement && document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
-    }
   },
 
   setLeaderboardDay(day) {

@@ -215,6 +215,8 @@ export const migrationMixin = {
       return true;
     };
 
+    await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine });
+
     if (requiredEngine === "rtdb") {
       let rtdbOk = false;
       if (this.rtdb) {
@@ -244,8 +246,6 @@ export const migrationMixin = {
         }
       }
     }
-
-    await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine });
 
     if (cleanSlug === this.tournamentSlug) {
       this.storageLayout = "sharded_v2";

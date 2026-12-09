@@ -26,6 +26,7 @@ import { caddieActionsMixin } from "./app/caddie-actions.js";
 import { adminActionsMixin } from "./app/admin-actions.js";
 import { backupToolsMixin } from "./app/backup-tools.js";
 import { modalsUtilsMixin } from "./app/modals-utils.js";
+import { tvModeMixin, TV_DEFAULT_PAGE_SEC, TV_DEFAULT_ROTATE_SEC } from "./app/tv-mode.js";
 
 const PIN_EYE_OPEN_SVG = `
   <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -168,6 +169,12 @@ export const App = {
 
     // Hiệu ứng & Kết nối
     tvMode: false,
+    tvConfig: { pageSec: TV_DEFAULT_PAGE_SEC, rotateEnabled: true, rotateSec: TV_DEFAULT_ROTATE_SEC },
+    tvCurrentPage: 0,
+    tvTotalPages: 1,
+    tvPausedUntil: 0,
+    tvLastDataUpdatedAt: 0,
+    tvRankDeltaMap: {},
     prevItemSignatures: {},
     lastEngineErrorDetail: "",
     connection: { mode: "local", engine: "local", firestoreSyncMode: "eco", connected: true }
@@ -253,6 +260,9 @@ export const App = {
       if (this.state.view === "score-entry" && this._scoreEntryOnGlobalKeydown?.(e)) {
         return;
       }
+      if (this._onTvKeydown?.(e)) {
+        return;
+      }
       if (e.key === "Escape") {
         this.closePinModal();
         this.closeScorecardModal();
@@ -297,7 +307,8 @@ Object.assign(
   caddieActionsMixin,
   adminActionsMixin,
   backupToolsMixin,
-  modalsUtilsMixin
+  modalsUtilsMixin,
+  tvModeMixin
 );
 
 // ============================================================================

@@ -332,7 +332,7 @@ export function renderGolfScoreCell(holeDetail) {
 
 export function renderPrizeBadgeHTML(prizeBadge) {
   if (!prizeBadge) return `<span class="text-slate-300 text-xs tv-subtext">—</span>`;
-  const suffix = prizeBadge.isOfficial ? "" : ` <span class="opacity-75 font-semibold text-[9px]">(Dự kiến)</span>`;
+  const suffix = prizeBadge.isOfficial ? "" : ` <span class="tv-hide opacity-75 font-semibold text-[9px]">(Dự kiến)</span>`;
   let cls = "bg-slate-100 text-slate-800 border-slate-300";
   if (prizeBadge.tier === "grand") {
     cls = "bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 text-slate-950 border-amber-500 shadow-sm";

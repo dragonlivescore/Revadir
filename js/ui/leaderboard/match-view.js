@@ -331,12 +331,18 @@ export const matchViewMixin = {
       return String(m.day) === app.state.leaderboardDay;
     });
 
-    const filtered = dayMatches.filter((m) => {
+    const rawFiltered = dayMatches.filter((m) => {
       const f = app.state.leaderboardFilter;
       if (f === "all") return true;
       if (f === "4B" || f === "SM") return m.format === f;
       return m.stats.state === f;
     });
+    const filtered = app.state.tvMode
+      ? [...rawFiltered].sort((a, b) => {
+          const order = { live: 0, finished: 1, upcoming: 2 };
+          return (order[a.stats?.state] ?? 2) - (order[b.stats?.state] ?? 2);
+        })
+      : rawFiltered;
 
     setElText("lb-total-matches-pill", `${filtered.length} trận`);
 

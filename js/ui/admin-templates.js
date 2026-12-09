@@ -137,7 +137,7 @@ export const ADMIN_VIEW_INNER_HTML = `
         <div id="admin-setup-card" data-acc-card="setup" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="setup" onclick="App.toggleAdminAccordion('setup')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center text-xs font-black shrink-0">🏆</span>
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">🏆</span>
               <span class="text-sm font-extrabold text-slate-900 truncate">Thiết lập giải &amp; thể thức</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -156,7 +156,7 @@ export const ADMIN_VIEW_INNER_HTML = `
         <div data-acc-card="excel" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="excel" onclick="App.toggleAdminAccordion('excel')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center text-xs font-black shrink-0">📊</span>
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">📊</span>
               <span class="text-sm font-extrabold text-slate-900 truncate">Excel &amp; nạp danh sách</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -221,7 +221,7 @@ export const ADMIN_VIEW_INNER_HTML = `
         <div id="admin-scoring-lock-card" data-acc-card="lock" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="lock" onclick="App.toggleAdminAccordion('lock')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center text-xs font-black shrink-0">🔒</span>
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">🔒</span>
               <span class="text-sm font-extrabold text-slate-900 truncate">Khóa sửa điểm</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -240,7 +240,7 @@ export const ADMIN_VIEW_INNER_HTML = `
         <div id="admin-day2-privacy-card" data-acc-card="day2" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="day2" onclick="App.toggleAdminAccordion('day2')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center text-xs font-black shrink-0">📅</span>
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">📅</span>
               <span class="text-sm font-extrabold text-slate-900 truncate">Lịch đấu Ngày 2</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -260,7 +260,7 @@ export const ADMIN_VIEW_INNER_HTML = `
         <div data-acc-card="backup" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="backup" onclick="App.toggleAdminAccordion('backup')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center text-xs font-black shrink-0">☁️</span>
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">☁️</span>
               <span class="text-sm font-extrabold text-slate-900 truncate">Sao lưu &amp; khôi phục</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -311,7 +311,7 @@ export const ADMIN_VIEW_INNER_HTML = `
         <div data-acc-card="tools" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="tools" onclick="App.toggleAdminAccordion('tools')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center text-xs font-black shrink-0">🧰</span>
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">🧰</span>
               <span class="text-sm font-extrabold text-slate-900 truncate">Công cụ BTC</span>
             </div>
             <svg id="acc-chevron-tools" class="w-4 h-4 text-slate-500 transition-transform duration-200 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
@@ -319,6 +319,11 @@ export const ADMIN_VIEW_INNER_HTML = `
             </svg>
           </button>
           <div id="acc-panel-tools" class="hidden px-4 pb-4 pt-3 border-t border-slate-100 space-y-2.5">
+            <button type="button" id="btn-admin-copy-tv-link" onclick="App.copyTvModeLink()" class="w-full px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white text-xs sm:text-sm font-bold text-left">
+              <div>📺 Sao chép link TV Mode (?tv=1)</div>
+              <div class="text-[11px] font-normal text-slate-300">Mở thẳng màn hình TV tự phóng to, tự cuộn &amp; luân phiên bảng đấu</div>
+            </button>
+
             <button type="button" id="btn-admin-quick-engine" onclick="App.openEngineModal()" class="w-full px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs sm:text-sm font-bold text-left">
               <span>⚡ Chuyển đổi DB</span>
             </button>

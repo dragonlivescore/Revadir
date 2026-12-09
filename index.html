@@ -242,7 +242,7 @@
         </button>
 
         <!-- Caddie Scoring Button -->
-        <button onclick="App.openPinModal('caddie')" class="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-orange-500 hover:bg-orange-400 text-white shadow-lg shadow-orange-950/40 transition active:scale-95">
+        <button onclick="App.openPinModal('caddie')" class="tv-hide inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-orange-500 hover:bg-orange-400 text-white shadow-lg shadow-orange-950/40 transition active:scale-95">
           <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.3">
             <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
           </svg>
@@ -273,6 +273,32 @@
   </div>
 
   <!-- ======================================================================
+       TV MODE CHROME (HEADER 1 HÀNG, TICKER SỰ KIỆN)
+       ====================================================================== -->
+  <header id="tv-header" class="hidden">
+    <div class="tv-header-left">
+      <div class="tv-header-logo-wrap">
+        <img src="/logo-dragon.jpg" alt="Dragon Golf Links" />
+      </div>
+      <div class="min-w-0">
+        <h2 id="tv-header-title" class="truncate">DRAGON GOLF LINKS LIVE SCORE</h2>
+        <div id="tv-header-subtitle" class="truncate">Dragon Golf Links • 27 Hố</div>
+      </div>
+    </div>
+    <div class="tv-header-right">
+      <div id="tv-header-logos" class="hidden tv-header-logos"></div>
+      <span id="tv-active-tab-badge">Best Gross</span>
+      <span id="tv-live-clock" class="tabular-nums">--:--</span>
+    </div>
+  </header>
+
+  <div id="tv-ticker" class="hidden" aria-live="polite">
+    <span id="tv-ticker-icon">⛳</span>
+    <span id="tv-ticker-tag">CẬP NHẬT</span>
+    <span id="tv-ticker-text" class="truncate"></span>
+  </div>
+
+  <!-- ======================================================================
        MÀN HÌNH 1: LIVE LEADERBOARD (HỖ TRỢ ĐẤU GẬY & ĐỐI KHÁNG)
        ====================================================================== -->
   <main id="view-leaderboard" class="hidden pb-14">
@@ -298,7 +324,7 @@
       <!-- Panel Giải Cá Nhân (Mặc định hiện hành) -->
       <div id="stroke-individual-panel" class="space-y-4">
       <!-- Tabs Best Gross / Best Net & Các Bảng đấu -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="tv-hide flex flex-wrap items-center justify-between gap-3">
         <div id="stroke-division-tabs" class="inline-flex p-1 rounded-2xl bg-slate-200/90 tv-surface border border-slate-300/60 overflow-x-auto no-scrollbar max-w-full"></div>
 
         <div class="tv-hide flex flex-wrap items-center gap-2">
@@ -564,6 +590,26 @@
     <button type="button" onclick="App.dismissServiceWorkerUpdate()" aria-label="Đóng thông báo cập nhật" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 text-xs font-bold flex items-center justify-center shrink-0 transition">✕</button>
   </div>
 
+  <!-- Nút thoát TV nổi (tự ẩn sau 3s không thao tác) + Gợi ý Toàn màn hình + Slide nhà tài trợ -->
+  <button id="btn-tv-exit-float" type="button" onclick="App.setTvMode(false)" class="hidden" title="Thoát TV Mode (Esc / T)">
+    <span>✕ Thoát TV Mode (Esc)</span>
+  </button>
+
+  <div id="tv-fullscreen-prompt" class="hidden" role="dialog" aria-modal="false">
+    <button type="button" onclick="App.requestTvFullscreenFromPrompt()" class="tv-fs-ok-btn">
+      📺 Nhấn OK / Enter để vào toàn màn hình
+    </button>
+    <button type="button" onclick="App.dismissTvFullscreenPrompt()" class="tv-fs-close-btn" aria-label="Đóng gợi ý toàn màn hình">✕</button>
+  </div>
+
+  <div id="tv-sponsor-overlay" class="hidden">
+    <div class="tv-sponsor-card">
+      <div class="tv-sponsor-eyebrow">ĐƠN VỊ TỔ CHỨC &amp; ĐỒNG HÀNH</div>
+      <div id="tv-sponsor-title" class="tv-sponsor-title"></div>
+      <div id="tv-sponsor-logos-grid" class="tv-sponsor-logos-grid"></div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-2xl bg-slate-900 text-white text-xs sm:text-sm font-bold shadow-2xl border border-white/10 max-w-[92vw] text-center toast-animate">
     <span id="toast-message">Đã lưu!</span>
@@ -586,6 +632,29 @@
       <span class="font-semibold text-slate-300">by phihung</span>
     </div>
   </footer>
+
+  <!-- TV Mode Footer Bar (Cố định đáy ở TV Mode, chứa credit trong luồng bố cục) -->
+  <div id="tv-footer" class="hidden">
+    <div class="tv-footer-conn">
+      <span id="tv-conn-dot" class="tv-conn-dot tv-dot-live"></span>
+      <span id="tv-conn-text">Đang đồng bộ...</span>
+    </div>
+    <div class="tv-footer-center">
+      <span id="tv-pause-badge" class="hidden">⏸ Tạm dừng</span>
+      <div id="tv-page-wrap" class="tv-page-wrap">
+        <span id="tv-page-indicator">Trang 1/1</span>
+        <div id="tv-page-progress-track">
+          <div id="tv-page-progress-bar" style="width: 100%"></div>
+        </div>
+      </div>
+    </div>
+    <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full dragon-corner-credit text-[11px] select-none">
+      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+      <span class="font-bold tracking-wide text-emerald-200">Dragon Golf Links</span>
+      <span class="text-white/30">•</span>
+      <span class="font-semibold text-slate-300">by phihung</span>
+    </div>
+  </div>
 
   <!-- Lưu ý: Firebase Modular SDK được đóng gói (tree-shaken) vào bundle qua npm (`js/services/firebase-adapter.js`). -->
   <!-- SheetJS (.xlsx) vẫn nạp động (lazy-load) chỉ khi Admin bấm dùng Excel. -->

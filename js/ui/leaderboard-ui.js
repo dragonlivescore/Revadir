@@ -164,6 +164,10 @@ export const LeaderboardUI = {
     } else {
       this.renderMatchLeaderboard(app, mergedIds, renderOpts);
     }
+    if (app.state.tvMode) {
+      app._renderTvChrome?.();
+      app._scheduleTvPagingRecalc?.(false);
+    }
   },
 
   // ==========================================================================

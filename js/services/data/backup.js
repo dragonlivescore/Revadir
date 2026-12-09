@@ -19,6 +19,7 @@ export const backupMixin = {
 
     if (this.mode === "firebase" && this.tournamentSlug) {
       await this._writeFullShardedTournamentRemote(this.tournamentSlug, normalized);
+      this._deliverData(this.normalizeTournament(normalized), true);
     }
   },
 

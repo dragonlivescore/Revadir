@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, afterEach } from "vitest";
 
 import { ExcelService } from "../js/services/excel-service.js";
-import { createBlankTournament } from "../js/services/data-service.js";
+import { DataService, createBlankTournament } from "../js/services/data-service.js";
 import { AUTO_SYS36_HDC_SENTINEL } from "../js/engines/stroke-play-engine.js";
 import { App } from "../js/main.js";
 import {
@@ -491,6 +491,44 @@ describe("Phần C — Xuất Excel Danh Sách Golfer (Round-trip & Template Par
 
     const noPinBuilt = ExcelService.buildStrokeSheetData(t, { allowSample: false, includePins: false });
     expect(noPinBuilt.rows.every((r) => r[4] === "")).toBe(true);
+  });
+
+  it("7b. Nạp lại Excel với mã PIN mới không bị _privateVaultCache ghi đè ngược về PIN cũ", () => {
+    const prevSlug = DataService.tournamentSlug;
+    const prevVault = DataService._privateVaultCache;
+    const prevUnlocked = DataService.clientContext.adminUnlocked;
+    try {
+      DataService.tournamentSlug = "giai-pin-bug";
+      DataService.clientContext.adminUnlocked = true;
+      DataService._privateVaultCache = {
+        slug: "giai-pin-bug",
+        adminPin: "8386",
+        flightPins: { fl_01: "101", fl_02: "102" },
+        matchPins: { d1_m01: "1001" }
+      };
+
+      // 1. Khi nạp lại Excel với PIN mới (201, 202) -> phải giữ PIN mới, không revert về 101, 102
+      const updatedTour = makeStrokeTournament();
+      updatedTour.flights[0].id = "fl_01";
+      updatedTour.flights[0].pin = "201";
+      updatedTour.flights[1].id = "fl_02";
+      updatedTour.flights[1].pin = "202";
+      const normUpdated = DataService.normalizeTournament(updatedTour);
+      expect(normUpdated.flights.map((f) => f.pin)).toEqual(["201", "202"]);
+
+      // 2. Khi nhận dữ liệu public sharded_v2 từ Firebase (pin: "") -> vẫn nạp từ vault
+      const publicSnap = makeStrokeTournament();
+      publicSnap.flights[0].id = "fl_01";
+      publicSnap.flights[0].pin = "";
+      publicSnap.flights[1].id = "fl_02";
+      publicSnap.flights[1].pin = "";
+      const normPublic = DataService.normalizeTournament(publicSnap);
+      expect(normPublic.flights.map((f) => f.pin)).toEqual(["101", "102"]);
+    } finally {
+      DataService.tournamentSlug = prevSlug;
+      DataService._privateVaultCache = prevVault;
+      DataService.clientContext.adminUnlocked = prevUnlocked;
+    }
   });
 });
 

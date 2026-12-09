@@ -100,11 +100,8 @@ export const mutationsCommonMixin = {
       courseCombo
     );
 
-    const resolvedAdminPin = activeVault?.adminPin
-      ? activeVault.adminPin
-      : rawSettings.adminPin
-        ? String(rawSettings.adminPin).trim()
-        : "";
+    const rawAdminPin = rawSettings.adminPin ? String(rawSettings.adminPin).trim() : "";
+    const resolvedAdminPin = rawAdminPin || activeVault?.adminPin || "";
 
     const settings = {
       ...DEFAULT_TOURNAMENT_SETTINGS,
@@ -180,8 +177,9 @@ export const mutationsCommonMixin = {
           ? MatchPlayEngine.roundHalf(m.startingUp)
           : calc.startingUp;
       const mCombo = MatchPlayEngine.resolveCourseCombo(day, settings, m);
+      const explicitPin = this._normalizePinValue(m.pin, false);
       const vaultPin = activeVault?.matchPins?.[id] || "";
-      const pinVal = this._normalizePinValue(vaultPin || m.pin, false);
+      const pinVal = explicitPin || this._normalizePinValue(vaultPin, false);
 
       return {
         id,
@@ -233,8 +231,9 @@ export const mutationsCommonMixin = {
           cleanedScores[p.id] = ps;
         }
       });
+      const explicitPin = this._normalizePinValue(fl.pin, false);
       const vaultPin = activeVault?.flightPins?.[id] || "";
-      const pinVal = this._normalizePinValue(vaultPin || fl.pin, false);
+      const pinVal = explicitPin || this._normalizePinValue(vaultPin, false);
 
       return {
         id,

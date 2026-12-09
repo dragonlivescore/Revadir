@@ -237,6 +237,10 @@ export const modalsUtilsMixin = {
   _promptServiceWorkerUpdate(worker) {
     if (!worker) return;
     this._swWaitingWorker = worker;
+    if (this.state.tvMode) {
+      toggleElHidden("sw-update-banner", true);
+      return;
+    }
     const btn = document.getElementById("btn-sw-apply-update");
     if (btn) {
       btn.disabled = false;
@@ -421,6 +425,7 @@ export const modalsUtilsMixin = {
   },
 
   showToast(message) {
+    if (this.state.tvMode) return;
     const toast = document.getElementById("toast");
     const msgEl = document.getElementById("toast-message");
     if (!toast || !msgEl) return;

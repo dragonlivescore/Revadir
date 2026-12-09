@@ -303,34 +303,6 @@ body.tv-mode .dragon-corner-credit {
   transform: scale(0.92);
 }
 
-/* ==========================================================================
-   TV BIG SCREEN BROADCAST MODE (MATCH PLAY & STROKE PLAY)
-   ========================================================================== */
-body.tv-mode {
-  background-color: #060d18;
-  color: #f8fafc;
-}
-
-body.tv-mode .tv-hide {
-  display: none !important;
-}
-
-body.tv-mode #leaderboard-matchplay-section,
-body.tv-mode #leaderboard-strokeplay-section {
-  max-width: 100% !important;
-  padding-left: 1.5rem;
-  padding-right: 1.5rem;
-}
-
-/* TV Mode luôn ưu tiên hiển thị bảng 9 cột rộng thay vì thẻ mobile */
-body.tv-mode .stroke-desktop-table {
-  display: block !important;
-}
-
-body.tv-mode .stroke-mobile-list {
-  display: none !important;
-}
-
 /* Chống tràn ngang bộ lọc Đấu Gậy trên màn hình điện thoại dọc (360px - 430px) */
 @media (max-width: 767px) {
   #stroke-division-tabs {
@@ -353,37 +325,581 @@ body.tv-mode .stroke-mobile-list {
   }
 }
 
+/* ==========================================================================
+   TV BIG SCREEN BROADCAST MODE (MATCH PLAY & STROKE PLAY)
+   ========================================================================== */
+:root {
+  --tv-scale: 1;
+}
+
+html:has(body.tv-mode) {
+  overflow: hidden !important;
+  height: 100vh !important;
+  width: 100vw !important;
+  background-color: #060d18;
+}
+
+body.tv-mode {
+  height: 100vh !important;
+  width: 100vw !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  background-color: #060d18;
+  color: #f8fafc;
+}
+
+body.tv-mode.tv-cursor-hidden,
+body.tv-mode.tv-cursor-hidden * {
+  cursor: none !important;
+}
+
+body.tv-mode .tv-hide,
+body.tv-mode #main-navbar,
+body.tv-mode #demo-banner,
+body.tv-mode > footer,
+body.tv-mode #sw-update-banner,
+body.tv-mode #toast,
+body.tv-mode #stroke-competition-tabs,
+body.tv-mode [data-slot-key="section-hint"],
+body.tv-mode [data-slot-key="excluded-section"] {
+  display: none !important;
+}
+
+/* Header TV 1 hàng gọn sắc nét */
+body.tv-mode #tv-header {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(20px * var(--tv-scale));
+  flex-shrink: 0;
+  height: calc(68px * var(--tv-scale));
+  padding: 0 calc(28px * var(--tv-scale));
+  background: linear-gradient(90deg, #051412 0%, #092520 50%, #051412 100%);
+  border-bottom: 1px solid rgba(52, 211, 153, 0.25);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+}
+
+body.tv-mode .tv-header-left {
+  display: flex;
+  align-items: center;
+  gap: calc(14px * var(--tv-scale));
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body.tv-mode .tv-header-logo-wrap {
+  width: calc(46px * var(--tv-scale));
+  height: calc(46px * var(--tv-scale));
+  border-radius: calc(10px * var(--tv-scale));
+  background: #ffffff;
+  padding: calc(3px * var(--tv-scale));
+  flex-shrink: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.tv-mode .tv-header-logo-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+body.tv-mode #tv-header-title {
+  font-size: calc(26px * var(--tv-scale)) !important;
+  font-weight: 900;
+  line-height: 1.15;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+}
+
+body.tv-mode #tv-header-subtitle {
+  font-size: calc(18.5px * var(--tv-scale)) !important;
+  font-weight: 600;
+  line-height: 1.15;
+  color: #cbd5e1;
+}
+
+body.tv-mode .tv-header-right {
+  display: flex;
+  align-items: center;
+  gap: calc(14px * var(--tv-scale));
+  flex-shrink: 0;
+}
+
+body.tv-mode .tv-header-logos {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--tv-scale));
+}
+
+body.tv-mode .tv-header-logo-pill {
+  width: calc(42px * var(--tv-scale));
+  height: calc(42px * var(--tv-scale));
+  border-radius: calc(8px * var(--tv-scale));
+  background: #ffffff;
+  padding: calc(2px * var(--tv-scale));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+body.tv-mode .tv-header-logo-pill img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+body.tv-mode #tv-active-tab-badge {
+  padding: calc(6px * var(--tv-scale)) calc(16px * var(--tv-scale));
+  border-radius: 9999px;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  font-size: calc(19.5px * var(--tv-scale)) !important;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+body.tv-mode #tv-live-clock {
+  padding: calc(6px * var(--tv-scale)) calc(14px * var(--tv-scale));
+  border-radius: calc(10px * var(--tv-scale));
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  font-size: calc(22px * var(--tv-scale)) !important;
+  font-weight: 900;
+}
+
+/* Ticker báo sự kiện (Birdie / Eagle / HIO / Dẫn đầu mới) */
+body.tv-mode #tv-ticker:not(.hidden) {
+  display: flex !important;
+  align-items: center;
+  gap: calc(12px * var(--tv-scale));
+  flex-shrink: 0;
+  padding: calc(8px * var(--tv-scale)) calc(28px * var(--tv-scale));
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.18), rgba(245, 158, 11, 0.16), rgba(16, 185, 129, 0.18));
+  border-bottom: 1px solid rgba(251, 191, 36, 0.35);
+  font-size: calc(20px * var(--tv-scale)) !important;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+body.tv-mode #tv-ticker-tag {
+  padding: calc(2px * var(--tv-scale)) calc(10px * var(--tv-scale));
+  border-radius: 9999px;
+  background: #fbbf24;
+  color: #020617;
+  font-size: calc(18.5px * var(--tv-scale)) !important;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+body.tv-mode #tv-ticker-icon,
+body.tv-mode #tv-ticker-text {
+  font-size: calc(20px * var(--tv-scale)) !important;
+}
+
+/* Khu vực nội dung chính chiếm toàn bộ phần màn hình còn lại */
+body.tv-mode #view-leaderboard {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+}
+
+/* Hero rút gọn thành 1 dải ngang 100% bề rộng trong TV Mode */
+body.tv-mode #hero-strokeplay:not(.hidden),
+body.tv-mode #hero-matchplay:not(.hidden) {
+  flex-shrink: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  border-bottom: 1px solid rgba(52, 211, 153, 0.22) !important;
+}
+
+body.tv-mode #hero-strokeplay-inner,
+body.tv-mode #hero-matchplay > div {
+  max-width: 100% !important;
+  padding: calc(10px * var(--tv-scale)) calc(28px * var(--tv-scale)) !important;
+}
+
+/* Ẩn phần tiêu đề/logo lặp lại trong hero vì đã đưa lên #tv-header */
+body.tv-mode #hero-strokeplay-inner > div:first-child,
+body.tv-mode #lb-match-hero-grid,
+body.tv-mode #lb-ntp-note {
+  display: none !important;
+}
+
+body.tv-mode #hero-strokeplay-inner > div:nth-child(2) {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: calc(12px * var(--tv-scale)) !important;
+}
+
+body.tv-mode #hero-strokeplay-inner > div:nth-child(2) > div {
+  padding: calc(10px * var(--tv-scale)) calc(14px * var(--tv-scale)) !important;
+  border-radius: calc(14px * var(--tv-scale)) !important;
+}
+
+body.tv-mode #hero-strokeplay-inner > div:nth-child(2) *,
+body.tv-mode #hero-strokeplay-inner > div:nth-child(3) * {
+  font-size: calc(19px * var(--tv-scale)) !important;
+  line-height: 1.2 !important;
+}
+
+body.tv-mode #hero-strokeplay-inner > div:nth-child(3) {
+  margin-top: calc(8px * var(--tv-scale)) !important;
+  padding: calc(6px * var(--tv-scale)) calc(14px * var(--tv-scale)) !important;
+}
+
+/* Hero Match Play gọn trong TV Mode */
+body.tv-mode #hero-matchplay .rounded-3xl {
+  padding: calc(12px * var(--tv-scale)) calc(20px * var(--tv-scale)) !important;
+  border-radius: calc(18px * var(--tv-scale)) !important;
+}
+
+body.tv-mode #hero-matchplay #lb-confirmed-a,
+body.tv-mode #hero-matchplay #lb-confirmed-b {
+  font-size: calc(44px * var(--tv-scale)) !important;
+  line-height: 1 !important;
+}
+
+body.tv-mode #hero-matchplay #lb-team-a-name,
+body.tv-mode #hero-matchplay #lb-team-b-name {
+  font-size: calc(28px * var(--tv-scale)) !important;
+  line-height: 1.15 !important;
+}
+
+body.tv-mode #hero-matchplay *:not(#lb-confirmed-a):not(#lb-confirmed-b):not(#lb-team-a-name):not(#lb-team-b-name) {
+  font-size: calc(18.5px * var(--tv-scale)) !important;
+  line-height: 1.2 !important;
+}
+
+body.tv-mode #lb-team-a-logo-wrap,
+body.tv-mode #lb-team-b-logo-wrap {
+  width: calc(56px * var(--tv-scale)) !important;
+  height: calc(56px * var(--tv-scale)) !important;
+}
+
+/* Khu vực bảng & lưới trận chiếm toàn bộ chiều cao còn lại */
+body.tv-mode #leaderboard-matchplay-section:not(.hidden),
+body.tv-mode #leaderboard-strokeplay-section:not(.hidden) {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: calc(10px * var(--tv-scale)) calc(28px * var(--tv-scale)) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+
+body.tv-mode #stroke-individual-panel:not(.hidden),
+body.tv-mode #stroke-leaderboard-body,
+body.tv-mode #stroke-team-panel:not(.hidden) {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+}
+
+body.tv-mode #stroke-leaderboard-body > div:first-child,
+body.tv-mode #stroke-team-panel > section:first-child {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  border-radius: calc(16px * var(--tv-scale)) !important;
+  overflow: hidden !important;
+}
+
+body.tv-mode #stroke-leaderboard-body > div:first-child > div:first-child,
+body.tv-mode #stroke-team-panel > section:first-child > div:first-child {
+  flex-shrink: 0 !important;
+  padding: calc(8px * var(--tv-scale)) calc(20px * var(--tv-scale)) !important;
+}
+
+body.tv-mode #stroke-leaderboard-body > div:first-child > div:first-child *,
+body.tv-mode #stroke-team-panel > section:first-child > div:first-child * {
+  font-size: calc(20px * var(--tv-scale)) !important;
+  line-height: 1.2 !important;
+}
+
+/* Vùng cuộn tự động (display-layer paging) & Sticky Thead */
+body.tv-mode .stroke-desktop-table,
+body.tv-mode .tv-team-scroll-viewport {
+  display: block !important;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: hidden !important;
+  overflow-x: hidden !important;
+}
+
+body.tv-mode .stroke-mobile-list {
+  display: none !important;
+}
+
+body.tv-mode .stroke-desktop-table table,
+body.tv-mode .tv-team-scroll-viewport table {
+  width: 100% !important;
+  min-width: 0 !important;
+  table-layout: fixed !important;
+}
+
+body.tv-mode .stroke-desktop-table thead th,
+body.tv-mode .tv-team-scroll-viewport thead th {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 15 !important;
+  background-color: #0f2038 !important;
+  color: #e2e8f0 !important;
+  border-bottom: 2px solid rgba(52, 211, 153, 0.35) !important;
+  padding: calc(10px * var(--tv-scale)) calc(10px * var(--tv-scale)) !important;
+  font-size: calc(19px * var(--tv-scale)) !important;
+  line-height: 1.2 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.tv-mode .tv-team-scroll-viewport thead th * {
+  font-size: calc(18.5px * var(--tv-scale)) !important;
+  color: #cbd5e1 !important;
+}
+
+/* Tỉ lệ cột tối ưu 8 cột cho bảng Đấu Gậy trên TV (ẩn HDC để tên rộng thoáng) */
+body.tv-mode th.tv-col-rank,
+body.tv-mode td.tv-col-rank { width: 7% !important; }
+body.tv-mode th.tv-col-golfer,
+body.tv-mode td.tv-col-golfer { width: 32% !important; }
+body.tv-mode th.tv-col-div,
+body.tv-mode td.tv-col-div { width: 9% !important; }
+body.tv-mode th.tv-col-thru,
+body.tv-mode td.tv-col-thru { width: 9% !important; }
+body.tv-mode th.tv-col-gross,
+body.tv-mode td.tv-col-gross { width: 9% !important; }
+body.tv-mode th.tv-col-topar,
+body.tv-mode td.tv-col-topar { width: 10% !important; }
+body.tv-mode th.tv-col-net,
+body.tv-mode td.tv-col-net { width: 10% !important; }
+body.tv-mode th.tv-col-prize,
+body.tv-mode td.tv-col-prize { width: 14% !important; }
+
+body.tv-mode .stroke-desktop-table tbody tr:nth-child(even),
+body.tv-mode .tv-team-scroll-viewport tbody tr:nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+}
+
+body.tv-mode .stroke-desktop-table tbody tr:nth-child(odd),
+body.tv-mode .tv-team-scroll-viewport tbody tr:nth-child(odd) {
+  background-color: rgba(13, 26, 45, 0.72) !important;
+}
+
+body.tv-mode tbody tr:hover {
+  background-color: rgba(255, 255, 255, 0.07) !important;
+}
+
+body.tv-mode .stroke-desktop-table tbody td,
+body.tv-mode .tv-team-scroll-viewport tbody td {
+  padding: calc(10px * var(--tv-scale)) calc(10px * var(--tv-scale)) !important;
+  vertical-align: middle !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Cỡ chữ dữ liệu chính >= 28px tại 1920x1080 (scale 1.0) & >= 56px tại 4K (scale 2.0) */
+body.tv-mode td.tv-col-rank,
+body.tv-mode td.tv-col-rank *,
+body.tv-mode .tv-golfer-name,
+body.tv-mode td.tv-col-thru,
+body.tv-mode td.tv-col-thru *,
+body.tv-mode td.tv-col-gross,
+body.tv-mode td.tv-col-gross > span,
+body.tv-mode td.tv-col-gross > div > span:first-child,
+body.tv-mode td.tv-col-topar,
+body.tv-mode td.tv-col-topar *,
+body.tv-mode td.tv-col-net,
+body.tv-mode td.tv-col-net > span,
+body.tv-mode td.tv-col-net > div > span:first-child {
+  font-size: calc(29px * var(--tv-scale)) !important;
+  line-height: 1.2 !important;
+}
+
+body.tv-mode td.tv-col-rank > span:first-child {
+  width: calc(42px * var(--tv-scale)) !important;
+  height: calc(42px * var(--tv-scale)) !important;
+}
+
+body.tv-mode .tv-rank-delta {
+  font-size: calc(20px * var(--tv-scale)) !important;
+}
+
+body.tv-mode .tv-golfer-primary-row {
+  flex-wrap: nowrap !important;
+  gap: calc(10px * var(--tv-scale)) !important;
+}
+
+body.tv-mode .tv-golfer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Mọi chữ phụ đang hiển thị (nhãn bảng, CLB, danh hiệu, subtext) >= 18px tại 1080p */
+body.tv-mode td.tv-col-div *,
+body.tv-mode td.tv-col-prize *,
+body.tv-mode .tv-club-pill,
+body.tv-mode td.tv-col-gross > div > span:nth-child(2),
+body.tv-mode td.tv-col-net > div > span:nth-child(2),
+body.tv-mode td.tv-col-net > div > span:nth-child(3),
+body.tv-mode .tv-team-scroll-viewport tbody td * {
+  font-size: calc(19px * var(--tv-scale)) !important;
+  line-height: 1.25 !important;
+}
+
+body.tv-mode .tv-team-scroll-viewport th:first-child,
+body.tv-mode .tv-team-scroll-viewport td:first-child {
+  width: 7% !important;
+}
+
+body.tv-mode .tv-surface-muted {
+  background-color: #0f2038 !important;
+  color: #e2e8f0 !important;
+}
+
+body.tv-mode .tv-team-scroll-viewport thead th[class*="bg-emerald-50"] {
+  background-color: #0d332c !important;
+  color: #fde68a !important;
+}
+
+body.tv-mode .tv-team-scroll-viewport tbody td[class*="bg-emerald-50"] {
+  background-color: #0b2626 !important;
+}
+
+body.tv-mode .tv-team-scroll-viewport tbody td .text-slate-800,
+body.tv-mode .tv-team-scroll-viewport tbody td .text-slate-900,
+body.tv-mode .tv-team-scroll-viewport tbody td .text-emerald-800 {
+  color: #f8fafc !important;
+}
+
+body.tv-mode .tv-team-scroll-viewport tbody td .text-slate-500,
+body.tv-mode .tv-team-scroll-viewport tbody td .text-slate-400 {
+  color: #cbd5e1 !important;
+}
+
+body.tv-mode .tv-team-scroll-viewport tbody td:first-child *,
+body.tv-mode .tv-team-scroll-viewport tbody td .text-lg,
+body.tv-mode .tv-team-scroll-viewport tbody td .sm\:text-xl {
+  font-size: calc(29px * var(--tv-scale)) !important;
+  line-height: 1.2 !important;
+}
+
+/* Lưới trận Match Play trên TV: co theo --tv-scale và chia trang bằng cuộn */
+body.tv-mode #leaderboard-matchplay-section > div:first-child {
+  display: none !important;
+}
+
+body.tv-mode #leaderboard-matchplay-section > div:nth-child(2) {
+  flex-shrink: 0 !important;
+  margin-bottom: calc(8px * var(--tv-scale)) !important;
+}
+
+body.tv-mode #leaderboard-matchplay-section > div:nth-child(2) * {
+  font-size: calc(20px * var(--tv-scale)) !important;
+}
+
 body.tv-mode #matches-grid {
-  grid-template-columns: repeat(auto-fill, minmax(410px, 1fr));
-  gap: 0.9rem;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: hidden !important;
+  overflow-x: hidden !important;
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: calc(14px * var(--tv-scale)) !important;
+  align-content: start !important;
+}
+
+@media (max-width: 1200px) {
+  body.tv-mode #matches-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
 }
 
 body.tv-mode .match-card {
   background-color: #0d1a2d;
-  border-color: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.16);
   color: #f8fafc;
+  padding: calc(14px * var(--tv-scale)) !important;
+  border-radius: calc(16px * var(--tv-scale)) !important;
+  gap: calc(10px * var(--tv-scale)) !important;
 }
 
 body.tv-mode .match-card:hover {
   border-color: rgba(234, 179, 8, 0.6);
 }
 
+body.tv-mode .match-card [data-slot-key="status"] > div,
+body.tv-mode .match-card [data-slot-key="status"] > div span {
+  font-size: calc(28.5px * var(--tv-scale)) !important;
+  line-height: 1.15 !important;
+}
+
+body.tv-mode .match-card > div:nth-child(2) {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important;
+  gap: calc(10px * var(--tv-scale)) !important;
+}
+
+body.tv-mode .match-card [data-slot-key="teamA"],
+body.tv-mode .match-card [data-slot-key="status"],
+body.tv-mode .match-card [data-slot-key="teamB"] {
+  grid-column: auto !important;
+}
+
+body.tv-mode .match-card [data-slot-key="status"] > span {
+  max-width: none !important;
+  white-space: nowrap !important;
+}
+
+body.tv-mode .match-card *:not([data-slot-key="status"] > div):not([data-slot-key="status"] > div span) {
+  font-size: calc(19px * var(--tv-scale)) !important;
+  line-height: 1.25 !important;
+}
+
+body.tv-mode #stroke-empty-state *,
+body.tv-mode #matches-empty *,
+body.tv-mode #stroke-team-panel > div * {
+  font-size: calc(19px * var(--tv-scale)) !important;
+  line-height: 1.3 !important;
+}
+
 body.tv-mode .tv-subtext {
-  color: #94a3b8 !important;
+  color: #cbd5e1 !important;
 }
 
 body.tv-mode .tv-divider {
-  border-color: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 body.tv-mode .tv-pill-bg {
-  background-color: rgba(255, 255, 255, 0.08) !important;
-  color: #e2e8f0 !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
+  background-color: rgba(255, 255, 255, 0.1) !important;
+  color: #f1f5f9 !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
 }
 
 body.tv-mode .tv-bar-bg {
-  background-color: rgba(255, 255, 255, 0.1) !important;
+  background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
 body.tv-mode .tv-section-title {
@@ -400,12 +916,8 @@ body.tv-mode .tv-even-par {
 
 body.tv-mode .tv-surface {
   background-color: #0d1a2d !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
-  color: #e2e8f0 !important;
-}
-
-body.tv-mode tbody tr:hover {
-  background-color: rgba(255, 255, 255, 0.05) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  color: #f1f5f9 !important;
 }
 
 body.tv-mode .tv-tiger-label {
@@ -414,6 +926,199 @@ body.tv-mode .tv-tiger-label {
 
 body.tv-mode .tv-lion-label {
   color: #fcd34d !important;
+}
+
+/* Thanh chân (Footer Bar) TV cố định đáy, chứa trạng thái kết nối + trang + badge credit */
+body.tv-mode #tv-footer {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(16px * var(--tv-scale));
+  flex-shrink: 0;
+  height: calc(52px * var(--tv-scale));
+  padding: 0 calc(28px * var(--tv-scale));
+  background: #040a14;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f1f5f9;
+}
+
+body.tv-mode .tv-footer-conn {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--tv-scale));
+  min-width: 0;
+}
+
+body.tv-mode .tv-conn-dot {
+  width: calc(12px * var(--tv-scale));
+  height: calc(12px * var(--tv-scale));
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+body.tv-mode .tv-dot-live {
+  background-color: #10b981;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.8);
+}
+
+body.tv-mode .tv-dot-stale {
+  background-color: #f59e0b;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.8);
+}
+
+body.tv-mode .tv-dot-offline {
+  background-color: #ef4444;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.9);
+}
+
+body.tv-mode #tv-conn-text {
+  font-size: calc(19px * var(--tv-scale)) !important;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+body.tv-mode .tv-footer-center {
+  display: flex;
+  align-items: center;
+  gap: calc(14px * var(--tv-scale));
+}
+
+body.tv-mode #tv-pause-badge {
+  padding: calc(3px * var(--tv-scale)) calc(12px * var(--tv-scale));
+  border-radius: 9999px;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fde68a;
+  font-size: calc(18.5px * var(--tv-scale)) !important;
+  font-weight: 800;
+}
+
+body.tv-mode .tv-page-wrap {
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--tv-scale));
+}
+
+body.tv-mode #tv-page-indicator {
+  font-size: calc(19px * var(--tv-scale)) !important;
+  font-weight: 900;
+  color: #fde68a;
+  white-space: nowrap;
+}
+
+body.tv-mode #tv-page-progress-track {
+  width: calc(120px * var(--tv-scale));
+  height: calc(8px * var(--tv-scale));
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+body.tv-mode #tv-page-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #fbbf24);
+  transition: width 0.35s ease;
+}
+
+body.tv-mode #tv-footer .dragon-corner-credit {
+  position: static !important;
+  font-size: calc(14px * var(--tv-scale)) !important;
+  padding: calc(4px * var(--tv-scale)) calc(12px * var(--tv-scale)) !important;
+  flex-shrink: 0;
+}
+
+/* Nút thoát nổi khi di chuột + Gợi ý Toàn màn hình + Slide nhà tài trợ */
+body.tv-mode #btn-tv-exit-float {
+  position: fixed;
+  bottom: calc(64px * var(--tv-scale));
+  right: calc(28px * var(--tv-scale));
+  z-index: 80;
+  padding: calc(8px * var(--tv-scale)) calc(18px * var(--tv-scale));
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+  font-size: calc(18.5px * var(--tv-scale)) !important;
+  font-weight: 800;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  transition: opacity 0.25s ease;
+}
+
+body.tv-mode.tv-cursor-hidden #btn-tv-exit-float {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+body.tv-mode #tv-fullscreen-prompt:not(.hidden) {
+  position: fixed;
+  bottom: calc(70px * var(--tv-scale));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 85;
+  display: flex !important;
+  align-items: center;
+  gap: calc(10px * var(--tv-scale));
+  padding: calc(10px * var(--tv-scale)) calc(18px * var(--tv-scale));
+  border-radius: calc(16px * var(--tv-scale));
+  background: rgba(5, 24, 20, 0.95);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+}
+
+body.tv-mode .tv-fs-ok-btn {
+  color: #ffffff;
+  font-size: calc(19px * var(--tv-scale)) !important;
+  font-weight: 800;
+}
+
+body.tv-mode .tv-fs-close-btn {
+  color: #cbd5e1;
+  font-size: calc(19px * var(--tv-scale)) !important;
+  font-weight: 800;
+  padding: 0 calc(6px * var(--tv-scale));
+}
+
+body.tv-mode #tv-sponsor-overlay:not(.hidden) {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 10, 20, 0.92);
+  backdrop-filter: blur(8px);
+}
+
+body.tv-mode .tv-sponsor-card {
+  padding: calc(40px * var(--tv-scale)) calc(56px * var(--tv-scale));
+  border-radius: calc(28px * var(--tv-scale));
+  background: rgba(13, 26, 45, 0.95);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  text-align: center;
+}
+
+body.tv-mode .tv-sponsor-eyebrow {
+  font-size: calc(20px * var(--tv-scale)) !important;
+  font-weight: 900;
+  letter-spacing: 0.2em;
+  color: #34d399;
+}
+
+body.tv-mode .tv-sponsor-title {
+  font-size: calc(36px * var(--tv-scale)) !important;
+  font-weight: 900;
+  color: #ffffff;
+  margin: calc(12px * var(--tv-scale)) 0 calc(24px * var(--tv-scale));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.tv-mode *,
+  body.tv-mode #tv-page-progress-bar,
+  body.tv-mode #btn-tv-exit-float {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 @keyframes modalFadeIn {

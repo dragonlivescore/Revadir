@@ -570,7 +570,7 @@ export const strokeTeamViewMixin = {
         </div>
 
         <!-- Desktop / TV Standings Table -->
-        <div class="hidden md:block overflow-x-auto">
+        <div class="hidden md:block overflow-x-auto tv-team-scroll-viewport">
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="bg-slate-100/90 tv-surface-muted border-b border-slate-200 text-[11px] font-black uppercase text-slate-600">
@@ -601,7 +601,7 @@ export const strokeTeamViewMixin = {
 
       <!-- TẦNG 2: CHI TIẾT ĐỘI HÌNH TỪNG CLB / TỪNG BẢNG -->
       ${detailControlsHtml}
-      <div class="space-y-4">
+      <div class="tv-hide space-y-4">
         ${detailBodyHtml}
       </div>
     `;
