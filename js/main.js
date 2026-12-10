@@ -156,6 +156,7 @@ export const App = {
     openAdminAccordion: "setup",
     setupDraft: null,
     flightFormDraft: null,
+    swapGolfersModal: null,
     adminTeamRosterExpanded: true,
     adminTeamRosterClubKey: "",
     adminTeamRosterFilter: "all",

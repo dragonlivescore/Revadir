@@ -368,6 +368,9 @@ export const ADMIN_VIEW_INNER_HTML = `
                 <button type="button" id="btn-roster-export-flights" data-action="export-roster-excel" onclick="App.exportGolferRosterExcel({ includePins: true })" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold">
                   <span>📥 Tải DS Golfer (.xlsx)</span>
                 </button>
+                <button type="button" id="btn-open-swap-golfers" onclick="App.openSwapGolfersModal()" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-extrabold transition">
+                  ⇄ Đổi Golfer 2 Flight
+                </button>
               </div>
               <div id="admin-flight-course-tabs" class="hidden inline-flex p-1 rounded-xl bg-slate-100 text-xs font-bold"></div>
             </div>
@@ -655,6 +658,21 @@ export const ADMIN_MODALS_HTML = `
         </div>
       </div>
       <div id="modal-official-export-body" class="p-4 sm:p-6 overflow-y-auto bg-slate-50/70 space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: ĐỔI GOLFER GIỮA 2 FLIGHT (GIỮ NGUYÊN VGA, CLB, HDC, BẢNG & ĐIỂM HỐ) -->
+  <div id="modal-swap-golfers" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeSwapGolfersModal()">
+    <div class="modal-panel w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[92vh] flex flex-col">
+      <div class="bg-[#051814] px-5 sm:px-6 py-4 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
+        <div class="min-w-0">
+          <span class="text-[10px] font-black uppercase tracking-wider text-emerald-300">SỬA THỦ CÔNG • ĐIỀU CHỈNH NHÓM ĐẤU</span>
+          <h3 class="text-base sm:text-lg font-black mt-0.5 truncate">⇄ Đổi Golfer Giữa 2 Flight</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">Giữ nguyên toàn bộ Họ tên, Mã VGA, CLB, HDC, Bảng đấu và điểm các hố đã nhập</p>
+        </div>
+        <button type="button" onclick="App.closeSwapGolfersModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition shrink-0">✕</button>
+      </div>
+      <div id="modal-swap-golfers-body" class="p-4 sm:p-5 overflow-y-auto bg-slate-50/70 space-y-4"></div>
     </div>
   </div>
 

@@ -140,6 +140,9 @@ export const AdminUI = {
       if (!fromBg || !isActiveInputInside("admin-flights-list")) {
         this.renderAdminFlightsList(app);
       }
+      if (app.state.swapGolfersModal?.open && (!fromBg || !isActiveInputInside("modal-swap-golfers-body"))) {
+        this.renderSwapGolfersModal(app);
+      }
     } else {
       this.renderAdminDay2PrivacyCard(app);
       if (!fromBg || !isActiveInputInside("admin-matches-list")) {

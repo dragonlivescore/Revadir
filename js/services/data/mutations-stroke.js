@@ -2,10 +2,11 @@
  * Các thao tác ghi dữ liệu Đấu Gậy (Stroke Play — Flight CRUD, Start Hole, Score, Lock, PIN).
  */
 
-import { clampHoleForCombo, normalizeCourseComboId } from "../../config/courses.js";
+import { clampHoleForCombo, getCourseData, normalizeCourseComboId } from "../../config/courses.js";
 import { StrokePlayEngine, normalizeSearchKey, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
 import { sanitizeClubName } from "./branding.js";
 import { firebase } from "../firebase-adapter.js";
+import { estimatePayloadBytes } from "../engine-telemetry.js";
 import {
   canActorEditScores,
   generateAuditEventId,
@@ -156,6 +157,319 @@ export const mutationsStrokeMixin = {
         );
       }
     }
+  },
+
+  /**
+   * Đổi chéo 2 Golfer giữa 2 Flight khác nhau (hoặc chuyển 1 chiều khi `targetPlayerId` rỗng).
+   * Bảo toàn đầy đủ thông tin (Tên, VGA, CLB, HDC/Sys36, Bảng cá nhân, Bảng đồng đội, OB)
+   * và điểm số các hố đã nhập của từng Golfer, tự xử lý chống trùng `player.id` trong Flight đích.
+   */
+  async swapFlightPlayers(sourceFlightId, sourcePlayerId, targetFlightId, targetPlayerId = "") {
+    this._requireAdmin("đổi Golfer giữa 2 Flight");
+    const srcFlId = String(sourceFlightId || "").trim();
+    const tgtFlId = String(targetFlightId || "").trim();
+    const srcPid = String(sourcePlayerId || "").trim();
+    const tgtPid = String(targetPlayerId || "").trim();
+
+    if (!srcFlId || !tgtFlId) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Vui lòng chọn đầy đủ cả 2 Flight cần đổi Golfer.",
+        userMessage: "Vui lòng chọn đầy đủ cả 2 Flight cần đổi Golfer.",
+        affectsData: false
+      });
+    }
+    if (srcFlId === tgtFlId) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Vui lòng chọn 2 Flight khác nhau để đổi Golfer.",
+        userMessage: "Vui lòng chọn 2 Flight khác nhau để đổi Golfer.",
+        affectsData: false
+      });
+    }
+
+    const current = this._cloneCurrent();
+    const access = canActorEditScores(current.settings?.resultStatus, "admin");
+    if (!access.allowed) {
+      throw createAppError(classifyErrorCode(access.code), {
+        legacyCode: access.code,
+        message: access.message,
+        userMessage: access.message,
+        affectsData: false
+      });
+    }
+
+    const flightA = current.flights.find((f) => f.id === srcFlId);
+    const flightB = current.flights.find((f) => f.id === tgtFlId);
+    if (!flightA || !flightB) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Không tìm thấy 1 trong 2 Flight đã chọn.",
+        userMessage: "Không tìm thấy 1 trong 2 Flight đã chọn.",
+        affectsData: false
+      });
+    }
+
+    const playersA = this.normalizeFlightPlayers(flightA.players);
+    const playersB = this.normalizeFlightPlayers(flightB.players);
+    const idxA = playersA.findIndex((p) => p.id === srcPid);
+    if (idxA < 0) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Không tìm thấy Golfer nguồn trong Flight 1.",
+        userMessage: "Không tìm thấy Golfer nguồn trong Flight 1.",
+        affectsData: false
+      });
+    }
+
+    const isSwap = Boolean(tgtPid);
+    let idxB = -1;
+    if (isSwap) {
+      idxB = playersB.findIndex((p) => p.id === tgtPid);
+      if (idxB < 0) {
+        throw createAppError(ERROR_CODES.VALIDATION, {
+          message: "Không tìm thấy Golfer đích trong Flight 2.",
+          userMessage: "Không tìm thấy Golfer đích trong Flight 2.",
+          affectsData: false
+        });
+      }
+    } else {
+      if (playersA.length <= 1) {
+        throw createAppError(ERROR_CODES.VALIDATION, {
+          message: `${flightA.flightName} chỉ còn 1 Golfer, không thể chuyển đi mà không đổi người thay thế.`,
+          userMessage: `${flightA.flightName} chỉ còn 1 Golfer, không thể chuyển đi mà không đổi người thay thế.`,
+          affectsData: false
+        });
+      }
+      if (playersB.length >= 6) {
+        throw createAppError(ERROR_CODES.VALIDATION, {
+          message: `${flightB.flightName} đã đạt tối đa 6 Golfer, hãy chọn 1 Golfer ở ${flightB.flightName} để đổi chéo.`,
+          userMessage: `${flightB.flightName} đã đạt tối đa 6 Golfer, hãy chọn 1 Golfer ở ${flightB.flightName} để đổi chéo.`,
+          affectsData: false
+        });
+      }
+    }
+
+    const now = this.nowServer();
+    const resolveUniqueId = (preferredId, occupiedIds, suffix) => {
+      if (preferredId && !occupiedIds.has(preferredId)) return preferredId;
+      let candidate = `p_${now.toString(36)}_${suffix}`;
+      let counter = 1;
+      while (occupiedIds.has(candidate)) {
+        candidate = `p_${now.toString(36)}_${suffix}${counter++}`;
+      }
+      return candidate;
+    };
+
+    const filterScoresForCombo = (rawScoreMap, comboId) => {
+      const allowed = new Set(getCourseData(comboId).holeNumbers.map(String));
+      const kept = {};
+      let keptCount = 0;
+      let droppedCount = 0;
+      if (rawScoreMap && typeof rawScoreMap === "object") {
+        Object.entries(rawScoreMap).forEach(([hk, val]) => {
+          const parsed = parseInt(val, 10);
+          if (!Number.isFinite(parsed) || parsed < 1 || parsed > 25) return;
+          if (allowed.has(String(hk))) {
+            kept[String(hk)] = parsed;
+            keptCount++;
+          } else {
+            droppedCount++;
+          }
+        });
+      }
+      return { kept, keptCount, droppedCount };
+    };
+
+    const playerA = { ...playersA[idxA] };
+    const playerB = isSwap ? { ...playersB[idxB] } : null;
+
+    const remainingIdsB = new Set(
+      playersB.filter((_, i) => (isSwap ? i !== idxB : true)).map((p) => p.id)
+    );
+    const nextIdA = resolveUniqueId(playerA.id, remainingIdsB, "a");
+    const movedPlayerA = { ...playerA, id: nextIdA };
+
+    let nextIdB = "";
+    let movedPlayerB = null;
+    if (isSwap && playerB) {
+      const remainingIdsA = new Set(playersA.filter((_, i) => i !== idxA).map((p) => p.id));
+      nextIdB = resolveUniqueId(playerB.id, remainingIdsA, "b");
+      movedPlayerB = { ...playerB, id: nextIdB };
+    }
+
+    const nextPlayersA = [...playersA];
+    const nextPlayersB = [...playersB];
+    if (isSwap && movedPlayerB) {
+      nextPlayersA[idxA] = movedPlayerB;
+      nextPlayersB[idxB] = movedPlayerA;
+    } else {
+      nextPlayersA.splice(idxA, 1);
+      nextPlayersB.push(movedPlayerA);
+    }
+
+    const scoresA = flightA.scores && typeof flightA.scores === "object" ? { ...flightA.scores } : {};
+    const scoresB = flightB.scores && typeof flightB.scores === "object" ? { ...flightB.scores } : {};
+    const rawScoresA = scoresA[playerA.id] ? { ...scoresA[playerA.id] } : null;
+    const rawScoresB = isSwap && playerB && scoresB[playerB.id] ? { ...scoresB[playerB.id] } : null;
+
+    delete scoresA[playerA.id];
+    if (isSwap && playerB) {
+      delete scoresB[playerB.id];
+    }
+
+    const comboA = normalizeCourseComboId(flightA.courseCombo || current.settings.courseCombo);
+    const comboB = normalizeCourseComboId(flightB.courseCombo || current.settings.courseCombo);
+
+    const transferredA = filterScoresForCombo(rawScoresA, comboB);
+    if (transferredA.keptCount > 0) {
+      scoresB[nextIdA] = transferredA.kept;
+    }
+
+    const transferredB = isSwap && playerB
+      ? filterScoresForCombo(rawScoresB, comboA)
+      : { kept: {}, keptCount: 0, droppedCount: 0 };
+    if (isSwap && nextIdB && transferredB.keptCount > 0) {
+      scoresA[nextIdB] = transferredB.kept;
+    }
+
+    flightA.players = this.normalizeFlightPlayers(nextPlayersA);
+    flightB.players = this.normalizeFlightPlayers(nextPlayersB);
+    flightA.scores = scoresA;
+    flightB.scores = scoresB;
+    flightA.updatedAt = now;
+    flightB.updatedAt = now;
+
+    const syncFinished = (fl) => {
+      const postEval = StrokePlayEngine.evaluateSingleFlight(fl, current.settings);
+      if (postEval.stats.isFinished) {
+        if (!fl.finishedAt) {
+          fl.finishedAt = now;
+          return "set";
+        }
+        return "unchanged";
+      }
+      if (fl.finishedAt) {
+        fl.finishedAt = null;
+        return "cleared";
+      }
+      return "unchanged";
+    };
+
+    const finStateA = syncFinished(flightA);
+    const finStateB = syncFinished(flightB);
+
+    this._recordEntityWriteWatermark?.("flight", flightA.id, now);
+    this._recordEntityWriteWatermark?.("flight", flightB.id, now);
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      const isSharded = this.storageLayout === "sharded_v2";
+      const rtdbUpdates = { updatedAt: now };
+      const legacyUpdates = { updatedAt: now };
+      const shardedTargets = [];
+      const clearedControlLocks = {};
+
+      [
+        { fl: flightA, finState: finStateA },
+        { fl: flightB, finState: finStateB }
+      ].forEach(({ fl, finState }) => {
+        const cleanScores = fl.scores && Object.keys(fl.scores).length > 0 ? fl.scores : {};
+        rtdbUpdates[`flights/${fl.id}/players`] = fl.players;
+        rtdbUpdates[`flights/${fl.id}/scores`] = Object.keys(cleanScores).length > 0 ? cleanScores : null;
+        rtdbUpdates[`flights/${fl.id}/updatedAt`] = now;
+        legacyUpdates[`flights.${fl.id}.players`] = fl.players;
+        legacyUpdates[`flights.${fl.id}.scores`] = cleanScores;
+        legacyUpdates[`flights.${fl.id}.updatedAt`] = now;
+
+        const shardedPatch = {
+          players: fl.players,
+          scores: cleanScores,
+          updatedAt: now
+        };
+        if (finState === "set") {
+          rtdbUpdates[`flights/${fl.id}/finishedAt`] = now;
+          legacyUpdates[`flights.${fl.id}.finishedAt`] = now;
+          shardedPatch.finishedAt = now;
+        } else if (finState === "cleared") {
+          rtdbUpdates[`flights/${fl.id}/finishedAt`] = null;
+          legacyUpdates[`flights.${fl.id}.finishedAt`] = firebase.firestore.FieldValue.delete();
+          shardedPatch.finishedAt = firebase.firestore.FieldValue.delete();
+          clearedControlLocks[`flightLocks/${fl.id}/finishedAt`] = null;
+        }
+
+        if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
+          Object.assign(this._shardedEntitiesCache.flights[fl.id], {
+            players: fl.players,
+            scores: cleanScores,
+            updatedAt: now
+          });
+          if (finState === "set") this._shardedEntitiesCache.flights[fl.id].finishedAt = now;
+          else if (finState === "cleared") this._shardedEntitiesCache.flights[fl.id].finishedAt = null;
+        }
+
+        shardedTargets.push({ id: fl.id, patch: shardedPatch });
+      });
+
+      if (this.engine === "rtdb" && this.rtdbRef) {
+        await this.rtdbRef.update(rtdbUpdates);
+        this.stats.rtdbWrites++;
+        this.stats.rtdbBytesWritten =
+          (this.stats.rtdbBytesWritten || 0) + estimatePayloadBytes(rtdbUpdates);
+        if (this.standbyState && this.standbyState.targetEngine === "firestore") {
+          this.standbyState.inSync = false;
+          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+        }
+        this._bumpStats();
+      } else if (isSharded && this.docRef) {
+        if (this.db && typeof this.db.batch === "function") {
+          const batch = this.db.batch();
+          shardedTargets.forEach(({ id, patch }) => {
+            batch.update(this.docRef.collection("flights").doc(id), patch);
+          });
+          await batch.commit();
+        } else {
+          await Promise.all(
+            shardedTargets.map(({ id, patch }) =>
+              this.docRef.collection("flights").doc(id).update(patch)
+            )
+          );
+        }
+        this.stats.firestoreWrites += shardedTargets.length;
+        this.stats.firestoreBytesWritten =
+          (this.stats.firestoreBytesWritten || 0) + estimatePayloadBytes(shardedTargets);
+        this._bumpStats();
+        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
+      } else if (this.docRef) {
+        await this.docRef.update(legacyUpdates);
+        this.stats.firestoreWrites++;
+        this.stats.firestoreBytesWritten =
+          (this.stats.firestoreBytesWritten || 0) + estimatePayloadBytes(legacyUpdates);
+        this._bumpStats();
+        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
+      }
+
+      if (Object.keys(clearedControlLocks).length > 0 && this.rtdbControlRef) {
+        this.rtdbControlRef
+          .update({
+            ...clearedControlLocks,
+            lockUpdatedAt: now
+          })
+          .catch(() => {});
+      }
+    }
+
+    return {
+      mode: isSwap ? "swap" : "move",
+      sourceFlightId: flightA.id,
+      targetFlightId: flightB.id,
+      sourceFlightName: flightA.flightName,
+      targetFlightName: flightB.flightName,
+      sourcePlayerName: playerA.name,
+      targetPlayerName: playerB?.name || "",
+      sourceNewPlayerId: nextIdA,
+      targetNewPlayerId: nextIdB,
+      movedScoresA: transferredA.keptCount,
+      movedScoresB: transferredB.keptCount,
+      droppedCrossCourseHoles: transferredA.droppedCount + transferredB.droppedCount
+    };
   },
 
   async deleteFlight(flightId) {

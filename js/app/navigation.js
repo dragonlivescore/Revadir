@@ -729,6 +729,9 @@ export const navigationMixin = {
     if (viewName !== "admin" && this.state.officialExportModalOpen) {
       this.closeOfficialExportModal?.();
     }
+    if (viewName !== "admin" && this.state.swapGolfersModal?.open) {
+      this.closeSwapGolfersModal?.();
+    }
 
     if (this.state.view === "caddie" && viewName !== "caddie") {
       Promise.resolve(this.flushAllPendingCaddieDrafts?.())

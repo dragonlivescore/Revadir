@@ -217,5 +217,117 @@ export const adminStrokeRosterMixin = {
     } catch (e) {
       this.showToast("Lỗi lưu Hố xuất phát!");
     }
+  },
+
+  // --- Đổi Golfer giữa 2 Flight (giữ nguyên VGA, CLB, HDC, Bảng & Điểm hố) ---
+  openSwapGolfersModal(sourceFlightId = "", sourcePlayerId = "") {
+    const flights = this.state.evaluation?.evaluatedFlights || [];
+    if (flights.length < 2) {
+      this.showToast("Cần ít nhất 2 Flight để đổi Golfer giữa các nhóm đấu!");
+      return;
+    }
+
+    const srcFl = flights.find((f) => f.id === sourceFlightId) || flights[0];
+    const tgtFl = flights.find((f) => f.id !== srcFl.id) || flights[1];
+    const srcPlayer =
+      (srcFl.players || []).find((p) => p.id === sourcePlayerId) ||
+      (srcFl.players || [])[0];
+    const tgtPlayer = (tgtFl.players || [])[0];
+
+    this.state.swapGolfersModal = {
+      open: true,
+      submitting: false,
+      sourceFlightId: srcFl.id,
+      sourcePlayerId: srcPlayer?.id || "",
+      targetFlightId: tgtFl.id,
+      targetPlayerId: tgtPlayer?.id || ""
+    };
+    getAdminUI()?.renderSwapGolfersModal(this);
+  },
+
+  closeSwapGolfersModal() {
+    if (this.state.swapGolfersModal) {
+      this.state.swapGolfersModal.open = false;
+      this.state.swapGolfersModal.submitting = false;
+    }
+    const modal = document.getElementById("modal-swap-golfers");
+    if (modal) modal.classList.add("hidden");
+  },
+
+  updateSwapGolfersField(field, value) {
+    const st = this.state.swapGolfersModal;
+    if (!st || !st.open) return;
+    const flights = this.state.evaluation?.evaluatedFlights || [];
+    st[field] = String(value || "");
+
+    if (field === "sourceFlightId") {
+      const srcFl = flights.find((f) => f.id === st.sourceFlightId) || flights[0];
+      st.sourcePlayerId = srcFl?.players?.[0]?.id || "";
+      if (st.targetFlightId === st.sourceFlightId) {
+        const altFl = flights.find((f) => f.id !== st.sourceFlightId);
+        st.targetFlightId = altFl?.id || "";
+        st.targetPlayerId = altFl?.players?.[0]?.id || "";
+      }
+    } else if (field === "targetFlightId") {
+      const tgtFl = flights.find((f) => f.id === st.targetFlightId);
+      st.targetPlayerId = tgtFl?.players?.[0]?.id || "";
+    }
+
+    getAdminUI()?.renderSwapGolfersModal(this);
+  },
+
+  async confirmSwapGolfers() {
+    const st = this.state.swapGolfersModal;
+    if (!st || !st.open || st.submitting) return;
+    const isMoveOnly = st.targetPlayerId === "__MOVE__";
+    const targetPid = isMoveOnly ? "" : st.targetPlayerId;
+
+    st.submitting = true;
+    getAdminUI()?.renderSwapGolfersModal(this);
+
+    try {
+      const srcFl = this.state.tournament?.flights?.find((f) => f.id === st.sourceFlightId);
+      const tgtFl = this.state.tournament?.flights?.find((f) => f.id === st.targetFlightId);
+      this.captureSnapshot(
+        `Tự lưu trước khi đổi Golfer (${srcFl?.flightName || "Flight 1"} ↔ ${tgtFl?.flightName || "Flight 2"})`,
+        true
+      );
+
+      const res = await DataService.swapFlightPlayers(
+        st.sourceFlightId,
+        st.sourcePlayerId,
+        st.targetFlightId,
+        targetPid
+      );
+
+      const editingId = this.state.flightFormDraft?.editId;
+      if (editingId && (editingId === res.sourceFlightId || editingId === res.targetFlightId)) {
+        const refreshed = this.state.evaluation?.evaluatedFlights?.find((f) => f.id === editingId);
+        if (refreshed) {
+          getAdminUI()?.initStrokeFlightDraft(this, refreshed);
+          getAdminUI()?.renderStrokeFlightForm(this);
+        }
+      }
+
+      this.closeSwapGolfersModal();
+      const crossNote =
+        res.droppedCrossCourseHoles > 0
+          ? ` (lưu ý: bỏ ${res.droppedCrossCourseHoles} hố không thuộc cụm sân mới)`
+          : "";
+      if (res.mode === "move") {
+        this.showToast(
+          `✅ Đã chuyển ${res.sourcePlayerName} từ ${res.sourceFlightName} ➔ ${res.targetFlightName}!${crossNote}`
+        );
+      } else {
+        this.showToast(
+          `✅ Đã đổi ${res.sourcePlayerName} (${res.sourceFlightName}) ⇄ ${res.targetPlayerName} (${res.targetFlightName})!${crossNote}`
+        );
+      }
+    } catch (err) {
+      log.logError(err, { details: { action: "confirmSwapGolfers" } });
+      st.submitting = false;
+      getAdminUI()?.renderSwapGolfersModal(this);
+      this.showToast(`⚠️ ${err?.userMessage || err?.message || "Lỗi đổi Golfer giữa 2 Flight!"}`);
+    }
   }
 };

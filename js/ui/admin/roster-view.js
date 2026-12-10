@@ -126,6 +126,11 @@ export const adminRosterMixin = {
           .join("")}</datalist>`
       : "";
 
+    const existingFlights = app.state.tournament.flights || [];
+    const editingFlight = fd.editId ? existingFlights.find((f) => f.id === fd.editId) : null;
+    const existingPlayerIds = new Set((editingFlight?.players || []).map((ep) => ep.id));
+    const canSwapFlight = Boolean(editingFlight && existingFlights.length >= 2);
+
     const playerInputsHtml = fd.players
       .map((p, idx) => {
         const blankSys36 = isAutoSys36Hdc(p.hdc, p.useSystem36);
@@ -133,15 +138,23 @@ export const adminRosterMixin = {
           ? "Sys36"
           : StrokePlayEngine.resolveDivisionForPlayer("", Number(p.hdc) || 0, divisions).division.name;
         const hdcInputVal = blankSys36 ? "" : String(p.hdc);
+        const canSwapThisPlayer = canSwapFlight && existingPlayerIds.has(p.id);
         return `
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-2">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="text-[11px] font-extrabold text-slate-600 uppercase">Golfer ${idx + 1}</span>
-              ${
-                fd.players.length > 1
-                  ? `<button type="button" onclick="App.removeFlightDraftPlayer(${idx})" class="text-[11px] font-bold text-rose-600 hover:underline">Xóa người này</button>`
-                  : ""
-              }
+              <div class="flex items-center gap-2.5">
+                ${
+                  canSwapThisPlayer
+                    ? `<button type="button" onclick="App.openSwapGolfersModal('${escapeJsStr(fd.editId)}', '${escapeJsStr(p.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-extrabold text-indigo-700 transition">⇄ Đổi Flight</button>`
+                    : ""
+                }
+                ${
+                  fd.players.length > 1
+                    ? `<button type="button" onclick="App.removeFlightDraftPlayer(${idx})" class="text-[11px] font-bold text-rose-600 hover:underline">Xóa người này</button>`
+                    : ""
+                }
+              </div>
             </div>
             <div class="grid grid-cols-12 gap-2">
               <div class="col-span-12 sm:col-span-6">
@@ -434,6 +447,209 @@ export const adminRosterMixin = {
         `;
       })
       .join("");
+  },
+
+  renderSwapGolfersModal(app) {
+    const modal = document.getElementById("modal-swap-golfers");
+    const body = document.getElementById("modal-swap-golfers-body");
+    const st = app.state.swapGolfersModal;
+    if (!modal || !body) return;
+    if (!st || !st.open || !app.state.tournament) {
+      modal.classList.add("hidden");
+      return;
+    }
+
+    const evaluatedFlights = app.state.evaluation?.evaluatedFlights || [];
+    if (evaluatedFlights.length < 2) {
+      body.innerHTML = `
+        <div class="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs sm:text-sm font-semibold text-amber-900">
+          Cần ít nhất 2 Flight để thực hiện đổi Golfer giữa các nhóm đấu.
+        </div>
+      `;
+      modal.classList.remove("hidden");
+      return;
+    }
+
+    const srcFlight =
+      evaluatedFlights.find((f) => f.id === st.sourceFlightId) || evaluatedFlights[0];
+    st.sourceFlightId = srcFlight.id;
+
+    const tgtFlights = evaluatedFlights.filter((f) => f.id !== srcFlight.id);
+    const tgtFlight =
+      tgtFlights.find((f) => f.id === st.targetFlightId) || tgtFlights[0];
+    st.targetFlightId = tgtFlight.id;
+
+    const srcPlayers = srcFlight.players || [];
+    const tgtPlayers = tgtFlight.players || [];
+
+    const srcPlayer =
+      srcPlayers.find((p) => p.id === st.sourcePlayerId) || srcPlayers[0] || null;
+    st.sourcePlayerId = srcPlayer?.id || "";
+
+    const canMoveOneWay = srcPlayers.length > 1 && tgtPlayers.length < 6;
+    let tgtPlayer = null;
+    if (st.targetPlayerId === "__MOVE__") {
+      if (!canMoveOneWay) {
+        tgtPlayer = tgtPlayers[0] || null;
+        st.targetPlayerId = tgtPlayer?.id || "";
+      }
+    } else {
+      tgtPlayer = tgtPlayers.find((p) => p.id === st.targetPlayerId) || tgtPlayers[0] || null;
+      st.targetPlayerId = tgtPlayer?.id || "";
+    }
+
+    const isMoveOnly = st.targetPlayerId === "__MOVE__" && canMoveOneWay;
+    const formatPlayerOption = (p) => {
+      const parts = [p.name];
+      if (p.vga) parts.push(`VGA ${p.vga}`);
+      if (p.club) parts.push(p.club);
+      parts.push(`HDC ${p.inputHdc}`);
+      parts.push(p.divisionName);
+      if (p.teamDivision) parts.push(`Đội ${p.teamDivision}`);
+      if (p.played > 0) parts.push(`${p.played} hố`);
+      return parts.join(" • ");
+    };
+
+    const renderPlayerBadgeCard = (p, fromFlight, toFlight) => {
+      if (!p) return "";
+      const hdcLabel = p.inputHdc;
+      return `
+        <div class="rounded-xl bg-white border border-slate-200 p-3 space-y-1.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-xs sm:text-sm font-black text-slate-900">${escapeHtml(p.name)}</span>
+            <span class="text-[11px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+              ${escapeHtml(fromFlight.flightName)} ➔ ${escapeHtml(toFlight.flightName)}
+            </span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 text-[11px] font-bold text-slate-600">
+            <span class="px-2 py-0.5 rounded bg-slate-100">VGA: <strong class="font-mono text-slate-900">${escapeHtml(p.vga || "—")}</strong></span>
+            ${p.club ? `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900">CLB: <strong>${escapeHtml(p.club)}</strong></span>` : ""}
+            <span class="px-2 py-0.5 rounded bg-slate-100">HDC: <strong class="font-mono text-slate-900">${escapeHtml(hdcLabel)}</strong></span>
+            <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-950">Bảng: <strong>${escapeHtml(p.divisionName)}</strong></span>
+            ${p.teamDivision ? `<span class="px-2 py-0.5 rounded bg-sky-50 text-sky-900">Bảng ĐĐ: <strong>${escapeHtml(p.teamDivision)}</strong></span>` : ""}
+            ${p.excluded ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800">OB</span>` : ""}
+            ${p.played > 0 ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">Đã nhập ${p.played} hố (Gross ${p.rawGrossTotal})</span>` : `<span class="px-2 py-0.5 rounded bg-slate-50 text-slate-500">Chưa nhập điểm</span>`}
+          </div>
+        </div>
+      `;
+    };
+
+    const hasScoresInvolved = Boolean((srcPlayer?.played || 0) > 0 || (!isMoveOnly && (tgtPlayer?.played || 0) > 0));
+    const differentCourse = srcFlight.courseCombo !== tgtFlight.courseCombo;
+    const isBusy = Boolean(st.submitting);
+
+    body.innerHTML = `
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <!-- FLIGHT 1 -->
+        <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5 shadow-xs">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-black uppercase tracking-wide text-emerald-800">1. Nhóm Nguồn (Flight 1)</span>
+            <span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 text-[10px] font-extrabold">⛳ ${escapeHtml(srcFlight.stats.courseData.name)}</span>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">Chọn Flight 1</label>
+            <select onchange="App.updateSwapGolfersField('sourceFlightId', this.value)"
+              class="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-extrabold text-slate-900 outline-none focus:border-indigo-500">
+              ${evaluatedFlights
+                .map(
+                  (f) =>
+                    `<option value="${escapeHtml(f.id)}" ${f.id === srcFlight.id ? "selected" : ""}>${escapeHtml(f.flightName)} (${escapeHtml(f.courseCombo)} • ${f.players.length} người)</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">Chọn Golfer ở Flight 1</label>
+            <select onchange="App.updateSwapGolfersField('sourcePlayerId', this.value)"
+              class="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900 outline-none focus:border-indigo-500">
+              ${srcPlayers
+                .map(
+                  (p) =>
+                    `<option value="${escapeHtml(p.id)}" ${p.id === st.sourcePlayerId ? "selected" : ""}>${escapeHtml(formatPlayerOption(p))}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        </div>
+
+        <!-- FLIGHT 2 -->
+        <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5 shadow-xs">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-black uppercase tracking-wide text-indigo-800">2. Nhóm Đích (Flight 2)</span>
+            <span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 text-[10px] font-extrabold">⛳ ${escapeHtml(tgtFlight.stats.courseData.name)}</span>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">Chọn Flight 2</label>
+            <select onchange="App.updateSwapGolfersField('targetFlightId', this.value)"
+              class="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-extrabold text-slate-900 outline-none focus:border-indigo-500">
+              ${tgtFlights
+                .map(
+                  (f) =>
+                    `<option value="${escapeHtml(f.id)}" ${f.id === tgtFlight.id ? "selected" : ""}>${escapeHtml(f.flightName)} (${escapeHtml(f.courseCombo)} • ${f.players.length} người)</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">Chọn Golfer đổi ngược (hoặc chuyển 1 chiều)</label>
+            <select onchange="App.updateSwapGolfersField('targetPlayerId', this.value)"
+              class="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900 outline-none focus:border-indigo-500">
+              ${tgtPlayers
+                .map(
+                  (p) =>
+                    `<option value="${escapeHtml(p.id)}" ${p.id === st.targetPlayerId ? "selected" : ""}>${escapeHtml(formatPlayerOption(p))}</option>`
+                )
+                .join("")}
+              ${
+                canMoveOneWay
+                  ? `<option value="__MOVE__" ${isMoveOnly ? "selected" : ""}>➕ Chỉ chuyển sang ${escapeHtml(tgtFlight.flightName)} (không đổi ngược)</option>`
+                  : ""
+              }
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- XEM TRƯỚC KẾT QUẢ ĐỔI -->
+      <div class="rounded-2xl bg-indigo-50/70 border border-indigo-200 p-3.5 space-y-2">
+        <div class="text-[11px] font-black uppercase tracking-wide text-indigo-900">
+          ${isMoveOnly ? "Xem trước chuyển Golfer (1 chiều)" : "Xem trước đổi chéo 2 Golfer"}
+        </div>
+        ${renderPlayerBadgeCard(srcPlayer, srcFlight, tgtFlight)}
+        ${!isMoveOnly ? renderPlayerBadgeCard(tgtPlayer, tgtFlight, srcFlight) : ""}
+      </div>
+
+      ${
+        hasScoresInvolved
+          ? `<div class="rounded-xl bg-amber-50 border border-amber-300 p-3 text-xs text-amber-950 font-semibold leading-relaxed">
+              ⚠️ <strong>Lưu ý về điểm số:</strong> Golfer được chọn đã có điểm hố. Hệ thống sẽ <strong>chuyển toàn bộ điểm đã nhập đi kèm theo đúng Golfer</strong> sang nhóm mới.${
+                differentCourse
+                  ? ` Vì 2 nhóm đang đánh <strong>2 cụm sân khác nhau (${escapeHtml(srcFlight.courseCombo)} ↔ ${escapeHtml(tgtFlight.courseCombo)})</strong>, chỉ những hố trùng giữa 2 cụm sân mới được giữ lại.`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+
+      <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+        <button type="button" onclick="App.closeSwapGolfersModal()" ${isBusy ? "disabled" : ""}
+          class="px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition">
+          Hủy
+        </button>
+        <button type="button" onclick="App.confirmSwapGolfers()" ${isBusy || !srcPlayer || (!isMoveOnly && !tgtPlayer) ? "disabled" : ""}
+          class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-sm transition active:scale-95">
+          ${
+            isBusy
+              ? "⏳ Đang lưu..."
+              : isMoveOnly
+                ? "➔ Xác Nhận Chuyển Golfer"
+                : "⇄ Xác Nhận Đổi 2 Golfer"
+          }
+        </button>
+      </div>
+    `;
+
+    modal.classList.remove("hidden");
   },
 
   // ==========================================================================
