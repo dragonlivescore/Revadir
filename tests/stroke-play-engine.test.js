@@ -234,6 +234,21 @@ describe("stroke-play-engine.js — Tính điểm Đấu gậy (Net, Sys36, Stab
 
     const rankedHdc = StrokePlayEngine.rankGolfers([gHigh, gLow], "net", settingsHdcPref);
     expect(rankedHdc[0].id).toBe("low");
+
+    // Khi bằng Net sau cắt âm và tắt preferLowerHdcOnTie: countback mặc định theo Gross 9 hố sau (37 thắng 39 dù Net 9 hố sau là 31 vs 30)
+    const cutDivs = [{ id: "div_a", name: "A", minHdc: 0, maxHdc: 20, negCutLimit: -2 }];
+    const bcSettings = { ...settingsNoHdcPref, courseCombo: "BC" };
+    // Golfer 1: HDC 18, OUT 43 (+7), IN 39 (+3) -> Gross 82, Raw Net 64 -> Cắt âm chốt Net 70 (-2), Net IN = 30
+    const scoresG1 = makeEvenParScores("BC", { 11: 5, 14: 5, 15: 5, 16: 5, 17: 5, 18: 6, 19: 5, 21: 4, 23: 5, 25: 5, 27: 5 });
+    // Golfer 2: HDC 12, OUT 42 (+6), IN 37 (+1) -> Gross 79, Raw Net 67 -> Cắt âm chốt Net 70 (-2), Net IN = 31
+    const scoresG2 = makeEvenParScores("BC", { 11: 6, 13: 6, 17: 6, 18: 6, 22: 4, 25: 3, 26: 4 });
+    const g1 = StrokePlayEngine.evaluateGolfer({ id: "g1", name: "Golfer 39", hdc: 18 }, scoresG1, makeFlightMeta({ courseCombo: "BC", startHole: 10 }), bcSettings, cutDivs);
+    const g2 = StrokePlayEngine.evaluateGolfer({ id: "g2", name: "Golfer 37", hdc: 12 }, scoresG2, makeFlightMeta({ courseCombo: "BC", startHole: 11 }), bcSettings, cutDivs);
+    expect(g1.officialNet).toBe(70);
+    expect(g2.officialNet).toBe(70);
+    const rankedGrossCb = StrokePlayEngine.rankGolfers([g1, g2], "net", bcSettings);
+    expect(rankedGrossCb[0].id).toBe("g2");
+    expect(rankedGrossCb[1].id).toBe("g1");
   });
 
   it("đánh giá Flight xuất phát Shotgun trên sân BC và chống trùng giải thưởng toàn giải", () => {
@@ -280,5 +295,52 @@ describe("stroke-play-engine.js — Tính điểm Đấu gậy (Net, Sys36, Stab
     expect(ev.prizeByGolferId.get("p1")?.code).toBe("BEST_GROSS");
     expect(ev.prizeByGolferId.get("p2")?.code).toBe("BEST_NET");
     expect(ev.prizeByGolferId.get("p3")?.code).toBe("DIV_div_a_1");
+  });
+
+  it("giải Best Net không áp dụng cắt âm; cắt âm chỉ áp dụng tại các bảng cá nhân", () => {
+    const tournament = {
+      settings: {
+        formatType: "stroke_net",
+        courseCombo: "BC",
+        activeCourseCombos: ["BC"],
+        divisions: [
+          { id: "div_a", name: "A", minHdc: 0, maxHdc: 14, negCutLimit: -2 }, // Net tối thiểu bảng A: 70
+          { id: "div_b", name: "B", minHdc: 15, maxHdc: 20, negCutLimit: -4 } // Net tối thiểu bảng B: 68
+        ],
+        prizeConfig: { enableBestGross: true, enableBestNet: true, divisionPrizesCount: 3 }
+      },
+      flights: [
+        {
+          id: "fl_1",
+          flightNumber: 1,
+          flightName: "Flight 01",
+          courseCombo: "BC",
+          startHole: 10,
+          players: [
+            { id: "bg", name: "Best Gross", hdc: 2, divisionId: "div_a" },
+            { id: "p_a", name: "Golfer Bảng A", hdc: 14, divisionId: "div_a" }, // Gross 80 -> Raw Net 66 (-6), Cut -2 => 70
+            { id: "p_b", name: "Golfer Bảng B", hdc: 18, divisionId: "div_b" }  // Gross 86 -> Raw Net 68 (-4), Cut -4 => 68
+          ],
+          scores: {
+            bg: makeEvenParScores("BC", { 10: 3 }), // Gross 71, Net 69
+            // BC: H11(4), H12(3), H13(5), H14(4) -> +8 => Gross 80, HDC 14 => Raw Net 66, Cut -2 => 70
+            p_a: makeEvenParScores("BC", { 11: 6, 12: 5, 13: 7, 14: 6 }),
+            // BC: H11..H17 (+2 mỗi hố = +14) => Gross 86, HDC 18 => Raw Net 68, Cut -4 => 68
+            p_b: makeEvenParScores("BC", { 11: 6, 12: 5, 13: 7, 14: 6, 15: 6, 16: 5, 17: 6 })
+          }
+        }
+      ]
+    };
+
+    const ev = StrokePlayEngine.evaluateTournament(tournament);
+    // Ở giải Best Net (không cắt âm): p_a (Raw Net 66) xếp trên p_b (Raw Net 68) và ăn BEST NET
+    expect(ev.netLeaderboard[0].id).toBe("p_a");
+    expect(ev.netLeaderboard[0].rawNet).toBe(66);
+    expect(ev.prizeByGolferId.get("p_a")?.code).toBe("BEST_NET");
+
+    // Ở bảng cá nhân Bảng A: p_a vẫn bị cắt âm -2 chốt Net 70
+    const pAInDiv = ev.divisionLeaderboards.div_a.find((g) => g.id === "p_a");
+    expect(pAInDiv.officialNet).toBe(70);
+    expect(pAInDiv.isNetCut).toBe(true);
   });
 });

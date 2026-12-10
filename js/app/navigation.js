@@ -541,7 +541,7 @@ export const navigationMixin = {
 
     if (isStroke) {
       evaluation.grossLeaderboard.forEach((g) => {
-        const sig = `${g.played}|${g.rawGrossTotal}|${g.officialNet}|${g.stablefordTotal}`;
+        const sig = `${g.played}|${g.rawGrossTotal}|${g.rawNet}|${g.officialNet}|${g.stablefordTotal}`;
         nextSigs[g.id] = sig;
         if (prevSigs[g.id] && prevSigs[g.id] !== sig) changedIds.add(g.id);
       });

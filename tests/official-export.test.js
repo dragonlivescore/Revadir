@@ -256,6 +256,9 @@ describe("Task P1.5 — Export kết quả chính thức (Preview HTML & Word .d
     expect(model.mainPrizes.grandPrizes[0].hdcText).toBe("");
     expect(model.mainPrizes.grandPrizes[0].netText).toBe("");
     expect(model.mainPrizes.grandPrizes[1].golferName).toBe(bnWinner.name);
+    expect(model.mainPrizes.grandPrizes[1].netText).toBe("64"); // Best Net không cắt âm (Raw Net 64 thay vì 68)
+    expect(model.netLeaderboard[0].netText).toBe("64");
+    expect(model.netLeaderboard[0].isNetCut).toBe(false);
 
     const divA = model.mainPrizes.divisionTables.find((d) => d.divisionId === "div_a");
     expect(divA.headerTitle).toBe("BẢNG A (0-20)");

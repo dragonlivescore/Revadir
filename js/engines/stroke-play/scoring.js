@@ -172,6 +172,7 @@ export const strokeScoringMixin = {
     const adjustedGrossToPar = played > 0 ? adjustedGrossTotal - parPlayed : null;
 
     let rawNet = null;
+    let rawNetToPar = null;
     let officialNet = null;
     let isNetCut = false;
     let netCutMinAllowed = null;
@@ -181,15 +182,18 @@ export const strokeScoringMixin = {
       if (formatType === "stroke_sys36") {
         if (isFinished) {
           rawNet = adjustedGrossTotal - sys36Hdc;
+          rawNetToPar = rawNet - course.totalPar;
           officialNet = rawNet;
           officialNetToPar = officialNet - course.totalPar;
         } else {
           const provisionalNet = adjustedGrossTotal - numericHdc;
+          rawNetToPar = provisionalNet - parPlayed;
           officialNetToPar = provisionalNet - parPlayed;
         }
       } else if (formatType === "stroke_net") {
         if (isFinished) {
           rawNet = adjustedGrossTotal - numericHdc;
+          rawNetToPar = rawNet - course.totalPar;
           officialNet = rawNet;
           if (division && division.negCutLimit !== null && Number.isFinite(division.negCutLimit)) {
             netCutMinAllowed = course.totalPar + division.negCutLimit;
@@ -201,10 +205,12 @@ export const strokeScoringMixin = {
           officialNetToPar = officialNet - course.totalPar;
         } else if (useSystem36ForPlayer) {
           rawNet = adjustedGrossTotal - numericHdc;
+          rawNetToPar = rawNet - parPlayed;
           officialNet = rawNet;
           officialNetToPar = rawNet - parPlayed;
         } else {
           rawNet = liveStrokeIndexNetTotal;
+          rawNetToPar = liveStrokeIndexNetTotal - parPlayed;
           officialNet = liveStrokeIndexNetTotal;
           officialNetToPar = liveStrokeIndexNetTotal - parPlayed;
         }
@@ -272,6 +278,8 @@ export const strokeScoringMixin = {
       sys36PointsTotal,
       stablefordTotal,
       rawNet,
+      rawNetToPar,
+      rawNetToParText: this.formatToPar(rawNetToPar, played),
       officialNet,
       isNetCut,
       netCutMinAllowed,

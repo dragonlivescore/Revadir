@@ -7,14 +7,14 @@ import { resolvePreferLowerHdcOnTie } from "./config.js";
 export const strokeCountbackMixin = {
   /**
    * Tính điểm thành phần trên một lát cắt hố (9, 6, 3, 1) chuẩn hóa theo độ lệch Par (`to-Par`):
-   * - Cùng cụm sân: `sumPar` giống nhau -> tương đương tuyệt đối với cộng tổng gậy.
+   * - Mặc định Countback theo Gross thực tế (`sumRawGross - sumPar`) cho cả Gross, Net & System 36.
+   *   (Stableford vẫn countback theo tổng điểm Stableford.)
+   * - Cùng cụm sân: `sumPar` giống nhau -> tương đương tuyệt đối với cộng tổng gậy Gross.
    * - Khác cụm sân (VD: giải chơi cả AB, BC, CA): chuẩn hóa `sumPar` giúp so sánh công bằng tuyệt đối!
    */
   _getCountbackSliceMetric(golferEval, holeNumsSlice, rankingMode, formatType) {
     let sumPar = 0;
     let sumRawGross = 0;
-    let sumAdjGross = 0;
-    let sumNetHole = 0;
     let sumStab = 0;
     let countScored = 0;
 
@@ -24,24 +24,15 @@ export const strokeCountbackMixin = {
       countScored++;
       sumPar += d.par;
       sumRawGross += d.rawGross;
-      sumAdjGross += d.adjustedGross;
-      sumNetHole += d.netHoleScore;
       sumStab += d.stablefordPoints;
     }
 
     if (countScored === 0) return Number.POSITIVE_INFINITY;
 
-    if (rankingMode === "gross") {
-      return sumRawGross - sumPar;
-    }
     if (rankingMode === "stableford" || formatType === "stroke_stableford") {
       return -sumStab;
     }
-    if (formatType === "stroke_sys36" || golferEval.useSystem36) {
-      const h = Number(golferEval.numericHdc) || 0;
-      return (sumAdjGross - sumPar) - h * (holeNumsSlice.length / 18);
-    }
-    return sumNetHole - sumPar;
+    return sumRawGross - sumPar;
   },
 
   compareByCountback(a, b, rankingMode, settings) {
@@ -110,6 +101,16 @@ export const strokeCountbackMixin = {
         if (a.played !== b.played) return b.played - a.played;
         if (preferLowerHdc && a.numericHdc !== b.numericHdc) return a.numericHdc - b.numericHdc;
         return this.compareByCountback(a, b, "stableford", settings);
+      }
+
+      if (rankingMode === "raw_net") {
+        const netParA = a.rawNetToPar ?? a.officialNetToPar;
+        const netParB = b.rawNetToPar ?? b.officialNetToPar;
+        if (netParA !== netParB) return netParA - netParB;
+        if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
+        if (a.played !== b.played) return b.played - a.played;
+        if (preferLowerHdc && a.numericHdc !== b.numericHdc) return a.numericHdc - b.numericHdc;
+        return this.compareByCountback(a, b, "net", settings);
       }
 
       if (a.officialNetToPar !== b.officialNetToPar) return a.officialNetToPar - b.officialNetToPar;

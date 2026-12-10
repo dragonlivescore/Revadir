@@ -146,6 +146,8 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     isTiedOnPrimary = winner.grossToPar === runnerUp.grossToPar;
   } else if (rankingMode === "stableford" || formatType === "stroke_stableford") {
     isTiedOnPrimary = winner.stablefordTotal === runnerUp.stablefordTotal;
+  } else if (rankingMode === "raw_net") {
+    isTiedOnPrimary = (winner.rawNetToPar ?? winner.officialNetToPar) === (runnerUp.rawNetToPar ?? runnerUp.officialNetToPar);
   } else {
     isTiedOnPrimary = winner.officialNetToPar === runnerUp.officialNetToPar;
   }
@@ -169,7 +171,8 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     const valB = StrokePlayEngine._getCountbackSliceMetric(runnerUp, sliceB, rankingMode, formatType);
     if (Math.abs(valA - valB) <= 1e-6) return "";
 
-    if (rankingMode === "gross" && sameCombo) {
+    const isGrossCountback = rankingMode !== "stableford" && formatType !== "stroke_stableford";
+    if (isGrossCountback && sameCombo) {
       const strokesA = sumRawStrokesOnSlice(winner, sliceA);
       const strokesB = sumRawStrokesOnSlice(runnerUp, sliceB);
       if (strokesA !== null && strokesB !== null) {
@@ -271,11 +274,15 @@ export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"]) {
   };
 }
 
-function projectGolferPublicRow(g) {
+function projectGolferPublicRow(g, { useRawNet = false } = {}) {
   const rawCutVal =
-    g.rawNet !== null && g.officialNet !== null && g.isNetCut
+    !useRawNet && g.rawNet !== null && g.officialNet !== null && g.isNetCut
       ? g.officialNet - g.rawNet
       : 0;
+  const effectiveNet = useRawNet ? (g.rawNet ?? g.officialNet ?? null) : (g.officialNet ?? null);
+  const effectiveNetToParText = useRawNet
+    ? String(g.rawNetToParText || g.netToParText || "-")
+    : String(g.netToParText || "-");
   return {
     id: String(g.id || ""),
     rank: g.rank ?? null,
@@ -298,10 +305,10 @@ function projectGolferPublicRow(g) {
     rawGrossTotal: g.rawGrossTotal ?? null,
     grossText: g.played > 0 && g.rawGrossTotal !== null ? String(g.rawGrossTotal) : "-",
     grossToParText: String(g.grossToParText || "-"),
-    officialNet: g.officialNet ?? null,
-    netText: g.played > 0 && g.officialNet !== null ? String(g.officialNet) : "-",
-    netToParText: String(g.netToParText || "-"),
-    isNetCut: Boolean(g.isNetCut),
+    officialNet: effectiveNet,
+    netText: g.played > 0 && effectiveNet !== null ? String(effectiveNet) : "-",
+    netToParText: effectiveNetToParText,
+    isNetCut: !useRawNet && Boolean(g.isNetCut),
     netCutDelta: rawCutVal,
     stablefordTotal: Number(g.stablefordTotal) || 0,
     sys36Hdc: Number(g.sys36Hdc) || 0,
@@ -347,26 +354,27 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
   }
 
   if (prizeConfig.enableBestNet) {
-    const netModeKey = formatType === "stroke_stableford" ? "stableford" : "net";
+    const bestNetModeKey = formatType === "stroke_stableford" ? "stableford" : "raw_net";
     const winner = ev.netLeaderboard.find((g) => g.prizeBadge?.code === "BEST_NET") || null;
     const runnerUp = winner
       ? ev.netLeaderboard.find(
           (g) => g.id !== winner.id && g.played > 0 && g.prizeBadge?.code !== "BEST_NET"
         ) || null
       : null;
+    const bestNetVal = winner ? (winner.rawNet ?? winner.officialNet) : null;
     grandPrizes.push({
       prizeCode: "BEST_NET",
       awardLabel: formatType === "stroke_stableford" ? "BEST POINTS" : "BEST NET",
       golferName: winner ? winner.name : "Chưa có dữ liệu",
-      tieBreakNote: winner ? buildTieBreakExplanation(winner, runnerUp, netModeKey, settings) : "",
+      tieBreakNote: winner ? buildTieBreakExplanation(winner, runnerUp, bestNetModeKey, settings) : "",
       grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
       hdcText: winner ? String(winner.effectiveHdc ?? "") : "",
       netText:
         winner
           ? formatType === "stroke_stableford"
             ? `${winner.stablefordTotal}`
-            : winner.officialNet !== null
-              ? String(winner.officialNet)
+            : bestNetVal !== null
+              ? String(bestNetVal)
               : "-"
           : "-"
     });
@@ -782,13 +790,16 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
   const fileName = buildOfficialExportFilename(safeTournament, exportedAt, rawOptions?.slug || "");
   if (isStroke) {
     const mainPrizes = buildStrokeMainPrizes(ev, settings, formatType);
-    const grossLeaderboard = (ev.grossLeaderboard || []).map(projectGolferPublicRow);
-    const netLeaderboard = (ev.netLeaderboard || []).map(projectGolferPublicRow);
+    const useRawBestNet = formatType !== "stroke_stableford";
+    const grossLeaderboard = (ev.grossLeaderboard || []).map((g) => projectGolferPublicRow(g));
+    const netLeaderboard = (ev.netLeaderboard || []).map((g) =>
+      projectGolferPublicRow(g, { useRawNet: useRawBestNet })
+    );
     const divisionLeaderboards = (ev.divisions || []).map((div) => ({
       divisionId: div.id,
       headerTitle: buildDivisionHeaderTitle(div),
       netColumnLabel: formatType === "stroke_stableford" ? "ĐIỂM" : "NET",
-      rows: (ev.divisionLeaderboards?.[div.id] || []).map(projectGolferPublicRow)
+      rows: (ev.divisionLeaderboards?.[div.id] || []).map((g) => projectGolferPublicRow(g))
     }));
     const teamCompetition = buildStrokeTeamExportSection(ev);
     const scorecards = options.includeScorecards ? buildStrokeScorecards(ev, formatType) : [];

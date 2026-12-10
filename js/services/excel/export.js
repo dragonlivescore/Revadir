@@ -526,5 +526,343 @@ export const excelExportMixin = {
 
     downloadCsvFallback(built.sheetData, built.exportCsvName);
     return built.exportCsvName;
+  },
+
+  buildStrokeScoreSummaryRows(tournament, evaluation = null) {
+    const settings = tournament?.settings || {};
+    const formatType = settings.formatType || "stroke_net";
+    const isStableford = formatType === "stroke_stableford";
+    const resolvedEval =
+      evaluation && evaluation.mode === "stroke"
+        ? evaluation
+        : StrokePlayEngine.evaluateTournament(tournament || {});
+
+    const rawCompeting = Array.isArray(resolvedEval?.netLeaderboard) ? resolvedEval.netLeaderboard : [];
+    const competing =
+      isStableford || rawCompeting.length === 0
+        ? rawCompeting
+        : StrokePlayEngine.rankGolfers(rawCompeting, "net", settings);
+    const excluded = Array.isArray(resolvedEval?.excludedGolfers) ? resolvedEval.excludedGolfers : [];
+    const allRows = [...competing, ...excluded];
+
+    const headers = [
+      "STT",
+      "Flight",
+      "Họ và Tên Golfer",
+      "CLB / Đội",
+      "Bảng Đấu",
+      "HDC Sân",
+      "Gross",
+      isStableford ? "Điểm Stableford" : "Net",
+      "+/- Par",
+      "Số hố",
+      "Trạng thái",
+      "Giải thưởng dự kiến"
+    ];
+
+    const rows = allRows.map((g, idx) => {
+      const flightLabel =
+        g.flightName || (g.flightNumber ? `Flight ${String(g.flightNumber).padStart(2, "0")}` : "");
+      const hasNumericHdc =
+        g.effectiveHdc !== "" &&
+        g.effectiveHdc !== null &&
+        g.effectiveHdc !== undefined &&
+        Number.isFinite(Number(g.effectiveHdc));
+      const hdcCell = hasNumericHdc ? Number(g.effectiveHdc) : g.effectiveHdc || "";
+      const played = Number(g.played) || 0;
+      const grossCell = played > 0 && Number.isFinite(g.rawGrossTotal) ? g.rawGrossTotal : "";
+      const netCell =
+        played > 0
+          ? isStableford
+            ? Number.isFinite(g.stablefordTotal)
+              ? g.stablefordTotal
+              : ""
+            : Number.isFinite(g.officialNet)
+              ? g.officialNet
+              : ""
+          : "";
+      const toParCell =
+        !isStableford && played > 0 && Number.isFinite(g.officialNetToPar) ? g.officialNetToPar : "";
+      const statusText = g.excluded
+        ? "OB"
+        : g.isFinished
+          ? "Hoàn thành"
+          : played > 0
+            ? "Đang đánh"
+            : "Chưa xuất phát";
+
+      return [
+        idx + 1,
+        flightLabel,
+        g.name || "",
+        g.club || "",
+        g.divisionName || "",
+        hdcCell,
+        grossCell,
+        netCell,
+        toParCell,
+        played,
+        statusText,
+        g.prizeBadge?.label || ""
+      ];
+    });
+
+    return {
+      headers,
+      rows,
+      sheetData: sanitizeSheetRows([headers, ...rows]),
+      slug: sanitizeFileSlug(settings.name),
+      evaluation: resolvedEval
+    };
+  },
+
+  buildTeamScoreSummarySheet(tournament, evaluation = null) {
+    const resolvedEval =
+      evaluation && evaluation.mode === "stroke"
+        ? evaluation
+        : StrokePlayEngine.evaluateTournament(tournament || {});
+    const teamEval = resolvedEval?.teamCompetition;
+    if (!teamEval || !teamEval.enabled) return null;
+
+    const settings = tournament?.settings || {};
+    const cfg = teamEval.config || {};
+    const divs = Array.isArray(teamEval.divisions) ? teamEval.divisions : [];
+    const teams = Array.isArray(teamEval.teams) ? teamEval.teams : [];
+    const totalCols = Math.max(10, 7 + divs.length);
+    const lastColIdx = totalCols - 1;
+    const padRow = (arr) => {
+      const out = [...arr];
+      while (out.length < totalCols) out.push("");
+      return out;
+    };
+
+    const courseComboText = (resolvedEval.usedCourseCombos || [resolvedEval.course?.id || "AB"]).join(" + ");
+    const divCodesText = divs.map((d) => d.code).join(", ");
+    const merges = [];
+    const aoa = [];
+    const pushMerge = (r, c1, c2) => {
+      if (c2 > c1) merges.push({ s: { r, c: c1 }, e: { r, c: c2 } });
+    };
+
+    // Tiêu đề tổng quan
+    aoa.push(padRow([`TỔNG HỢP KẾT QUẢ ĐỒNG ĐỘI — ${(cfg.title || settings.name || "GIẢI ĐẤU").toUpperCase()}`]));
+    pushMerge(0, 0, lastColIdx);
+    aoa.push(
+      padRow([
+        `${resolvedEval.course?.venueName || "Dragon Golf Links"} (Cụm sân ${courseComboText}) • Tính tổng Net ${teamEval.countBestPerDiv} VĐV tốt nhất mỗi bảng ${divCodesText} (${teamEval.targetCountedTotal} VĐV/đội) • Tie-break: Tổng HDC ${teamEval.targetCountedTotal} VĐV thấp hơn`
+      ])
+    );
+    pushMerge(1, 0, lastColIdx);
+    aoa.push(padRow([]));
+
+    // Phần I: Bảng xếp hạng đồng đội
+    const sec1Row = aoa.length;
+    aoa.push(padRow(["I. BẢNG XẾP HẠNG ĐỒNG ĐỘI"]));
+    pushMerge(sec1Row, 0, lastColIdx);
+
+    aoa.push(
+      padRow([
+        "Hạng",
+        "Đội / CLB",
+        ...divs.map((d) => `Net ${d.name} (Top ${teamEval.countBestPerDiv})`),
+        `TỔNG NET ${teamEval.targetCountedTotal} VĐV`,
+        `TỔNG HDC ${teamEval.targetCountedTotal} VĐV (Tie-break)`,
+        "Số VĐV đủ điểm",
+        "Giải thưởng",
+        "Ghi chú"
+      ])
+    );
+
+    if (teams.length === 0) {
+      const emptyTeamRow = aoa.length;
+      aoa.push(padRow(["Chưa có dữ liệu CLB / VĐV thi đấu Đồng Đội."]));
+      pushMerge(emptyTeamRow, 0, lastColIdx);
+    } else {
+      teams.forEach((team) => {
+        const rankCell =
+          team.rank === null ? "-" : team.isTied ? team.rankLabel : team.rank;
+        const divCells = divs.map((d) => {
+          const dr = (team.divisions || []).find((x) => x.code === d.code);
+          if (!dr || dr.countedCount <= 0) return "";
+          return dr.isAllCountedFinished ? dr.totalOfficialNet : dr.totalNetToParText;
+        });
+        const totalNetCell =
+          team.countedTotal <= 0
+            ? ""
+            : team.isAllCountedFinished
+              ? team.totalOfficialNet
+              : team.totalNetToParText;
+        const totalHdcCell = team.totalTeamHdc !== null ? team.totalTeamHdc : "";
+        aoa.push(
+          padRow([
+            rankCell,
+            team.clubName || "",
+            ...divCells,
+            totalNetCell,
+            totalHdcCell,
+            team.countedTotal,
+            team.award?.label || "",
+            team.tieBreakNote || ""
+          ])
+        );
+      });
+    }
+
+    aoa.push(padRow([]));
+
+    // Phần II: Danh sách chi tiết từng CLB theo bảng đấu
+    const sec2Row = aoa.length;
+    aoa.push(padRow([`II. DANH SÁCH VĐV CHÍNH THỨC CÁC ĐỘI (${teamEval.targetRosterTotal} VĐV/ĐỘI)`]));
+    pushMerge(sec2Row, 0, lastColIdx);
+
+    teams.forEach((team) => {
+      aoa.push(padRow([]));
+      const divBreakdown = (team.divisions || []).map((d) => `${d.rosterCount}${d.code}`).join(" • ");
+      const teamBannerRow = aoa.length;
+      aoa.push(
+        padRow([
+          `ĐỘI TUYỂN ${String(team.clubName || "").toUpperCase()} (${team.rosterCount}/${team.targetRosterTotal} VĐV: ${divBreakdown})`
+        ])
+      );
+      pushMerge(teamBannerRow, 0, 9);
+
+      aoa.push(
+        padRow([
+          "STT",
+          "Bảng ĐĐ",
+          "HDC Tối Đa",
+          "Họ và Tên VĐV",
+          "Gross",
+          "HDC App",
+          "HDC Áp Dụng ĐĐ",
+          "Net Đồng Đội",
+          "Trạng thái",
+          `Kết quả Top ${teamEval.countBestPerDiv}`
+        ])
+      );
+
+      let stt = 0;
+      (team.divisions || []).forEach((divRes) => {
+        (divRes.members || []).forEach((m) => {
+          stt++;
+          const grossCell = m.played > 0 && Number.isFinite(m.rawGrossTotal) ? m.rawGrossTotal : "";
+          const appHdcCell = Number.isFinite(Number(m.originalHdc)) ? Number(m.originalHdc) : "";
+          const teamHdcCell = Number.isFinite(Number(m.teamHdc)) ? Number(m.teamHdc) : "";
+          const teamNetCell =
+            m.excluded || m.played <= 0
+              ? ""
+              : m.isFinished
+                ? m.teamNet
+                : m.teamNetToParText;
+          const statusLabel = m.excluded
+            ? "OB"
+            : m.isFinished
+              ? "Hoàn thành"
+              : m.played > 0
+                ? `Đang đánh (${m.played} hố)`
+                : "Chưa xuất phát";
+          const roleLabel =
+            m.role === "counted"
+              ? "Tính điểm"
+              : m.role === "dropped"
+                ? "Bỏ (cao nhất)"
+                : m.role === "excluded"
+                  ? "OB (Không tính)"
+                  : "Chưa đủ điểm";
+
+          aoa.push(
+            padRow([
+              stt,
+              divRes.code,
+              divRes.maxHdc,
+              m.name || "",
+              grossCell,
+              appHdcCell,
+              teamHdcCell,
+              teamNetCell,
+              statusLabel,
+              roleLabel
+            ])
+          );
+        });
+      });
+
+      const sumRowIdx = aoa.length;
+      const sumNetCell =
+        team.countedTotal <= 0
+          ? ""
+          : team.isAllCountedFinished
+            ? team.totalOfficialNet
+            : team.totalNetToParText;
+      aoa.push(
+        padRow([
+          `TỔNG KẾT ${String(team.clubName || "").toUpperCase()} (TOP ${teamEval.countBestPerDiv} MỖI BẢNG = ${team.targetCountedTotal} VĐV)`,
+          "",
+          "",
+          "",
+          "",
+          "",
+          team.totalTeamHdc !== null ? team.totalTeamHdc : "",
+          sumNetCell,
+          "",
+          `${team.countedTotal}/${team.targetCountedTotal} VĐV`
+        ])
+      );
+      pushMerge(sumRowIdx, 0, 5);
+    });
+
+    const colWidths = [
+      { wch: 8 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 28 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 20 },
+      { wch: 16 },
+      { wch: 22 },
+      { wch: 24 }
+    ];
+    while (colWidths.length < totalCols) colWidths.push({ wch: 18 });
+
+    return {
+      sheetData: sanitizeSheetRows(aoa),
+      merges,
+      colWidths
+    };
+  },
+
+  async downloadStrokeScoreSummary(tournament, evaluation = null) {
+    await ensureSheetJsLoaded();
+    const { sheetData, slug, evaluation: resolvedEval } = this.buildStrokeScoreSummaryRows(
+      tournament,
+      evaluation
+    );
+    const teamSheet = this.buildTeamScoreSummarySheet(tournament, resolvedEval);
+    const xlsxName = `${slug}_KetQua_Diem.xlsx`;
+
+    if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
+      const wb = window.XLSX.utils.book_new();
+      const ws = window.XLSX.utils.aoa_to_sheet(sheetData);
+      ws["!cols"] = [6, 12, 28, 18, 12, 10, 10, 14, 10, 9, 16, 26].map((wch) => ({ wch }));
+      ws["!autofilter"] = { ref: `A1:L${Math.max(2, sheetData.length)}` };
+      window.XLSX.utils.book_append_sheet(wb, ws, "Data");
+
+      if (teamSheet) {
+        const wsTeam = window.XLSX.utils.aoa_to_sheet(teamSheet.sheetData);
+        wsTeam["!cols"] = teamSheet.colWidths;
+        if (teamSheet.merges.length > 0) {
+          wsTeam["!merges"] = teamSheet.merges;
+        }
+        window.XLSX.utils.book_append_sheet(wb, wsTeam, "Dong_Doi");
+      }
+
+      window.XLSX.writeFile(wb, xlsxName);
+      return xlsxName;
+    }
+
+    const csvName = `${slug}_KetQua_Diem.csv`;
+    downloadCsvFallback(sheetData, csvName);
+    return csvName;
   }
 };

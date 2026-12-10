@@ -54,7 +54,9 @@ export const strokePrizeMixin = {
 
     const grossRanked = this.rankGolfers(competingGolfers, "gross", settings);
     const netModeKey = formatType === "stroke_stableford" ? "stableford" : "net";
-    const netRanked = this.rankGolfers(competingGolfers, netModeKey, settings);
+    const bestNetModeKey = formatType === "stroke_stableford" ? "stableford" : "raw_net";
+    // Giải Best Net toàn giải không áp dụng cắt âm; cắt âm chỉ áp dụng tại từng bảng cá nhân
+    const netRanked = this.rankGolfers(competingGolfers, bestNetModeKey, settings);
 
     const divisionLeaderboards = {};
     divisions.forEach((div) => {

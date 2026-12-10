@@ -541,7 +541,7 @@ export const strokeViewMixin = {
       subRuleHint =
         settings.formatType === "stroke_stableford"
           ? "Tổng điểm Stableford cao nhất xếp trên"
-          : "Điểm Net so với Par thấp nhất xếp trên";
+          : "Điểm Net thực tế (không cắt âm) so với Par thấp nhất xếp trên";
     } else {
       const divObj = ev.divisions.find((d) => d.id === activeTab);
       sourceList = ev.divisionLeaderboards[activeTab] || [];
@@ -644,7 +644,8 @@ export const strokeViewMixin = {
     // Ẩn cột "Bảng" khi đang xem riêng 1 bảng đấu; tô nổi cột đang dùng để xếp hạng
     const isDivisionTab = activeTab !== "gross" && activeTab !== "net_all";
     const sortCol = activeTab === "gross" ? "gross" : "net";
-    const rowViewOpts = { hideDivision: isDivisionTab, sortCol };
+    const useRawNet = activeTab === "net_all" && settings.formatType !== "stroke_stableford";
+    const rowViewOpts = { hideDivision: isDivisionTab, sortCol, useRawNet };
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
     patchClassIfChanged(
@@ -744,7 +745,7 @@ export const strokeViewMixin = {
               </div>
               <div data-slot-key="prize" class="hidden"></div>
             `;
-            patchKeyedSlots(row, this._buildStrokeGolferMobileSlots(g, settings, isMultiCourse, clubMap));
+            patchKeyedSlots(row, this._buildStrokeGolferMobileSlots(g, settings, isMultiCourse, clubMap, rowViewOpts));
             return row;
           },
           patchNode: (row, g) => {
@@ -753,7 +754,7 @@ export const strokeViewMixin = {
             const clsChanged = patchClassIfChanged(row, nextCls);
             const slotRes = patchKeyedSlots(
               row,
-              this._buildStrokeGolferMobileSlots(g, settings, isMultiCourse, clubMap)
+              this._buildStrokeGolferMobileSlots(g, settings, isMultiCourse, clubMap, rowViewOpts)
             );
             return {
               mutated: clsChanged || slotRes.mutated,
@@ -853,7 +854,8 @@ export const strokeViewMixin = {
     );
   },
 
-  _buildStrokeGolferMobileSlots(g, settings, showCourseTag = false, clubMap = null) {
+  _buildStrokeGolferMobileSlots(g, settings, showCourseTag = false, clubMap = null, viewOpts = {}) {
+    const useRawNet = Boolean(viewOpts?.useRawNet);
     const clubInfo = resolveGolferClubInfo(g, clubMap);
     let rankBadge = `<span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-100 text-slate-400 font-bold text-[11px] shrink-0">-</span>`;
     if (g.rank === 1) {
@@ -900,14 +902,19 @@ export const strokeViewMixin = {
       if (settings.formatType === "stroke_stableford") {
         netMobileHtml = `<div class="text-[15px] font-black text-emerald-800 leading-tight">${g.stablefordTotal}<span class="text-[10px] font-bold ml-0.5">đ</span></div>`;
       } else if (g.isFinished) {
+        const netDisplay = useRawNet ? g.rawNet : g.officialNet;
+        const netParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.officialNetToPar;
+        const netParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
         netMobileHtml = `
-          <div class="text-[15px] font-black text-slate-950 leading-tight">${g.officialNet}</div>
-          <div class="text-[10px] leading-tight ${formatMobileToParColorClass(g.officialNetToPar, 18)}">(${escapeHtml(g.netToParText)})</div>
-          ${g.isNetCut ? `<div class="text-[9px] font-extrabold text-rose-600 leading-none mt-0.5">Cắt âm</div>` : ""}
+          <div class="text-[15px] font-black text-slate-950 leading-tight">${netDisplay}</div>
+          <div class="text-[10px] leading-tight ${formatMobileToParColorClass(netParVal, 18)}">(${escapeHtml(netParTxt)})</div>
+          ${!useRawNet && g.isNetCut ? `<div class="text-[9px] font-extrabold text-rose-600 leading-none mt-0.5">Cắt âm</div>` : ""}
         `;
       } else {
+        const liveNetParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
+        const liveNetParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.netToPar;
         netMobileHtml = `
-          <div class="text-[14px] font-black leading-tight ${formatMobileToParColorClass(g.netToPar, g.played)}">${escapeHtml(g.netToParText)}</div>
+          <div class="text-[14px] font-black leading-tight ${formatMobileToParColorClass(liveNetParVal, g.played)}">${escapeHtml(liveNetParTxt)}</div>
           <div class="text-[9.5px] font-semibold text-slate-400 leading-tight">Tạm</div>
         `;
       }
@@ -964,6 +971,7 @@ export const strokeViewMixin = {
   _buildStrokeGolferRowCells(g, settings, showCourseTag = false, clubMap = null, app = null, viewOpts = {}) {
     const hideDivision = Boolean(viewOpts?.hideDivision);
     const sortCol = viewOpts?.sortCol || "";
+    const useRawNet = Boolean(viewOpts?.useRawNet);
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
     const clubInfo = resolveGolferClubInfo(g, clubMap);
@@ -1047,21 +1055,25 @@ export const strokeViewMixin = {
         }
       } else {
         if (g.isFinished) {
+          const netDisplay = useRawNet ? g.rawNet : g.officialNet;
+          const netParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.officialNetToPar;
+          const netParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
           netCellHtml = `
             <div class="leading-tight tabular-nums">
-              <span class="font-black text-base text-slate-900 tv-section-title">${g.officialNet}</span>
-              <span class="text-[11px] font-bold ml-0.5 ${formatToParColorClass(g.officialNetToPar, 18)}">(${escapeHtml(g.netToParText)})</span>
+              <span class="font-black text-base text-slate-900 tv-section-title">${netDisplay}</span>
+              <span class="text-[11px] font-bold ml-0.5 ${formatToParColorClass(netParVal, 18)}">(${escapeHtml(netParTxt)})</span>
               ${
-                g.isNetCut
+                !useRawNet && g.isNetCut
                   ? `<span class="block text-[10px] font-extrabold text-rose-600" title="Điểm Net thực tế ${g.rawNet}, bị cắt âm chốt ở ${g.officialNet}">Cắt âm (Gốc ${g.rawNet})</span>`
                   : ""
               }
             </div>
           `;
         } else {
+          const liveNetParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
           netCellHtml = `
             <div class="leading-tight tabular-nums">
-              <span class="font-extrabold text-slate-800 tv-section-title">${escapeHtml(g.netToParText)}</span>
+              <span class="font-extrabold text-slate-800 tv-section-title">${escapeHtml(liveNetParTxt)}</span>
               <span class="block text-[10px] text-slate-400">Tạm (${g.played} hố)</span>
             </div>
           `;

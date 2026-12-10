@@ -186,23 +186,28 @@ export const scorecardModalMixin = {
     }
     if (golfer.isNetCut) {
       transparencyAlerts.push(
-        `• <strong>Áp dụng Cắt Âm (${escapeHtml(golfer.divisionName)}):</strong> Điểm Net thực tế <strong>${golfer.rawNet}</strong> vượt mức cắt âm (${golfer.divisionNegCutLimit}) → Điểm Net xét giải chốt ở <strong>${golfer.officialNet}</strong>.`
+        `• <strong>Áp dụng Cắt Âm (${escapeHtml(golfer.divisionName)}):</strong> Điểm Net thực tế <strong>${golfer.rawNet}</strong> vượt mức cắt âm (${golfer.divisionNegCutLimit}) → Điểm Net xét bảng cá nhân chốt ở <strong>${golfer.officialNet}</strong> (không cắt âm khi xét giải Best Net).`
       );
     }
 
+    const isBestNetWinner = golfer.prizeBadge?.code === "BEST_NET" && fmtType !== "stroke_stableford";
     const netCardTitle =
       fmtType === "stroke_stableford"
         ? "ĐIỂM STABLEFORD"
         : fmtType === "stroke_sys36"
           ? "NET SYSTEM 36"
-          : "NET XÉT GIẢI";
+          : isBestNetWinner
+            ? "NET BEST NET"
+            : "NET XÉT GIẢI";
     const netCardMain =
       golfer.played === 0
         ? "-"
         : fmtType === "stroke_stableford"
           ? `${golfer.stablefordTotal} đ`
           : golfer.isFinished
-            ? `${golfer.officialNet} (${golfer.netToParText})`
+            ? isBestNetWinner
+              ? `${golfer.rawNet} (${golfer.rawNetToParText || golfer.netToParText})`
+              : `${golfer.officialNet} (${golfer.netToParText})`
             : `${golfer.netToParText}`;
 
     const hdcCardMain = isSys36Player
