@@ -12,6 +12,7 @@ import {
   readZipTextEntries,
   readZipEntries
 } from "../js/services/official-export-service.js";
+import { resolveLogoAssetBytes } from "../js/services/export/official-docx.js";
 import { AdminUI } from "../js/ui/admin-ui.js";
 import { backupToolsMixin } from "../js/app/backup-tools.js";
 
@@ -470,5 +471,69 @@ describe("Task P1.5 — Export kết quả chính thức (Preview HTML & Word .d
     expect(posMain).toBeGreaterThan(posTech);
     expect(posBestGross).toBeGreaterThan(posMain);
     expect(posBangA).toBeGreaterThan(posBestGross);
+  });
+
+  it("8. Fix #2: Xuất Word tự động chuyển đổi logo WebP (data:image/webp) sang PNG tương thích Microsoft Word", async () => {
+    const samplePngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    const sampleWebpDataUrl =
+      "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+    // 1. PNG trực tiếp (kể cả có khoảng trắng) giải mã thẳng sang bytes PNG
+    const directPng = await resolveLogoAssetBytes(`data:image/png;base64, ${samplePngB64}`);
+    expect(directPng).toBeTruthy();
+    expect(directPng.logoExt).toBe("png");
+    expect(directPng.logoBytes).toBeInstanceOf(Uint8Array);
+    expect(directPng.logoBytes.length).toBeGreaterThan(20);
+
+    // 2. WebP data URL được chuyển sang PNG qua Canvas thay vì bị rơi logo
+    const drawImageSpy = vi.fn();
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({ drawImage: drawImageSpy })),
+      toDataURL: vi.fn(() => `data:image/png;base64,${samplePngB64}`)
+    };
+    const origDoc = globalThis.document;
+    const origImg = globalThis.Image;
+    try {
+      vi.stubGlobal("document", {
+        createElement: vi.fn((tag) => (tag === "canvas" ? fakeCanvas : {}))
+      });
+      class FakeImage {
+        constructor() {
+          this.naturalWidth = 128;
+          this.naturalHeight = 128;
+        }
+        set src(val) {
+          this._src = val;
+          queueMicrotask(() => {
+            if (typeof this.onload === "function") this.onload();
+          });
+        }
+        get src() {
+          return this._src;
+        }
+      }
+      vi.stubGlobal("Image", FakeImage);
+
+      const converted = await resolveLogoAssetBytes(sampleWebpDataUrl);
+      expect(converted).toBeTruthy();
+      expect(converted.logoExt).toBe("png");
+      expect(converted.logoBytes).toBeInstanceOf(Uint8Array);
+      expect(converted.logoBytes.length).toBe(directPng.logoBytes.length);
+      expect(drawImageSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Nhúng kết quả đã chuyển đổi vào .docx tạo đúng word/media/logo.png
+      const t = makeRich27HoleStrokeTournament();
+      const model = buildOfficialExportModel(t, null, { includeWatermark: true });
+      const docxBytes = buildOfficialDocxBytes(model, model.options, converted);
+      const rawEntries = readZipEntries(docxBytes);
+      expect(rawEntries.has("word/media/logo.png")).toBe(true);
+      expect(rawEntries.get("word/media/logo.png")).toEqual(converted.logoBytes);
+    } finally {
+      vi.stubGlobal("document", origDoc);
+      vi.stubGlobal("Image", origImg);
+    }
   });
 });

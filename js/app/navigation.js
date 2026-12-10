@@ -904,6 +904,15 @@ export const navigationMixin = {
     LeaderboardUI.render(this, new Set(), { forceFullRender: false });
   },
 
+  toggleStrokeFilters() {
+    this.state.strokeFiltersOpen = !this.state.strokeFiltersOpen;
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+    if (this.state.strokeFiltersOpen && typeof document !== "undefined") {
+      const input = document.getElementById("stroke-search-input");
+      if (input && typeof input.focus === "function") input.focus({ preventScroll: true });
+    }
+  },
+
   onStrokeSearchInput(val) {
     this.state.strokeSearchQuery = String(val || "");
     if (typeof LeaderboardUI.scheduleRender === "function") {

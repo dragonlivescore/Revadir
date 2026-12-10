@@ -8,7 +8,116 @@ import { StrokePlayEngine, isStrokePlayFormat } from "../../engines/stroke-play-
 import { firebase } from "../firebase-adapter.js";
 import { FIRESTORE_BACKUP_COLLECTION } from "./constants.js";
 
+function isInlineDataImageUrl(val) {
+  return typeof val === "string" && /^data:image\//i.test(val.trim());
+}
+
 export const backupMixin = {
+  /**
+   * Lược bỏ chuỗi ảnh base64 (`data:image/...`) khỏi bản sao lưu/snapshot để tránh
+   * vượt trần 1 MiB/doc của Firestore và 5 MiB `localStorage` trên điện thoại.
+   * Các đường dẫn URL ảnh tĩnh (`/logo-...`, `https://...`) vẫn được giữ nguyên.
+   */
+  stripInlineBase64Logos(tournamentData) {
+    if (!tournamentData || typeof tournamentData !== "object") return tournamentData;
+    const clone = JSON.parse(JSON.stringify(tournamentData));
+    const s = clone.settings;
+    if (!s || typeof s !== "object") return clone;
+
+    let stripped = false;
+    if (isInlineDataImageUrl(s.tournamentLogoUrl)) {
+      s.tournamentLogoUrl = "";
+      stripped = true;
+    }
+    if (Array.isArray(s.tournamentLogoUrls)) {
+      const nextUrls = s.tournamentLogoUrls.filter((u) => {
+        if (isInlineDataImageUrl(u)) {
+          stripped = true;
+          return false;
+        }
+        return Boolean(u);
+      });
+      s.tournamentLogoUrls = nextUrls;
+      if (!s.tournamentLogoUrl && nextUrls.length > 0) {
+        s.tournamentLogoUrl = nextUrls[0];
+      }
+    }
+    if (isInlineDataImageUrl(s.teamALogoUrl)) {
+      s.teamALogoUrl = "";
+      stripped = true;
+    }
+    if (isInlineDataImageUrl(s.teamBLogoUrl)) {
+      s.teamBLogoUrl = "";
+      stripped = true;
+    }
+    if (Array.isArray(s.clubs)) {
+      s.clubs = s.clubs.map((c) => {
+        if (c && typeof c === "object" && isInlineDataImageUrl(c.logoUrl)) {
+          stripped = true;
+          return { ...c, logoUrl: "" };
+        }
+        return c;
+      });
+    }
+    if (stripped) {
+      s._inlineLogosStrippedForBackup = true;
+    }
+    return clone;
+  },
+
+  /**
+   * Khôi phục lại logo base64 từ giải hiện tại khi nạp bản backup/snapshot đã rút gọn ảnh,
+   * đảm bảo khôi phục điểm/cấu hình không bao giờ làm mất logo giải & logo CLB đã tải lên.
+   */
+  mergePreservedLogos(targetTournament, fallbackSourceTournament) {
+    if (!targetTournament || typeof targetTournament !== "object") return targetTournament;
+    const out = JSON.parse(JSON.stringify(targetTournament));
+    const ts = out.settings;
+    const fs = fallbackSourceTournament?.settings;
+    if (!ts || typeof ts !== "object") return out;
+
+    const wasStripped = Boolean(ts._inlineLogosStrippedForBackup);
+    delete ts._inlineLogosStrippedForBackup;
+    if (!fs || typeof fs !== "object") return out;
+
+    const targetUrls = Array.isArray(ts.tournamentLogoUrls) ? ts.tournamentLogoUrls.filter(Boolean) : [];
+    const fallbackUrls = Array.isArray(fs.tournamentLogoUrls) ? fs.tournamentLogoUrls.filter(Boolean) : [];
+    if ((wasStripped || (targetUrls.length === 0 && !ts.tournamentLogoUrl)) && (fallbackUrls.length > 0 || fs.tournamentLogoUrl)) {
+      const merged = [...targetUrls];
+      const srcList = fallbackUrls.length > 0 ? fallbackUrls : [fs.tournamentLogoUrl];
+      srcList.forEach((u) => {
+        if (u && !merged.includes(u)) merged.push(u);
+      });
+      ts.tournamentLogoUrls = merged;
+      if (!ts.tournamentLogoUrl && merged.length > 0) {
+        ts.tournamentLogoUrl = merged[0];
+      }
+    }
+    if (!ts.teamALogoUrl && fs.teamALogoUrl) {
+      ts.teamALogoUrl = fs.teamALogoUrl;
+    }
+    if (!ts.teamBLogoUrl && fs.teamBLogoUrl) {
+      ts.teamBLogoUrl = fs.teamBLogoUrl;
+    }
+    if (Array.isArray(ts.clubs) && Array.isArray(fs.clubs) && fs.clubs.length > 0) {
+      const byId = new Map();
+      const byName = new Map();
+      fs.clubs.forEach((c) => {
+        if (!c || !c.logoUrl) return;
+        if (c.id) byId.set(String(c.id), c.logoUrl);
+        const normName = String(c.name || "").trim().toLowerCase();
+        if (normName) byName.set(normName, c.logoUrl);
+      });
+      ts.clubs = ts.clubs.map((c) => {
+        if (!c || typeof c !== "object" || c.logoUrl) return c;
+        const normName = String(c.name || "").trim().toLowerCase();
+        const restoredLogo = (c.id && byId.get(String(c.id))) || (normName && byName.get(normName)) || "";
+        return restoredLogo ? { ...c, logoUrl: restoredLogo } : c;
+      });
+    }
+    return out;
+  },
+
   async setFullTournament(data) {
     this._requireAdmin("ghi đè toàn bộ giải đấu");
     const normalized = this.normalizeTournament(data);
@@ -64,15 +173,32 @@ export const backupMixin = {
       label: String(label || "Sao lưu server").trim(),
       isAuto: Boolean(isAuto),
       summary: this.buildSummaryForBackup(normalized),
-      tournament: this._buildFirestoreDocument(normalized, { includePins: true })
+      tournament: this.stripInlineBase64Logos(this._buildFirestoreDocument(normalized, { includePins: true }))
     };
 
-    if (this.engine === "rtdb" && this.rtdbBackupRef) {
-      const pushed = this.rtdbBackupRef.push();
-      await pushed.set(docPayload);
-      this.stats.rtdbWrites++;
-      this._bumpStats();
-      return { id: pushed.key, ...docPayload };
+    if (this.engine === "rtdb") {
+      // Nếu tab Admin đang ẩn (WebSocket tạm ngắt qua goOffline) -> vẫn lưu thành công qua RTDB REST!
+      if (this._rtdbSocketOfflineByIdle && this._canUseAuthenticatedRtdbRest?.() && this.tournamentSlug) {
+        const backupId = `bkp_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        await this._rtdbRestPut(
+          `${this.rtdbPath}/tournament_backups/${this.tournamentSlug}/${backupId}`,
+          docPayload,
+          { requireAuth: true, silent: true, timeoutMs: 12000 }
+        );
+        this.stats.rtdbWrites++;
+        this._bumpStats();
+        return { id: backupId, ...docPayload };
+      }
+      if (!this.rtdbBackupRef) {
+        this._ensureRtdbRefs?.();
+      }
+      if (this.rtdbBackupRef) {
+        const pushed = this.rtdbBackupRef.push();
+        await pushed.set(docPayload);
+        this.stats.rtdbWrites++;
+        this._bumpStats();
+        return { id: pushed.key, ...docPayload };
+      }
     }
 
     if (this.db) {

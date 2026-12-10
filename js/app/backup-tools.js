@@ -335,12 +335,19 @@ export const backupToolsMixin = {
 
     try {
       const res = await DataService.setTournamentResultStatus(cleanNext, { reason });
+      if (cleanNext === "LIVE") {
+        this.maybeSchedulePeriodicServerBackup?.(this.state.tournament);
+      } else {
+        this._clearPeriodicBackupTimer?.();
+      }
       this._safeRenderAuditModal();
       this._safeRenderOpsDashboard?.();
       getAdminUI()?.renderScoringLockCard?.(this);
       await this.refreshAuditLogs();
       if (res?.auditResult && !res.auditResult.ok) {
         this.showToast(`⚠️ Đã chuyển sang ${cleanNext} nhưng CHƯA ghi được Audit Log lên máy chủ!`);
+      } else if (cleanNext === "LIVE") {
+        this.showToast(`✅ Đã chuyển trạng thái sang LIVE — Tự động lưu trên máy mỗi 15 phút (0 tốn Firebase)!`);
       } else {
         this.showToast(`✅ Đã chuyển trạng thái kết quả sang ${cleanNext}!`);
       }
@@ -674,9 +681,14 @@ export const backupToolsMixin = {
     } catch (e) {}
   },
 
-  captureSnapshot(label, isAuto = false) {
+  captureSnapshot(label, isAuto = false, opts = {}) {
     if (!this.state.tournament) return null;
+    const syncServer = opts?.syncServer !== false;
     const cleanData = DataService.normalizeTournament(this.state.tournament);
+    const compactData =
+      typeof DataService.stripInlineBase64Logos === "function"
+        ? DataService.stripInlineBase64Logos(cleanData)
+        : cleanData;
     const summary = DataService.buildSummaryForBackup(cleanData);
     const snapshot = {
       id: "snap_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
@@ -684,7 +696,7 @@ export const backupToolsMixin = {
       label: String(label || "Bản lưu thủ công").trim(),
       isAuto: Boolean(isAuto),
       summary,
-      data: cleanData
+      data: compactData
     };
 
     const existing = this.loadLocalSnapshots();
@@ -692,7 +704,7 @@ export const backupToolsMixin = {
     this.saveLocalSnapshots(existing);
     getAdminUI()?.renderSnapshotsList(this);
 
-    if (this.state.adminUnlocked && DataService.mode === "firebase" && summary.totalHolesScored > 0 && isAuto) {
+    if (syncServer && this.state.adminUnlocked && DataService.mode === "firebase" && summary.totalHolesScored > 0 && isAuto) {
       DataService.saveServerBackup(cleanData, label, true).catch(() => {});
     }
     return snapshot;
@@ -709,38 +721,85 @@ export const backupToolsMixin = {
       .join("|");
   },
 
-  maybeSchedulePeriodicServerBackup(tournament) {
-    if (!this.state.adminUnlocked || DataService.mode !== "firebase" || !tournament) return;
-    if (DataService.countScoredEntries(tournament) <= 0) return;
-
+  _readLastServerBackupMeta() {
     const backupMetaKey = DataService.getLastServerBackupMetaKey();
     let lastMeta = { at: 0, sig: "" };
     try {
       const raw = localStorage.getItem(backupMetaKey);
-      if (raw) lastMeta = JSON.parse(raw) || lastMeta;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") lastMeta = parsed;
+      }
     } catch (e) {}
+    return lastMeta;
+  },
 
-    const currentSig = this._computeScoresHash(tournament);
-    if (!currentSig || currentSig === lastMeta.sig) return;
-    if (Date.now() - (Number(lastMeta.at) || 0) < SERVER_BACKUP_INTERVAL_MS) return;
+  maybeSchedulePeriodicServerBackup(tournament) {
+    if (!this.state.adminUnlocked || !tournament) {
+      this._clearPeriodicBackupTimer();
+      return;
+    }
+
+    // CHỈ tự động sao lưu định kỳ mỗi 15 phút (lưu cục bộ trên máy Admin, 0 tốn lưu lượng Firebase) khi giải đang LIVE
+    const status = String(tournament?.settings?.resultStatus || "LIVE").trim().toUpperCase();
+    if (status !== "LIVE") {
+      this._clearPeriodicBackupTimer();
+      return;
+    }
+
     if (this._periodicBackupTimer || this._periodicBackupRunning) return;
 
-    this._periodicBackupTimer = setTimeout(async () => {
+    const lastMeta = this._readLastServerBackupMeta();
+    const elapsed = Date.now() - (Number(lastMeta.at) || 0);
+    const hasScores = DataService.countScoredEntries(tournament) > 0;
+    const currentSig = this._computeScoresHash(tournament);
+    const hasChanged = Boolean(hasScores && currentSig && currentSig !== lastMeta.sig);
+
+    // Nếu đã đủ 15p và có điểm mới -> debounce nhẹ 1.2s rồi lưu; ngược lại hẹn đúng thời gian còn lại tới mốc 15p
+    const delayMs =
+      elapsed >= SERVER_BACKUP_INTERVAL_MS && hasChanged
+        ? 1200
+        : Math.max(1200, SERVER_BACKUP_INTERVAL_MS - Math.max(0, elapsed));
+
+    this._periodicBackupTimer = setTimeout(() => {
       this._periodicBackupTimer = null;
       const latest = this.state.tournament;
-      if (!this.state.adminUnlocked || !latest || DataService.mode !== "firebase") return;
-      const latestSig = this._computeScoresHash(latest);
-      if (!latestSig || latestSig === lastMeta.sig) return;
+      if (!this.state.adminUnlocked || !latest) return;
+      const latestStatus = String(latest?.settings?.resultStatus || "LIVE").trim().toUpperCase();
+      if (latestStatus !== "LIVE") return;
 
-      this._periodicBackupRunning = true;
-      try {
-        await DataService.saveServerBackup(latest, `Tự động lưu định kỳ (${this.formatTimestampVN(Date.now())})`, true);
-        localStorage.setItem(DataService.getLastServerBackupMetaKey(), JSON.stringify({ at: Date.now(), sig: latestSig }));
-      } catch (e) {
-      } finally {
-        this._periodicBackupRunning = false;
+      const freshMeta = this._readLastServerBackupMeta();
+      const freshElapsed = Date.now() - (Number(freshMeta.at) || 0);
+      const latestSig = this._computeScoresHash(latest);
+      const latestHasScores = DataService.countScoredEntries(latest) > 0;
+
+      if (freshElapsed >= SERVER_BACKUP_INTERVAL_MS && latestHasScores && latestSig && latestSig !== freshMeta.sig) {
+        this._periodicBackupRunning = true;
+        try {
+          const created = this.captureSnapshot(
+            `Tự động lưu định kỳ (${this.formatTimestampVN(Date.now())})`,
+            true,
+            { syncServer: false }
+          );
+          if (created) {
+            try {
+              localStorage.setItem(
+                DataService.getLastServerBackupMetaKey(),
+                JSON.stringify({ at: Date.now(), sig: latestSig })
+              );
+            } catch (_) {}
+          }
+        } catch (e) {
+        } finally {
+          this._periodicBackupRunning = false;
+        }
       }
-    }, 1200);
+
+      // Tiếp tục duy trì chu kỳ 15 phút tiếp theo chừng nào giải vẫn đang LIVE
+      if (this.state.adminUnlocked && this.state.tournament) {
+        this.maybeSchedulePeriodicServerBackup(this.state.tournament);
+      }
+    }, delayMs);
   },
 
   async saveManualServerBackup() {
@@ -786,7 +845,11 @@ export const backupToolsMixin = {
     if (!item || !item.tournament) return;
     if (!window.confirm(`Khôi phục giải đấu từ bản lưu Server:\n"${item.label}"?`)) return;
     this.captureSnapshot(`Tự lưu trước khi khôi phục bản Server "${item.label}"`, true);
-    const normalized = DataService.normalizeTournament(item.tournament);
+    const mergedWithLogos =
+      typeof DataService.mergePreservedLogos === "function"
+        ? DataService.mergePreservedLogos(item.tournament, this.state.tournament)
+        : item.tournament;
+    const normalized = DataService.normalizeTournament(mergedWithLogos);
     await DataService.setFullTournament(normalized);
     getAdminUI()?.initSetupDraftFromCurrent(this);
     if (isStrokePlayFormat(normalized.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
@@ -798,7 +861,11 @@ export const backupToolsMixin = {
   exportServerBackup(backupId) {
     const item = (this.state.serverBackups || []).find((b) => b.id === backupId);
     if (!item || !item.tournament) return;
-    this._downloadBackupJson(item.tournament, item.label || "Server Backup");
+    const hydrated =
+      typeof DataService.mergePreservedLogos === "function"
+        ? DataService.mergePreservedLogos(item.tournament, this.state.tournament)
+        : item.tournament;
+    this._downloadBackupJson(hydrated, item.label || "Server Backup");
   },
 
   saveManualSnapshot() {
@@ -908,9 +975,13 @@ export const backupToolsMixin = {
     if (!snap) return;
     if (!window.confirm(`Khôi phục về mốc "${snap.label}"?`)) return;
     this.captureSnapshot(`Tự lưu trước khi quay lui về "${snap.label}"`, true);
-    await DataService.setFullTournament(snap.data);
+    const hydrated =
+      typeof DataService.mergePreservedLogos === "function"
+        ? DataService.mergePreservedLogos(snap.data, this.state.tournament)
+        : snap.data;
+    await DataService.setFullTournament(hydrated);
     getAdminUI()?.initSetupDraftFromCurrent(this);
-    if (isStrokePlayFormat(snap.data?.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
+    if (isStrokePlayFormat(hydrated?.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
     else this.resetMatchForm();
     getAdminUI()?.renderAll(this);
     this.showToast(`✅ Đã khôi phục về mốc "${snap.label}"!`);

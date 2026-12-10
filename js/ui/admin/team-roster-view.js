@@ -183,7 +183,7 @@ export const adminTeamRosterMixin = {
                     ? "bg-slate-900 text-amber-300 shadow-sm"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }">
-                ${c.logoUrl ? renderClubLogoImgHTML({ name: c.name, logoUrl: c.logoUrl }, "w-4 h-4") : ""}
+                ${c.logoUrl ? renderClubLogoImgHTML({ name: c.name, logoUrl: c.logoUrl }, "h-5 w-6", { onDark: isAct }) : ""}
                 <span>${escapeHtml(c.name)}</span>
                 <span class="px-1.5 py-0.2 rounded-md text-[10px] tabular-nums ${
                   isAct ? "bg-white/15 text-white" : "bg-white text-slate-600"

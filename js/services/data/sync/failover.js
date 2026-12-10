@@ -53,7 +53,17 @@ export const syncFailoverMixin = {
   },
 
   async _tryAutoFailoverToRtdb() {
-    if (!this.isRtdbConfigured() || !this.rtdbRef || this.engine === "rtdb") {
+    const canUseRestFailover = Boolean(
+      this.isRtdbConfigured() &&
+        this.tournamentSlug &&
+        this.getRtdbDatabaseUrl() &&
+        typeof fetch === "function" &&
+        (this._isPublicRtdbViewer?.() || this._canUseAuthenticatedRtdbRest?.())
+    );
+    if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
+      this._ensureRtdbRefs?.();
+    }
+    if (!this.isRtdbConfigured() || (!this.rtdbRef && !canUseRestFailover) || this.engine === "rtdb") {
       this.failoverState = {
         active: false,
         attempted: true,
@@ -74,8 +84,16 @@ export const syncFailoverMixin = {
       return false;
     }
     try {
-      const snap = await this.rtdbRef.get();
-      const val = snap.val();
+      let val = null;
+      if (this.rtdbRef) {
+        const snap = await this.rtdbRef.get();
+        val = snap.val();
+      } else {
+        val = await this._rtdbRestGet(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`, {
+          requireAuth: false,
+          timeoutMs: 8000
+        });
+      }
       if (hasValidTournamentPayload(val)) {
         this.globalEngine = "rtdb";
         this._lastControlUpdatedAt = this.nowServer();

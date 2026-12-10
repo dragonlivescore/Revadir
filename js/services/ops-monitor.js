@@ -46,6 +46,7 @@ function resolveTransportLabel(engine, mode, rtdbTransportMode, firestoreSyncMod
   if (engine === "local" || mode === "local") return "Lưu cục bộ trên trình duyệt";
   if (engine === "rtdb") {
     if (rtdbTransportMode === "full_realtime") return "Admin Realtime";
+    if (rtdbTransportMode === "caddie_rest") return "Caddie HTTP REST (0 WebSocket)";
     if (rtdbTransportMode === "caddie_narrow") return "Caddie nhánh hẹp";
     if (rtdbTransportMode === "edge_rest") return "Edge/REST (0 WebSocket)";
     return UNKNOWN_LABEL;
@@ -111,6 +112,7 @@ function normalizeSessions(rawSessions) {
       uid: String(s.uid || ""),
       role: s.role === "admin" ? "admin" : "caddie",
       view: String(s.view || ""),
+      transport: String(s.transport || "ws"),
       entityType: String(s.entityType || ""),
       entityId: String(s.entityId || ""),
       engine: String(s.engine || ""),
@@ -264,6 +266,28 @@ export function buildOpsMonitorSnapshot(input = {}) {
     : null;
   const totalRtdbConnections = presenceSupported
     ? Number(presenceStats?.total) || sessions.length
+    : null;
+  const hasExplicitWsStats = Boolean(
+    presenceSupported && typeof presenceStats?.wsTotal === "number"
+  );
+  const restCaddieCount = presenceSupported
+    ? typeof presenceStats?.restCaddie === "number"
+      ? presenceStats.restCaddie
+      : onlineCaddieSessions.filter((s) => s.transport === "caddie_rest" || s.transport === "rest").length
+    : null;
+  const wsConnections = presenceSupported
+    ? hasExplicitWsStats
+      ? Number(presenceStats.wsTotal) || 0
+      : Math.max(0, (totalRtdbConnections || 0) - (restCaddieCount || 0))
+    : null;
+  const peakTotal = presenceSupported
+    ? Math.max(totalRtdbConnections || 0, Number(presenceStats?.peakTotal) || 0)
+    : null;
+  const peakWsConnections = presenceSupported
+    ? Math.max(
+        wsConnections || 0,
+        Number(hasExplicitWsStats ? presenceStats?.peakWsTotal : presenceStats?.peakTotal) || 0
+      )
     : null;
 
   // Group online caddie sessions and local queues/rejects by entityId
@@ -673,6 +697,10 @@ export function buildOpsMonitorSnapshot(input = {}) {
       staleCaddieCount,
       onlineAdminCount,
       totalRtdbConnections,
+      wsConnections,
+      peakWsConnections,
+      restCaddieCount,
+      peakTotal,
       caddieRows
     },
     progress: {

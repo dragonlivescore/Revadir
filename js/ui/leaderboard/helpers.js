@@ -166,21 +166,22 @@ export function resolveGolferClubInfo(golfer, clubMap) {
   };
 }
 
-export function renderClubLogoImgHTML(clubInfo, sizeCls = "w-5 h-5") {
+export function renderClubLogoImgHTML(clubInfo, sizeCls = "w-7 h-7", opts = {}) {
   if (!clubInfo || !clubInfo.logoUrl) return "";
-  return `<img src="${escapeHtml(clubInfo.logoUrl)}" alt="${escapeHtml(clubInfo.name)}" title="${escapeHtml(clubInfo.name)}" onerror="this.style.display='none'" class="${sizeCls} rounded-md bg-white p-0.5 object-contain ring-1 ring-slate-200/90 shadow-xs shrink-0" />`;
+  const extraCls = opts && opts.onDark ? " club-logo-on-dark" : "";
+  return `<img src="${escapeHtml(clubInfo.logoUrl)}" alt="${escapeHtml(clubInfo.name)}" title="${escapeHtml(clubInfo.name)}" onerror="this.style.display='none'" class="${sizeCls} object-contain shrink-0${extraCls}" />`;
 }
 
-export function renderTournamentLogoImgHTML(logoUrl, altText) {
-  return `<img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(altText || "Logo Giải đấu")}" onerror="this.style.display='none'" class="w-full h-full object-contain" />`;
+export function renderTournamentLogoImgHTML(logoUrl, altText, imgCls = "w-full h-full object-contain") {
+  return `<img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(altText || "Logo Giải đấu")}" onerror="this.style.display='none'" class="${imgCls}" />`;
 }
 
 /**
- * Render cụm logo giải đấu (1–4 logo) cân đối đối diện Logo Dragon Golf Links:
- * - 1 logo: 1 thẻ vuông đồng kích thước Logo sân (w-16..lg:w-24)
- * - 2 logo: 2 thẻ ngang cân đối (w-16..lg:w-20)
- * - 3 logo: 3 thẻ ngang sắc nét (w-16..xl:w-[76px])
- * - 4 logo: 4 thẻ xếp hình hộp 2×2 cân xứng 1:1 với Logo sân (~68×68 mobile, ~102×102 desktop)
+ * Render cụm logo giải đấu (1–4 logo) nền trong suốt, không khung vuông trắng, đối diện Logo Dragon Golf Links:
+ * - 1 logo: kích thước lớn tương đương Logo sân (h-16..lg:h-24)
+ * - 2 logo: 2 logo xếp ngang rộng thoáng (h-14..lg:h-20)
+ * - 3 logo: 3 logo xếp ngang sắc nét (h-12..xl:h-[76px])
+ * - 4 logo: 4 logo xếp hình hộp 2×2 cân xứng 1:1 với Logo sân
  */
 export function renderTournamentLogosStripHTML(logoUrls, altBase = "Logo Giải đấu", mode = "desktop") {
   const urls = normalizeTournamentLogoUrls(logoUrls);
@@ -188,43 +189,43 @@ export function renderTournamentLogosStripHTML(logoUrls, altBase = "Logo Giải 
   const count = urls.length;
   const isBoxGrid = count === 4;
 
-  let cardCls = "";
-  let wrapGapCls = "gap-2";
+  let imgCls = "";
+  let wrapGapCls = "gap-3";
   if (mode === "mobile") {
     if (count === 1) {
-      cardCls = "w-16 h-16 rounded-2xl p-1.5";
-      wrapGapCls = "gap-2";
+      imgCls = "h-16 w-auto max-w-[104px]";
+      wrapGapCls = "gap-2.5";
     } else if (count === 2) {
-      cardCls = "w-14 h-14 sm:w-16 sm:h-16 rounded-xl sm:rounded-2xl p-1.5";
-      wrapGapCls = "gap-2";
+      imgCls = "h-14 w-auto max-w-[84px] sm:h-16 sm:max-w-[96px]";
+      wrapGapCls = "gap-2.5 sm:gap-3";
     } else if (count === 3) {
-      cardCls = "w-12 h-12 sm:w-16 sm:h-16 rounded-xl sm:rounded-2xl p-1 sm:p-1.5";
-      wrapGapCls = "gap-1.5 sm:gap-2";
+      imgCls = "h-12 w-auto max-w-[74px] sm:h-14 sm:max-w-[88px]";
+      wrapGapCls = "gap-2 sm:gap-2.5";
     } else {
-      cardCls = "w-8 h-8 rounded-lg p-0.5";
-      wrapGapCls = "gap-1";
+      imgCls = "h-8 w-auto max-w-[46px]";
+      wrapGapCls = "gap-1.5";
     }
   } else {
     if (count === 1) {
-      cardCls = "w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-2xl p-1.5";
-      wrapGapCls = "gap-2";
+      imgCls = "h-16 w-auto max-w-[112px] sm:h-20 sm:max-w-[132px] lg:h-24 lg:max-w-[152px]";
+      wrapGapCls = "gap-3";
     } else if (count === 2) {
-      cardCls = "w-16 h-16 lg:w-20 lg:h-20 rounded-xl lg:rounded-2xl p-1.5";
-      wrapGapCls = "gap-2 lg:gap-2.5";
+      imgCls = "h-14 w-auto max-w-[92px] lg:h-20 lg:max-w-[128px]";
+      wrapGapCls = "gap-3 lg:gap-4";
     } else if (count === 3) {
-      cardCls = "w-16 h-16 xl:w-[76px] xl:h-[76px] rounded-xl lg:rounded-2xl p-1.5";
-      wrapGapCls = "gap-1.5 lg:gap-2";
+      imgCls = "h-14 w-auto max-w-[86px] lg:h-16 lg:max-w-[110px] xl:h-[76px] xl:max-w-[128px]";
+      wrapGapCls = "gap-2.5 lg:gap-3.5";
     } else {
-      cardCls = "w-9 h-9 sm:w-10 sm:h-10 lg:w-12 lg:h-12 rounded-xl p-1";
-      wrapGapCls = "gap-1 sm:gap-1.5";
+      imgCls = "h-9 w-auto max-w-[54px] sm:h-10 sm:max-w-[64px] lg:h-12 lg:max-w-[76px]";
+      wrapGapCls = "gap-1.5 sm:gap-2";
     }
   }
 
   const cardsHtml = urls
     .map(
       (url, idx) => `
-        <div class="${cardCls} dragon-logo-card flex items-center justify-center overflow-hidden shrink-0">
-          ${renderTournamentLogoImgHTML(url, count > 1 ? `${altBase} #${idx + 1}` : altBase)}
+        <div class="tournament-logo-item flex items-center justify-center shrink-0">
+          ${renderTournamentLogoImgHTML(url, count > 1 ? `${altBase} #${idx + 1}` : altBase, `${imgCls} object-contain tournament-logo-on-dark`)}
         </div>
       `
     )
@@ -358,8 +359,9 @@ export function formatToParColorClass(diff, played) {
 export function formatMobileToParColorClass(diff, played) {
   if (!played || diff === null || diff === undefined) return "text-slate-400";
   if (diff < 0) return "text-rose-600 font-black";
-  if (diff === 0) return "text-slate-500 font-extrabold";
-  return "text-sky-700 font-bold";
+  // Đồng bộ quy ước màu với bảng Desktop: dưới par đỏ • bằng par xanh lá • trên par xám đậm
+  if (diff === 0) return "text-emerald-700 font-extrabold";
+  return "text-slate-700 font-bold";
 }
 
 export function renderMobilePrizeBadgeHTML(prizeBadge) {

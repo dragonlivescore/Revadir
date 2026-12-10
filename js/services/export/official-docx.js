@@ -826,23 +826,77 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
   return buildZipArchive(entries, new Date(safeModel.exportedAt || Date.now()));
 }
 
-async function resolveLogoAssetBytes(logoUrl) {
+function decodeBase64ToBytes(b64) {
+  const clean = String(b64 || "").replace(/\s+/g, "");
+  const binStr = atob(clean);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Chuyển đổi ảnh WebP / GIF / SVG sang PNG thông qua Canvas để tương thích 100% với Microsoft Word (.docx).
+ */
+async function convertImageSrcToPngBytes(src) {
+  if (typeof Image !== "function" || typeof document === "undefined") return null;
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          const w = Math.max(1, img.naturalWidth || img.width || 160);
+          const h = Math.max(1, img.naturalHeight || img.height || 160);
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          const pngDataUrl = canvas.toDataURL("image/png");
+          const match = String(pngDataUrl || "").match(/^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i);
+          if (!match) {
+            resolve(null);
+            return;
+          }
+          resolve({ logoBytes: decodeBase64ToBytes(match[1]), logoExt: "png" });
+        } catch (_) {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = src;
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+export async function resolveLogoAssetBytes(logoUrl) {
   if (!logoUrl) return null;
   try {
     const str = String(logoUrl).trim();
-    const dataMatch = str.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/i);
-    if (dataMatch) {
-      const ext = dataMatch[1].toLowerCase() === "png" ? "png" : "jpg";
-      const binStr = atob(dataMatch[2]);
-      const bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-      return { logoBytes: bytes, logoExt: ext };
+    const directMatch = str.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (directMatch) {
+      const ext = directMatch[1].toLowerCase() === "png" ? "png" : "jpg";
+      return { logoBytes: decodeBase64ToBytes(directMatch[2]), logoExt: ext };
+    }
+    // Logo tải lên từ máy thường được trình duyệt nén WebP -> tự chuyển sang PNG để Word hiển thị chuẩn!
+    if (/^data:image\/(webp|gif|svg\+xml);base64,/i.test(str)) {
+      return await convertImageSrcToPngBytes(str);
     }
     if (str.startsWith("/") && typeof fetch === "function") {
       const resp = await fetch(str);
       if (resp.ok) {
-        const buf = await resp.arrayBuffer();
         const ct = String(resp.headers?.get?.("content-type") || "").toLowerCase();
+        if (ct.includes("webp") || /\.webp(?:[?#]|$)/i.test(str)) {
+          const converted = await convertImageSrcToPngBytes(str);
+          if (converted) return converted;
+        }
+        const buf = await resp.arrayBuffer();
         return { logoBytes: new Uint8Array(buf), logoExt: ct.includes("png") ? "png" : "jpg" };
       }
     }

@@ -8,8 +8,10 @@
 import { syncLifecycleMixin } from "./sync-lifecycle.js";
 import { syncRtdbMixin } from "./sync-rtdb.js";
 import { syncFirestoreMixin } from "./sync-firestore.js";
+import { rtdbRestMixin } from "./rtdb-rest.js";
 
 export const syncMixin = {
+  ...rtdbRestMixin,
   ...syncLifecycleMixin,
   ...syncRtdbMixin,
   ...syncFirestoreMixin

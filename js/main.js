@@ -445,7 +445,7 @@ App.handleDraftTournamentLogosMultiUpload = async function (draftKey, inputEl) {
         skipped++;
         continue;
       }
-      const dataUrl = await AdminUI.compressImageFileToDataUrl(file, 200, 0.85);
+      const dataUrl = await AdminUI.compressImageFileToDataUrl(file, 256, 0.88);
       if (emptyIdx !== -1) {
         list[emptyIdx] = dataUrl;
       } else {
@@ -482,9 +482,9 @@ App.handleDraftLogoFileChange = async function (draftKey, field, inputEl, clubId
 
   try {
     const { AdminUI } = await import("./ui/admin-ui.js");
-    const isTourMulti = field === "tournamentLogoUrls" && clubIdx !== null && clubIdx !== undefined;
-    const dataUrl = await AdminUI.compressImageFileToDataUrl(file, isTourMulti ? 200 : 160, isTourMulti ? 0.85 : 0.82);
-    if (isTourMulti) {
+    const isHighResLogo = field === "tournamentLogoUrls" || field === "clubs";
+    const dataUrl = await AdminUI.compressImageFileToDataUrl(file, isHighResLogo ? 256 : 160, isHighResLogo ? 0.88 : 0.82);
+    if (field === "tournamentLogoUrls" && clubIdx !== null && clubIdx !== undefined) {
       const list = this._ensureDraftTournamentLogos(draft);
       if (clubIdx >= 0 && clubIdx < MAX_TOURNAMENT_LOGOS) {
         list[clubIdx] = dataUrl;

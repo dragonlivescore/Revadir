@@ -301,7 +301,10 @@ export const ADMIN_VIEW_INNER_HTML = `
             </div>
 
             <div class="pt-3 border-t border-slate-200">
-              <div class="text-xs font-extrabold text-slate-700 uppercase mb-2">Lịch Sử Máy Này (<span id="snapshot-count">0</span>)</div>
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="text-xs font-extrabold text-slate-700 uppercase">Lịch Sử Máy Này (<span id="snapshot-count">0</span>)</span>
+                <span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">Tự lưu mỗi 15p khi LIVE • 0 tốn Firebase</span>
+              </div>
               <div id="admin-snapshots-list" class="space-y-2 max-h-48 overflow-y-auto"></div>
             </div>
           </div>

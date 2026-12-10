@@ -158,7 +158,7 @@ export const strokeViewMixin = {
             ? `${bestGrossLeader.rawGrossTotal} (${bestGrossLeader.grossToParText})`
             : "Chưa có điểm"
         },
-        ...divisionLeaders.slice(0, 3).map(({ div, leader }) => ({
+        ...divisionLeaders.map(({ div, leader }) => ({
           eyebrow: `🥇 DẪN ĐẦU ${formatDivisionDisplay(div.name).toUpperCase()}`,
           accent: "border-emerald-400/35 bg-white/5 text-emerald-200",
           golfer: leader,
@@ -213,15 +213,17 @@ export const strokeViewMixin = {
                 : teamCards.length === 3
                   ? "grid-cols-1 sm:grid-cols-3"
                   : "grid-cols-2 lg:grid-cols-4";
+            // Ẩn trên web thường vì Bảng Tổng Sắp Đồng Đội ngay bên dưới đã hiển thị đủ các đội
+            // (TV Mode vẫn hiện nhờ CSS `#hero-strokeplay-inner > div:nth-child(2)` ép display:grid).
             return `
-              <div class="grid ${colsCls} gap-2 sm:gap-3">
+              <div class="hidden grid ${colsCls} gap-2 sm:gap-3">
                 ${teamCards
                   .map(
                     (card) => `
                       <div class="min-w-0 rounded-2xl border p-2.5 sm:p-3.5 backdrop-blur-md ${card.accent}">
                         <div class="text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider opacity-95 truncate">${escapeHtml(card.eyebrow)}</div>
-                        <div class="flex items-center gap-2 mt-1.5 min-w-0">
-                          ${card.logoUrl ? renderClubLogoImgHTML({ name: card.clubName, logoUrl: card.logoUrl }, "w-6 h-6") : ""}
+                        <div class="flex items-center gap-2.5 mt-1.5 min-w-0">
+                          ${card.logoUrl ? renderClubLogoImgHTML({ name: card.clubName, logoUrl: card.logoUrl }, "h-10 w-auto max-w-[58px] sm:h-11 sm:max-w-[66px]", { onDark: true }) : ""}
                           <div class="text-sm sm:text-base font-black text-white truncate">${escapeHtml(card.clubName)}</div>
                         </div>
                         <div class="flex items-center justify-between gap-1.5 mt-1.5 text-[11px] sm:text-xs">
@@ -236,12 +238,12 @@ export const strokeViewMixin = {
             `;
           })()
         : `
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+          <div class="flex sm:grid sm:grid-cols-2 ${spotlightCards.length >= 5 ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-2 sm:gap-3 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory -mx-3 px-3 sm:mx-0 sm:px-0">
             ${spotlightCards
               .map((card) => {
                 if (!card.golfer) {
                   return `
-                    <div class="min-w-0 rounded-2xl border border-white/10 bg-white/5 p-2.5 sm:p-3.5 backdrop-blur-md">
+                    <div class="shrink-0 w-[72%] sm:w-auto snap-start min-w-0 rounded-2xl border border-white/10 bg-white/5 p-2.5 sm:p-3.5 backdrop-blur-md">
                       <div class="text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider text-slate-300 truncate">${escapeHtml(card.eyebrow)}</div>
                       <div class="text-xs sm:text-sm font-bold text-slate-400 mt-1.5">Chưa có điểm</div>
                     </div>
@@ -249,10 +251,10 @@ export const strokeViewMixin = {
                 }
                 const cardClub = resolveGolferClubInfo(card.golfer, clubMap);
                 return `
-                  <div onclick="App.openGolferScorecard('${escapeJsStr(card.golfer.id)}')" class="cursor-pointer min-w-0 rounded-2xl border p-2.5 sm:p-3.5 backdrop-blur-md transition hover:brightness-110 ${card.accent}">
+                  <div onclick="App.openGolferScorecard('${escapeJsStr(card.golfer.id)}')" class="cursor-pointer shrink-0 w-[72%] sm:w-auto snap-start min-w-0 rounded-2xl border p-2.5 sm:p-3.5 backdrop-blur-md transition hover:brightness-110 ${card.accent}">
                     <div class="text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider opacity-90 truncate">${escapeHtml(card.eyebrow)}</div>
-                    <div class="flex items-center gap-1.5 mt-1 min-w-0">
-                      ${renderClubLogoImgHTML(cardClub, "w-4 h-4")}
+                    <div class="flex items-center gap-2 mt-1 min-w-0">
+                      ${renderClubLogoImgHTML(cardClub, "h-6 w-auto max-w-[36px]", { onDark: true })}
                       <div class="text-xs sm:text-base font-black text-white truncate">${escapeHtml(card.golfer.name)}</div>
                     </div>
                     <div class="flex items-center justify-between gap-1.5 mt-1 sm:mt-1.5 text-[11px] sm:text-xs">
@@ -278,7 +280,7 @@ export const strokeViewMixin = {
 
           <!-- Center Title & Dragon Golf Links Identity -->
           <div class="${centerColCls}">
-            <div class="inline-flex items-center gap-2 text-[10px] sm:text-xs font-black tracking-[0.22em] uppercase text-emerald-300 mb-1.5">
+            <div class="hidden sm:inline-flex items-center gap-2 text-[10px] sm:text-xs font-black tracking-[0.22em] uppercase text-emerald-300 mb-1.5">
               <span class="hidden sm:inline-block w-6 h-px bg-emerald-400/45"></span>
               <span>DRAGON GOLF LINKS • OFFICIAL LIVE SCORE</span>
               <span class="hidden sm:inline-block w-6 h-px bg-emerald-400/45"></span>
@@ -295,8 +297,8 @@ export const strokeViewMixin = {
             <div class="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 mt-2.5 text-[11px] font-bold">
               <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">${escapeHtml(coursesHeaderBadge)}</span>
               <span class="px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-400/30">🏅 ${escapeHtml(fmtMeta.shortLabel)}</span>
-              <span class="px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(capShort)}</span>
-              <span class="px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(cbShort)}</span>
+              <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(capShort)}</span>
+              <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(cbShort)}</span>
               ${resultStatusBadgeHtml}
             </div>
           </div>
@@ -418,6 +420,32 @@ export const strokeViewMixin = {
       btnModeFlights.className = isFlights
         ? "px-3 py-1.5 rounded-xl text-xs font-extrabold bg-slate-900 text-white shadow-sm transition"
         : "px-3 py-1.5 rounded-xl text-xs font-bold bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition";
+    }
+
+    // Mobile: gom Bộ lọc trạng thái + Ô tìm kiếm sau nút "🔍 Lọc / Tìm" (desktop luôn hiện)
+    const filterRowEl = document.getElementById("stroke-filter-row");
+    if (filterRowEl) {
+      const filtersOpen = Boolean(app.state.strokeFiltersOpen);
+      patchClassIfChanged(
+        filterRowEl,
+        `tv-hide ${filtersOpen ? "flex" : "hidden"} sm:flex flex-wrap items-center justify-between gap-2.5`
+      );
+    }
+    const filterToggleBtn = document.getElementById("btn-stroke-filter-toggle");
+    if (filterToggleBtn) {
+      const hasActiveFilter =
+        String(app.state.strokeSearchQuery || "").trim() !== "" ||
+        (app.state.strokeStatusFilter || "all") !== "all";
+      patchClassIfChanged(
+        filterToggleBtn,
+        `sm:hidden relative inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+          app.state.strokeFiltersOpen
+            ? "bg-emerald-700 text-white shadow-sm"
+            : "bg-white text-slate-600 border border-slate-200"
+        }`
+      );
+      const dotEl = document.getElementById("stroke-filter-dot");
+      if (dotEl) dotEl.classList.toggle("hidden", !hasActiveFilter);
     }
 
     document.querySelectorAll("#stroke-status-filters .sfilter-btn").forEach((btn) => {
@@ -581,10 +609,10 @@ export const strokeViewMixin = {
                 <tr class="bg-slate-100/90 tv-surface text-[11px] font-extrabold uppercase tracking-wider text-slate-600 tv-subtext border-b border-slate-200 tv-divider">
                   <th class="tv-col-rank py-3 px-3 text-center w-14">Hạng</th>
                   <th class="tv-col-golfer py-3 px-3">Golfer (HDC)</th>
-                  <th class="tv-col-div py-3 px-2.5 text-center">Bảng</th>
+                  <th data-slot-key="div-col-header" class="tv-col-div py-3 px-2.5 text-center">Bảng</th>
                   <th class="tv-col-thru py-3 px-2.5 text-center">Thru</th>
-                  <th class="tv-col-gross py-3 px-2.5 text-center">Gross</th>
-                  <th class="tv-col-topar py-3 px-2.5 text-center">+/- Par</th>
+                  <th data-slot-key="gross-col-header" class="tv-col-gross py-3 px-2.5 text-center">Gross</th>
+                  <th data-slot-key="topar-col-header" class="tv-col-topar py-3 px-2.5 text-center">+/- Par</th>
                   <th data-slot-key="hdc-col-header" class="tv-col-hdc tv-hide py-3 px-2.5 text-center"></th>
                   <th data-slot-key="net-col-header" class="tv-col-net py-3 px-3 text-center"></th>
                   <th class="tv-col-prize py-3 px-3 text-right">Danh hiệu dự kiến</th>
@@ -604,14 +632,28 @@ export const strokeViewMixin = {
     }
 
     patchTextIfChanged(findSlotElement(bodyEl, "section-title"), sectionTitle);
-    patchTextIfChanged(
+    patchHtmlIfChanged(
       findSlotElement(bodyEl, "section-hint"),
-      `${subRuleHint} • Bấm vào tên Golfer để mở Scorecard 18 hố.`
+      `<span class="hidden sm:inline">${escapeHtml(subRuleHint)} • </span>Bấm vào tên Golfer để xem Scorecard 18 hố.`
     );
     patchTextIfChanged(findSlotElement(bodyEl, "golfer-count"), `${filteredGolfers.length} Golfer`);
     patchTextIfChanged(findSlotElement(bodyEl, "mobile-net-header"), mobileNetColHeader);
     patchTextIfChanged(findSlotElement(bodyEl, "hdc-col-header"), hdcColHeader);
     patchTextIfChanged(findSlotElement(bodyEl, "net-col-header"), netColHeader);
+
+    // Ẩn cột "Bảng" khi đang xem riêng 1 bảng đấu; tô nổi cột đang dùng để xếp hạng
+    const isDivisionTab = activeTab !== "gross" && activeTab !== "net_all";
+    const sortCol = activeTab === "gross" ? "gross" : "net";
+    const rowViewOpts = { hideDivision: isDivisionTab, sortCol };
+    const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
+    const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
+    patchClassIfChanged(
+      findSlotElement(bodyEl, "div-col-header"),
+      `tv-col-div py-3 px-2.5 text-center${isDivisionTab ? " hidden" : ""}`
+    );
+    patchClassIfChanged(findSlotElement(bodyEl, "gross-col-header"), `tv-col-gross py-3 px-2.5 text-center${grossSortCls}`);
+    patchClassIfChanged(findSlotElement(bodyEl, "topar-col-header"), `tv-col-topar py-3 px-2.5 text-center${grossSortCls}`);
+    patchClassIfChanged(findSlotElement(bodyEl, "net-col-header"), `tv-col-net py-3 px-3 text-center${netSortCls}`);
 
     const desktopTbody = findSlotElement(bodyEl, "desktop-tbody");
     const mobileRowsWrap = findSlotElement(bodyEl, "mobile-rows");
@@ -660,7 +702,7 @@ export const strokeViewMixin = {
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
             tr.className = `cursor-pointer hover:bg-orange-50/50 transition ${flashCls}`.trim();
             tr.onclick = () => invokeScorecard(g.id);
-            patchKeyedCells(tr, this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app));
+            patchKeyedCells(tr, this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app, rowViewOpts));
             return tr;
           },
           patchNode: (tr, g) => {
@@ -669,7 +711,7 @@ export const strokeViewMixin = {
             const clsChanged = patchClassIfChanged(tr, nextCls);
             const cellRes = patchKeyedCells(
               tr,
-              this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app)
+              this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app, rowViewOpts)
             );
             return {
               mutated: clsChanged || cellRes.mutated,
@@ -772,8 +814,8 @@ export const strokeViewMixin = {
             <div class="flex items-center gap-2.5 min-w-0">
               <span class="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black shrink-0">OB</span>
               <div class="min-w-0">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  ${renderClubLogoImgHTML(clubInfo, "w-4 h-4")}
+                <div class="flex items-center gap-2 flex-wrap">
+                  ${renderClubLogoImgHTML(clubInfo, "h-6 w-8")}
                   <span class="text-xs sm:text-sm font-bold text-slate-700 tv-section-title truncate">${escapeHtml(g.name)}</span>
                   ${clubInfo ? `<span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 tv-pill-bg text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>` : ""}
                 </div>
@@ -873,14 +915,14 @@ export const strokeViewMixin = {
 
     const rankBadgeHtml = rankBadge;
     const identityHtml = `
-      <div class="flex items-center gap-1.5 min-w-0">
-        ${renderClubLogoImgHTML(clubInfo, "w-5 h-5")}
+      <div class="flex items-center gap-2 min-w-0">
+        ${renderClubLogoImgHTML(clubInfo, "h-6 w-8")}
         <div class="text-[13px] font-extrabold text-slate-900 leading-snug line-clamp-2 break-words min-w-0">${escapeHtml(g.name)}</div>
       </div>
       <div class="mt-0.5 flex items-center gap-1 flex-wrap text-[10px] font-semibold text-slate-500 leading-tight">
         <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-extrabold">${escapeHtml(divLabel)}</span>
         <span class="tabular-nums">${escapeHtml(hdcMetaText)}</span>
-        ${clubInfo ? `<span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold truncate max-w-[130px]">${escapeHtml(clubInfo.name)}</span>` : ""}
+        ${clubInfo && !clubInfo.logoUrl ? `<span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold truncate max-w-[130px]">${escapeHtml(clubInfo.name)}</span>` : ""}
         ${courseMetaHtml}
       </div>
     `;
@@ -919,7 +961,11 @@ export const strokeViewMixin = {
     `;
   },
 
-  _buildStrokeGolferRowCells(g, settings, showCourseTag = false, clubMap = null, app = null) {
+  _buildStrokeGolferRowCells(g, settings, showCourseTag = false, clubMap = null, app = null, viewOpts = {}) {
+    const hideDivision = Boolean(viewOpts?.hideDivision);
+    const sortCol = viewOpts?.sortCol || "";
+    const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
+    const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
     const clubInfo = resolveGolferClubInfo(g, clubMap);
     const rankDelta = app?.state?.tvMode ? Number(app.state.tvRankDeltaMap?.[g.id] || 0) : 0;
     const rankDeltaHtml =
@@ -1023,26 +1069,21 @@ export const strokeViewMixin = {
       }
     }
 
-    const vgaTag = g.vga ? `<span class="text-[10px] font-mono text-slate-400">VGA: ${escapeHtml(g.vga)}</span>` : "";
+    // Chỉ hiện cụm sân khi giải dùng nhiều cụm (1 cụm thì Hero đã ghi rõ tên sân)
     const courseTag = showCourseTag
       ? `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">⛳ Sân ${escapeHtml(g.courseCombo)}</span>`
-      : `<span class="text-[10px] text-slate-400">Sân ${escapeHtml(g.courseCombo)}</span>`;
+      : "";
     const shotgunTag = g.hasKnownStartHole
       ? `<span class="text-[10px] font-bold text-emerald-700">🚩 Hố ${g.startHole}</span>`
       : "";
 
     const golferHtml = `
-      <div class="flex items-center gap-1.5 flex-wrap tv-golfer-primary-row">
-        ${renderClubLogoImgHTML(clubInfo, "w-5 h-5")}
+      <div class="flex items-center gap-2 flex-wrap tv-golfer-primary-row">
+        ${renderClubLogoImgHTML(clubInfo, "h-7 w-9")}
         <span class="tv-golfer-name font-extrabold text-slate-900 tv-section-title truncate">${escapeHtml(g.name)}</span>
         ${
           clubInfo
             ? `<span class="tv-club-pill px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold whitespace-nowrap">${escapeHtml(clubInfo.name)}</span>`
-            : ""
-        }
-        ${
-          settings.formatType !== "stroke_sys36"
-            ? `<span class="tv-hide px-1.5 py-0.2 rounded bg-slate-100 tv-pill-bg text-slate-600 text-[10px] font-extrabold tabular-nums">HDC ${escapeHtml(g.inputHdc)}</span>`
             : ""
         }
       </div>
@@ -1050,7 +1091,6 @@ export const strokeViewMixin = {
         <span class="font-semibold">${escapeHtml(g.flightName)}</span>
         ${courseTag}
         ${shotgunTag}
-        ${vgaTag}
       </div>
     `;
 
@@ -1059,14 +1099,14 @@ export const strokeViewMixin = {
       { key: "golfer", className: "tv-col-golfer py-3 px-3", html: golferHtml },
       {
         key: "division",
-        className: "tv-col-div py-3 px-2.5 text-center",
+        className: `tv-col-div py-3 px-2.5 text-center${hideDivision ? " hidden" : ""}`,
         html: `<span class="px-2 py-0.5 rounded-lg bg-slate-100 tv-pill-bg text-slate-700 text-[11px] font-bold whitespace-nowrap">${escapeHtml(g.divisionName)}</span>`
       },
       { key: "thru", className: "tv-col-thru py-3 px-2.5 text-center", html: thruHtml },
-      { key: "gross", className: "tv-col-gross py-3 px-2.5 text-center", html: grossHtml },
-      { key: "toPar", className: "tv-col-topar py-3 px-2.5 text-center", html: toParHtml },
+      { key: "gross", className: `tv-col-gross py-3 px-2.5 text-center${grossSortCls}`, html: grossHtml },
+      { key: "toPar", className: `tv-col-topar py-3 px-2.5 text-center${grossSortCls}`, html: toParHtml },
       { key: "hdc", className: "tv-col-hdc tv-hide py-3 px-2.5 text-center", html: hdcCellHtml },
-      { key: "net", className: "tv-col-net py-3 px-3 text-center", html: netCellHtml },
+      { key: "net", className: `tv-col-net py-3 px-3 text-center${netSortCls}`, html: netCellHtml },
       { key: "prize", className: "tv-col-prize py-3 px-3 text-right", html: renderPrizeBadgeHTML(g.prizeBadge) }
     ];
   },
@@ -1100,8 +1140,8 @@ export const strokeViewMixin = {
             p.excluded ? "opacity-65" : ""
           }">
             <div class="min-w-0">
-              <div class="flex items-center gap-1.5 min-w-0">
-                ${renderClubLogoImgHTML(clubInfo, "w-5 h-5")}
+              <div class="flex items-center gap-2 min-w-0">
+                ${renderClubLogoImgHTML(clubInfo, "h-7 w-9")}
                 <div class="text-xs sm:text-sm font-bold text-slate-900 tv-section-title truncate">
                   ${escapeHtml(p.name)}
                   ${p.excluded ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black">OB</span>` : ""}

@@ -52,7 +52,10 @@ import {
   query as rtdbQuery,
   orderByChild as rtdbOrderByChild,
   limitToLast as rtdbLimitToLast,
-  limitToFirst as rtdbLimitToFirst
+  limitToFirst as rtdbLimitToFirst,
+  goOffline as rtdbGoOffline,
+  goOnline as rtdbGoOnline,
+  serverTimestamp as rtdbServerTimestamp
 } from "firebase/database";
 
 let _cachedAuth = null;
@@ -317,9 +320,51 @@ function _wrapRtdbRefOrQuery(rawRef, constraints = [], isBaseRef = false) {
 }
 
 function _createRtdbAdapter(rawRtdb) {
+  let socketStarted = false;
+  let socketOffline = false;
   return {
     _raw: rawRtdb,
+    isSocketActive() {
+      return socketStarted && !socketOffline;
+    },
+    isSocketStarted() {
+      return socketStarted;
+    },
+    goOffline() {
+      // Tuyệt đối không gọi rtdbGoOffline trên DB chưa từng mở ref() vì SDK sẽ khởi tạo repo trước khi ngắt!
+      if (!socketStarted && rawRtdb?._instanceStarted !== true) {
+        socketOffline = true;
+        return false;
+      }
+      try {
+        rtdbGoOffline(rawRtdb);
+        socketOffline = true;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    },
+    goOnline() {
+      if (!socketStarted && rawRtdb?._instanceStarted !== true) {
+        socketOffline = false;
+        return false;
+      }
+      try {
+        rtdbGoOnline(rawRtdb);
+        socketOffline = false;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    },
     ref(path) {
+      socketStarted = true;
+      if (socketOffline) {
+        try {
+          rtdbGoOnline(rawRtdb);
+        } catch (e) {}
+        socketOffline = false;
+      }
       return _wrapRtdbRefOrQuery(
         path !== undefined ? rtdbRef(rawRtdb, path) : rtdbRef(rawRtdb),
         [],
@@ -376,6 +421,9 @@ function database() {
   }
   return _cachedRtdb;
 }
+database.ServerValue = {
+  TIMESTAMP: rtdbServerTimestamp()
+};
 
 function auth() {
   if (!_cachedAuth) {

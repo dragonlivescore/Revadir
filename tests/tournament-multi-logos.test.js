@@ -5,7 +5,7 @@ import {
   applyLogoFieldsToSettings
 } from "../js/services/data/branding.js";
 import { DEFAULT_SETTINGS } from "../js/services/data/constants.js";
-import { renderTournamentLogosStripHTML } from "../js/ui/leaderboard/helpers.js";
+import { renderTournamentLogosStripHTML, renderClubLogoImgHTML } from "../js/ui/leaderboard/helpers.js";
 import { buildOfficialExportModel } from "../js/services/export/official-model.js";
 
 describe("Multi Tournament Logos (1–4 logos)", () => {
@@ -56,21 +56,24 @@ describe("Multi Tournament Logos (1–4 logos)", () => {
     expect(legacyTarget.tournamentLogoUrl).toBe("");
   });
 
-  it("renders balanced desktop and mobile logo strips for 1..4 logos", () => {
+  it("renders balanced borderless desktop and mobile logo strips for 1..4 logos", () => {
     const threeUrls = [
       "/logos/hp.png",
       "/logos/hn.png",
       "/logos/qn.png"
     ];
     const desktop3 = renderTournamentLogosStripHTML(threeUrls, "Giải Nữ 2026", "desktop");
-    expect((desktop3.match(/dragon-logo-card/g) || []).length).toBe(3);
-    expect(desktop3).toContain("xl:w-[76px]");
+    expect((desktop3.match(/tournament-logo-item/g) || []).length).toBe(3);
+    expect(desktop3).not.toContain("dragon-logo-card");
+    expect(desktop3).toContain("tournament-logo-on-dark");
+    expect(desktop3).toContain("xl:h-[76px]");
     expect(desktop3).toContain("/logos/hp.png");
     expect(desktop3).toContain("/logos/hn.png");
     expect(desktop3).toContain("/logos/qn.png");
 
     const mobile3 = renderTournamentLogosStripHTML(threeUrls, "Giải Nữ 2026", "mobile");
-    expect((mobile3.match(/dragon-logo-card/g) || []).length).toBe(3);
+    expect((mobile3.match(/tournament-logo-item/g) || []).length).toBe(3);
+    expect(mobile3).not.toContain("dragon-logo-card");
     expect(mobile3).toContain("bg-white/25");
 
     const desktop4 = renderTournamentLogosStripHTML(
@@ -78,18 +81,27 @@ describe("Multi Tournament Logos (1–4 logos)", () => {
       "Giải Nữ 2026",
       "desktop"
     );
-    expect((desktop4.match(/dragon-logo-card/g) || []).length).toBe(4);
+    expect((desktop4.match(/tournament-logo-item/g) || []).length).toBe(4);
     expect(desktop4).toContain("inline-grid grid-cols-2");
-    expect(desktop4).toContain("lg:w-12");
+    expect(desktop4).toContain("lg:h-12");
 
     const mobile4 = renderTournamentLogosStripHTML(
       [...threeUrls, "/logos/s4.png"],
       "Giải Nữ 2026",
       "mobile"
     );
-    expect((mobile4.match(/dragon-logo-card/g) || []).length).toBe(4);
+    expect((mobile4.match(/tournament-logo-item/g) || []).length).toBe(4);
     expect(mobile4).toContain("inline-grid grid-cols-2");
-    expect(mobile4).toContain("w-8 h-8");
+    expect(mobile4).toContain("h-8");
+
+    const clubLight = renderClubLogoImgHTML({ name: "HP", logoUrl: "/logos/hp.png" }, "h-12 w-16");
+    expect(clubLight).not.toContain("bg-white");
+    expect(clubLight).not.toContain("ring-1");
+    expect(clubLight).not.toContain("club-logo-on-dark");
+
+    const clubDark = renderClubLogoImgHTML({ name: "HP", logoUrl: "/logos/hp.png" }, "h-10", { onDark: true });
+    expect(clubDark).toContain("club-logo-on-dark");
+    expect(clubDark).not.toContain("bg-white");
   });
 
   it("exposes logoUrls array in Official Export model", () => {

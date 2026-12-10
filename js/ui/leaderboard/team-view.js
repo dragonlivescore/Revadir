@@ -256,11 +256,11 @@ export const strokeTeamViewMixin = {
               ${renderTeamRankBadge(team)}
             </td>
             <td class="py-3.5 px-3 align-middle">
-              <div class="flex items-center gap-2.5 min-w-0">
+              <div class="flex items-center gap-3 min-w-0">
                 ${
                   clubInfo.logoUrl
-                    ? renderClubLogoImgHTML(clubInfo, "w-10 h-10 rounded-xl")
-                    : `<div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-black text-sm shrink-0">${escapeHtml(team.clubName.slice(0, 2).toUpperCase())}</div>`
+                    ? renderClubLogoImgHTML(clubInfo, "h-12 w-16 sm:h-14 sm:w-[72px]")
+                    : `<div class="w-12 h-12 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-black text-sm shrink-0">${escapeHtml(team.clubName.slice(0, 2).toUpperCase())}</div>`
                 }
                 <div class="min-w-0">
                   <div class="flex items-center gap-2 flex-wrap">
@@ -333,7 +333,7 @@ export const strokeTeamViewMixin = {
                 ${renderTeamRankBadge(team)}
                 ${
                   clubInfo.logoUrl
-                    ? renderClubLogoImgHTML(clubInfo, "w-9 h-9 rounded-xl")
+                    ? renderClubLogoImgHTML(clubInfo, "h-11 w-14")
                     : ""
                 }
                 <div class="min-w-0">
@@ -486,7 +486,7 @@ export const strokeTeamViewMixin = {
               <div class="px-4 py-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2.5">
                 <div class="flex items-center gap-2.5 min-w-0">
                   ${renderTeamRankBadge(team)}
-                  ${clubInfo.logoUrl ? renderClubLogoImgHTML(clubInfo, "w-9 h-9 rounded-xl") : ""}
+                  ${clubInfo.logoUrl ? renderClubLogoImgHTML(clubInfo, "h-11 w-14 sm:h-12 sm:w-16", { onDark: true }) : ""}
                   <div class="min-w-0">
                     <div class="flex items-center gap-2 flex-wrap">
                       <h3 class="text-sm sm:text-base font-black text-white truncate">${escapeHtml(team.clubName)}</h3>
@@ -516,8 +516,8 @@ export const strokeTeamViewMixin = {
               return `
                 <div class="rounded-2xl bg-slate-50/80 border border-slate-200 p-3 space-y-2">
                   <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      ${clubInfo.logoUrl ? renderClubLogoImgHTML(clubInfo, "w-5 h-5") : ""}
+                    <div class="flex items-center gap-2 min-w-0">
+                      ${clubInfo.logoUrl ? renderClubLogoImgHTML(clubInfo, "h-7 w-9") : ""}
                       <span class="text-xs sm:text-sm font-black text-slate-900 truncate">${escapeHtml(team.clubName)}</span>
                     </div>
                     <span class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-900 text-xs font-black tabular-nums shrink-0">

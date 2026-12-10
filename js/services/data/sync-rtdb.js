@@ -1,15 +1,24 @@
 /**
  * Kênh truyền tải Firebase Realtime Database (RTDB):
  * - Khán giả: Zero-WebSocket HTTP (Cloudflare Edge Cache -> RTDB REST `.json`)
- * - Caddie: Lắng nghe nhánh hẹp `flights/{id}` hoặc `matches/{id}` (-95% băng thông)
- * - Admin: Realtime toàn giải + kênh Control + Presence (`onDisconnect`) đếm kết nối trực tiếp
+ * - Caddie: Zero-WebSocket HTTP REST (`caddie_rest` với `?auth=<idToken>` & `print=silent` = 0 kết nối WS!),
+ *   tự động fallback sang nhánh hẹp (`caddie_narrow`) nếu không có Auth REST
+ * - Admin: Realtime toàn giải + kênh Control + Presence (`onDisconnect` + TTL lọc phiên REST)
  */
 
-import { hasValidTournamentPayload } from "./constants.js";
+import {
+  CADDIE_REST_POLL_MS,
+  CADDIE_REST_IDLE_POLL_MS,
+  CADDIE_REST_DEEP_IDLE_PAUSE_MS,
+  REST_PRESENCE_EXPIRE_MS,
+  hasValidTournamentPayload
+} from "./constants.js";
 import { normalizeResultStatus } from "../audit-service.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 
 const PRESENCE_HEARTBEAT_MS = 30 * 1000;
+const PRESENCE_SESSION_STORAGE_KEY = "dragon_ls_presence_sid_v1";
+const CADDIE_SETTINGS_REFRESH_MS = 60 * 1000;
 
 export const syncRtdbMixin = {
   _isPublicRtdbViewer() {
@@ -22,10 +31,10 @@ export const syncRtdbMixin = {
   },
 
   _shouldConnectRtdbControl() {
-    // CHỈ mở kênh RTDB cho Caddie và Admin (giữ tổng kết nối RTDB < 45 thiết bị,
-    // bảo vệ tuyệt đối trần 100 kết nối đồng thời của Firebase Spark Free!).
-    if (this.mode !== "firebase" || !this.rtdbControlRef) return false;
-    return !this._isPublicRtdbViewer();
+    // Khán giả không mở kênh Control/Presence; Admin dùng WebSocket, Caddie dùng HTTP REST (0 WS!)
+    if (this.mode !== "firebase" || !this.isRtdbConfigured()) return false;
+    if (this._isPublicRtdbViewer()) return false;
+    return Boolean(this._isCaddieRestMode() || this.rtdbControlRef || this.rtdb);
   },
 
 
@@ -54,7 +63,91 @@ export const syncRtdbMixin = {
     return dirty;
   },
 
+  _applyRtdbControlPayload(val) {
+    this.rtdbControlOk = true;
+    this.lastRtdbError = "";
+    if (!val || typeof val !== "object") return;
+
+    const incomingAt = Number(val.updatedAt) || 0;
+    let engineChanged = false;
+    let syncModeChanged = false;
+
+    if (!incomingAt || incomingAt >= this._lastControlUpdatedAt) {
+      this._lastControlUpdatedAt = incomingAt || this.nowServer();
+      if ((val.activeEngine === "rtdb" || val.activeEngine === "firestore") && val.activeEngine !== this.globalEngine) {
+        this.globalEngine = val.activeEngine;
+        engineChanged = true;
+      }
+      if ((val.firestoreSyncMode === "eco" || val.firestoreSyncMode === "realtime") && val.firestoreSyncMode !== this.firestoreSyncMode && !this.urlOverrideEngine) {
+        this.firestoreSyncMode = val.firestoreSyncMode;
+        syncModeChanged = true;
+      }
+    }
+
+    if (engineChanged || syncModeChanged) {
+      this._saveCachedEngineMeta();
+    }
+
+    const incomingLockAt = Number(val.lockUpdatedAt) || 0;
+    const lastLockAt = Number(this._lastLockControlAt) || 0;
+    // Chỉ áp dụng bản vá khóa từ kênh `control` khi `lockUpdatedAt` THỰC SỰ mới hơn lần trước
+    // (tránh lỗi poll caddie_rest mỗi 25s ghi đè ngược cờ `locked: true` mà Caddie vừa bấm khóa!)
+    const isFreshLockControl = incomingLockAt > 0 ? incomingLockAt > lastLockAt : lastLockAt === 0;
+    if (
+      this._currentData &&
+      isFreshLockControl &&
+      (typeof val.scoringLocked === "boolean" || val.matchLocks || val.flightLocks || typeof val.resultStatus === "string")
+    ) {
+      this._lastLockControlAt = incomingLockAt > 0 ? incomingLockAt : 1;
+      let lockDirty = false;
+      const nextLocal = this._cloneCurrent();
+      if (typeof val.scoringLocked === "boolean" && Boolean(nextLocal.settings.scoringLocked) !== val.scoringLocked) {
+        nextLocal.settings.scoringLocked = val.scoringLocked;
+        lockDirty = true;
+      }
+      if (typeof val.resultStatus === "string" && val.resultStatus.trim()) {
+        const nextStatus = normalizeResultStatus(val.resultStatus, nextLocal.settings.resultStatus || "LIVE");
+        if (nextLocal.settings.resultStatus !== nextStatus) {
+          nextLocal.settings.resultStatus = nextStatus;
+          lockDirty = true;
+        }
+      }
+      if (this._applyLockPatchMapToList(nextLocal.matches, val.matchLocks)) lockDirty = true;
+      if (this._applyLockPatchMapToList(nextLocal.flights, val.flightLocks)) lockDirty = true;
+
+      if (lockDirty) {
+        const saved = this.writeLocal(nextLocal);
+        this._deliverData(saved, true);
+      }
+    }
+
+    const nextEffective = this.getEffectiveEngine();
+    if (nextEffective !== this.engine) {
+      this._activateEngine(nextEffective);
+    } else if (syncModeChanged && this.engine === "firestore") {
+      this._refreshFirestoreTransport();
+      this._emitConnection({ connected: this.connected });
+    }
+  },
+
   _startRtdbControlChannel() {
+    // Caddie HTTP REST: không mở WebSocket Control/Offset, chỉ chạy REST Presence + poll control
+    if (this._isCaddieRestMode()) {
+      if (this.rtdbControlRef && this._rtdbControlHandler) {
+        this.rtdbControlRef.off("value", this._rtdbControlHandler);
+        this._rtdbControlHandler = null;
+      }
+      if (this.rtdbServerOffsetRef && this._rtdbOffsetHandler) {
+        this.rtdbServerOffsetRef.off("value", this._rtdbOffsetHandler);
+        this._rtdbOffsetHandler = null;
+      }
+      this._registerRtdbPresence();
+      return;
+    }
+
+    if (!this.rtdbControlRef) {
+      this._ensureRtdbRefs?.();
+    }
     if (!this.rtdbControlRef || this._rtdbControlHandler) return;
 
     if (this.rtdbServerOffsetRef && !this._rtdbOffsetHandler) {
@@ -68,67 +161,8 @@ export const syncRtdbMixin = {
     }
 
     this._rtdbControlHandler = (snap) => {
-      this.rtdbControlOk = true;
-      this.lastRtdbError = "";
       const val = snap && typeof snap.val === "function" ? snap.val() : null;
-      if (!val || typeof val !== "object") return;
-
-      const incomingAt = Number(val.updatedAt) || 0;
-      let engineChanged = false;
-      let syncModeChanged = false;
-
-      if (!incomingAt || incomingAt >= this._lastControlUpdatedAt) {
-        this._lastControlUpdatedAt = incomingAt || this.nowServer();
-        if ((val.activeEngine === "rtdb" || val.activeEngine === "firestore") && val.activeEngine !== this.globalEngine) {
-          this.globalEngine = val.activeEngine;
-          engineChanged = true;
-        }
-        if ((val.firestoreSyncMode === "eco" || val.firestoreSyncMode === "realtime") && val.firestoreSyncMode !== this.firestoreSyncMode && !this.urlOverrideEngine) {
-          this.firestoreSyncMode = val.firestoreSyncMode;
-          syncModeChanged = true;
-        }
-      }
-
-      if (engineChanged || syncModeChanged) {
-        this._saveCachedEngineMeta();
-      }
-
-      const incomingLockAt = Number(val.lockUpdatedAt) || 0;
-      if (
-        this._currentData &&
-        incomingLockAt >= (this._lastLockControlAt || 0) &&
-        (typeof val.scoringLocked === "boolean" || val.matchLocks || val.flightLocks || typeof val.resultStatus === "string")
-      ) {
-        this._lastLockControlAt = incomingLockAt;
-        let lockDirty = false;
-        const nextLocal = this._cloneCurrent();
-        if (typeof val.scoringLocked === "boolean" && Boolean(nextLocal.settings.scoringLocked) !== val.scoringLocked) {
-          nextLocal.settings.scoringLocked = val.scoringLocked;
-          lockDirty = true;
-        }
-        if (typeof val.resultStatus === "string" && val.resultStatus.trim()) {
-          const nextStatus = normalizeResultStatus(val.resultStatus, nextLocal.settings.resultStatus || "LIVE");
-          if (nextLocal.settings.resultStatus !== nextStatus) {
-            nextLocal.settings.resultStatus = nextStatus;
-            lockDirty = true;
-          }
-        }
-        if (this._applyLockPatchMapToList(nextLocal.matches, val.matchLocks)) lockDirty = true;
-        if (this._applyLockPatchMapToList(nextLocal.flights, val.flightLocks)) lockDirty = true;
-
-        if (lockDirty) {
-          const saved = this.writeLocal(nextLocal);
-          this._deliverData(saved, true);
-        }
-      }
-
-      const nextEffective = this.getEffectiveEngine();
-      if (nextEffective !== this.engine) {
-        this._activateEngine(nextEffective);
-      } else if (syncModeChanged && this.engine === "firestore") {
-        this._refreshFirestoreTransport();
-        this._emitConnection({ connected: this.connected });
-      }
+      this._applyRtdbControlPayload(val);
     };
 
     this.rtdbControlRef.on("value", this._rtdbControlHandler, (err) => {
@@ -139,8 +173,8 @@ export const syncRtdbMixin = {
     this._registerRtdbPresence();
   },
 
-  _stopRtdbControlChannel() {
-    this._unregisterRtdbPresence();
+  _stopRtdbControlChannel({ keepalive = false } = {}) {
+    this._unregisterRtdbPresence({ keepalive });
     if (this.rtdbControlRef && this._rtdbControlHandler) {
       this.rtdbControlRef.off("value", this._rtdbControlHandler);
       this._rtdbControlHandler = null;
@@ -154,7 +188,23 @@ export const syncRtdbMixin = {
 
   _getPresenceSessionId() {
     if (!this._rtdbPresenceSessionId) {
+      // Tái sử dụng sessionId theo từng tab qua sessionStorage để F5 reload không tạo phiên bóng (ghost session)!
+      try {
+        if (typeof sessionStorage !== "undefined") {
+          const saved = String(sessionStorage.getItem(PRESENCE_SESSION_STORAGE_KEY) || "").trim();
+          if (saved && /^tab_[a-z0-9_]{6,40}$/i.test(saved)) {
+            this._rtdbPresenceSessionId = saved;
+            return saved;
+          }
+        }
+      } catch (e) {}
+
       this._rtdbPresenceSessionId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      try {
+        if (typeof sessionStorage !== "undefined") {
+          sessionStorage.setItem(PRESENCE_SESSION_STORAGE_KEY, this._rtdbPresenceSessionId);
+        }
+      } catch (e) {}
     }
     return this._rtdbPresenceSessionId;
   },
@@ -198,7 +248,11 @@ export const syncRtdbMixin = {
   },
 
   _schedulePresenceTelemetrySync(delayMs = 800) {
-    if (this.mode !== "firebase" || !this._rtdbPresenceSelfRef || this._isPublicRtdbViewer()) {
+    if (
+      this.mode !== "firebase" ||
+      (!this._rtdbPresenceSelfRef && !this._rtdbPresenceRestPath) ||
+      this._isPublicRtdbViewer()
+    ) {
       return;
     }
     if (this._rtdbPresenceSyncTimer) {
@@ -212,7 +266,11 @@ export const syncRtdbMixin = {
 
   _startRtdbPresenceHeartbeat() {
     this._stopRtdbPresenceHeartbeat();
-    if (this.mode !== "firebase" || !this._rtdbPresenceSelfRef || this._isPublicRtdbViewer()) {
+    if (
+      this.mode !== "firebase" ||
+      (!this._rtdbPresenceSelfRef && !this._rtdbPresenceRestPath && !this._isCaddieRestMode()) ||
+      this._isPublicRtdbViewer()
+    ) {
       return;
     }
     this._rtdbPresenceHeartbeatTimer = setInterval(() => {
@@ -234,17 +292,15 @@ export const syncRtdbMixin = {
   },
 
   async _writeRtdbPresenceSelf() {
-    if (this.mode !== "firebase" || !this.rtdb || !this.tournamentSlug || this._isPublicRtdbViewer()) {
+    if (this.mode !== "firebase" || !this.tournamentSlug || this._isPublicRtdbViewer()) {
       return;
     }
     const uid = this.auth?.currentUser?.uid || this.authStatus?.uid || "";
     if (!uid) return;
 
     const sessionId = this._getPresenceSessionId();
-    const selfRef = this.rtdb.ref(`${this.rtdbPath}/presence/${this.tournamentSlug}/${sessionId}`);
-    this._rtdbPresenceSelfRef = selfRef;
-
     const isAdmin = Boolean(this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin);
+    const useRest = !isAdmin && this._isCaddieRestMode();
     const { pendingQueueCount, pendingByEntity, rejectedCount } = this._buildPresenceQueueTelemetry();
     const payload = {
       uid,
@@ -253,12 +309,33 @@ export const syncRtdbMixin = {
       entityType: isAdmin ? "" : String(this.clientContext.caddieEntityType || ""),
       entityId: isAdmin ? "" : String(this.clientContext.caddieEntityId || ""),
       engine: String(this.engine || ""),
+      transport: useRest ? "caddie_rest" : "ws",
       pendingQueueCount,
       pendingByEntity,
       rejectedCount,
       lastSyncAt: Number(this.stats?.lastSyncAt) || 0,
       ts: this.nowServer()
     };
+
+    const presencePath = `${this.rtdbPath}/presence/${this.tournamentSlug}/${sessionId}`;
+
+    if (useRest) {
+      this._rtdbPresenceRestPath = presencePath;
+      try {
+        await this._rtdbRestPut(presencePath, payload, {
+          requireAuth: true,
+          silent: true,
+          timeoutMs: 6000
+        });
+      } catch (e) {
+        // Bỏ qua im lặng nếu Rules cũ chưa có nhánh `presence` hoặc mạng tạm chập chờn
+      }
+      return;
+    }
+
+    if (!this.rtdb) return;
+    const selfRef = this.rtdb.ref(presencePath);
+    this._rtdbPresenceSelfRef = selfRef;
 
     try {
       if (typeof selfRef.onDisconnect === "function") {
@@ -271,9 +348,20 @@ export const syncRtdbMixin = {
   },
 
   _registerRtdbPresence() {
-    if (this.mode !== "firebase" || !this.rtdb || !this.tournamentSlug || this._isPublicRtdbViewer()) {
+    if (this.mode !== "firebase" || !this.tournamentSlug || this._isPublicRtdbViewer()) {
       return;
     }
+    if (this._isCaddieRestMode()) {
+      if (this.rtdbConnectedRef && this._rtdbPresenceConnHandler) {
+        this.rtdbConnectedRef.off("value", this._rtdbPresenceConnHandler);
+        this._rtdbPresenceConnHandler = null;
+      }
+      this._rtdbPresenceRestPath = `${this.rtdbPath}/presence/${this.tournamentSlug}/${this._getPresenceSessionId()}`;
+      this._writeRtdbPresenceSelf().catch(() => {});
+      this._startRtdbPresenceHeartbeat();
+      return;
+    }
+    if (!this.rtdb) return;
     if (this.rtdbConnectedRef && !this._rtdbPresenceConnHandler) {
       this._rtdbPresenceConnHandler = (snap) => {
         if (snap && snap.val() === true) {
@@ -288,11 +376,20 @@ export const syncRtdbMixin = {
     }
   },
 
-  _unregisterRtdbPresence() {
+  _unregisterRtdbPresence({ keepalive = false } = {}) {
     this._stopRtdbPresenceHeartbeat();
     if (this.rtdbConnectedRef && this._rtdbPresenceConnHandler) {
       this.rtdbConnectedRef.off("value", this._rtdbPresenceConnHandler);
       this._rtdbPresenceConnHandler = null;
+    }
+    if (this._rtdbPresenceRestPath) {
+      const restPath = this._rtdbPresenceRestPath;
+      this._rtdbPresenceRestPath = "";
+      if (keepalive) {
+        this._fireKeepaliveRtdbRestDelete?.(restPath);
+      } else {
+        this._rtdbRestDelete?.(restPath, { requireAuth: true, silent: true, keepalive: true }).catch(() => {});
+      }
     }
     if (this._rtdbPresenceSelfRef) {
       const refToClean = this._rtdbPresenceSelfRef;
@@ -304,6 +401,129 @@ export const syncRtdbMixin = {
         Promise.resolve(refToClean.remove()).catch(() => {});
       } catch (e) {}
     }
+  },
+
+  _recomputePresenceStatsFromRaw(val) {
+    const now = this.nowServer();
+    let total = 0;
+    let caddie = 0;
+    let admin = 0;
+    let wsTotal = 0;
+    let wsCaddie = 0;
+    let wsAdmin = 0;
+    let restCaddie = 0;
+    const sessions = [];
+    if (!this._lastSeenPresenceByEntity) {
+      this._lastSeenPresenceByEntity = {};
+    }
+    if (val && typeof val === "object") {
+      Object.entries(val).forEach(([sessionId, entry]) => {
+        if (!entry || typeof entry !== "object") return;
+        const role = entry.role === "admin" ? "admin" : "caddie";
+        const entityId = String(entry.entityId || "");
+        const entityType = String(entry.entityType || "");
+        const view = String(entry.view || "");
+        const transport = String(entry.transport || "ws");
+        const isRestTransport = transport === "caddie_rest" || transport === "rest";
+        const pendingQueueCount = Math.max(0, Number(entry.pendingQueueCount) || 0);
+        const pendingByEntity =
+          entry.pendingByEntity && typeof entry.pendingByEntity === "object"
+            ? entry.pendingByEntity
+            : {};
+        const rejectedCount = Math.max(0, Number(entry.rejectedCount) || 0);
+        const lastSyncAt = Number(entry.lastSyncAt) || 0;
+        const ts = Number(entry.ts) || 0;
+
+        // Phiên Caddie HTTP REST không có onDisconnect: tự động coi là Offline nếu quá hạn TTL (3 phút)
+        if (isRestTransport && ts > 0 && now - ts > REST_PRESENCE_EXPIRE_MS) {
+          if (role === "caddie" && entityId) {
+            const prevSeen = this._lastSeenPresenceByEntity[entityId];
+            if (!prevSeen || (ts >= (Number(prevSeen.lastSeenAt) || 0))) {
+              this._lastSeenPresenceByEntity[entityId] = {
+                uid: String(entry.uid || ""),
+                sessionId,
+                entityType,
+                entityId,
+                view,
+                transport,
+                lastSeenAt: ts,
+                lastSyncAt,
+                pendingQueueCount,
+                rejectedCount
+              };
+            }
+          }
+          return;
+        }
+
+        total++;
+        if (role === "admin") admin++;
+        else caddie++;
+
+        if (isRestTransport) {
+          if (role !== "admin") restCaddie++;
+        } else {
+          wsTotal++;
+          if (role === "admin") wsAdmin++;
+          else wsCaddie++;
+        }
+
+        const normalizedSession = {
+          sessionId,
+          uid: String(entry.uid || ""),
+          role,
+          view,
+          transport,
+          entityType,
+          entityId,
+          engine: String(entry.engine || ""),
+          pendingQueueCount,
+          pendingByEntity,
+          rejectedCount,
+          lastSyncAt,
+          ts
+        };
+        sessions.push(normalizedSession);
+
+        if (role === "caddie" && entityId) {
+          this._lastSeenPresenceByEntity[entityId] = {
+            uid: normalizedSession.uid,
+            sessionId,
+            entityType,
+            entityId,
+            view,
+            transport,
+            lastSeenAt: ts || Date.now(),
+            lastSyncAt,
+            pendingQueueCount,
+            rejectedCount
+          };
+        }
+      });
+    }
+    const prevPeakTotal = Math.max(0, Number(this.presenceStats?.peakTotal) || 0);
+    const prevPeakWsTotal = Math.max(0, Number(this.presenceStats?.peakWsTotal) || 0);
+    const isNewPeak = total > prevPeakTotal;
+    const isNewWsPeak = wsTotal > prevPeakWsTotal;
+    this.presenceStats = {
+      supported: true,
+      total,
+      caddie,
+      admin,
+      wsTotal,
+      wsCaddie,
+      wsAdmin,
+      restCaddie,
+      peakTotal: Math.max(prevPeakTotal, total),
+      peakCaddie: Math.max(Number(this.presenceStats?.peakCaddie) || 0, caddie),
+      peakAdmin: Math.max(Number(this.presenceStats?.peakAdmin) || 0, admin),
+      peakWsTotal: Math.max(prevPeakWsTotal, wsTotal),
+      peakWsAt: isNewWsPeak ? Date.now() : Number(this.presenceStats?.peakWsAt) || (wsTotal > 0 ? Date.now() : 0),
+      peakAt: isNewPeak ? Date.now() : Number(this.presenceStats?.peakAt) || (total > 0 ? Date.now() : 0),
+      updatedAt: Date.now(),
+      sessions
+    };
+    this._emitPresence();
   },
 
   _startRtdbPresenceWatch() {
@@ -323,99 +543,49 @@ export const syncRtdbMixin = {
     this._rtdbPresenceWatchRef = watchRef;
     this._rtdbPresenceWatchHandler = (snap) => {
       const val = snap && typeof snap.val === "function" ? snap.val() : null;
-      let total = 0;
-      let caddie = 0;
-      let admin = 0;
-      const sessions = [];
-      if (!this._lastSeenPresenceByEntity) {
-        this._lastSeenPresenceByEntity = {};
-      }
-      if (val && typeof val === "object") {
-        Object.entries(val).forEach(([sessionId, entry]) => {
-          if (!entry || typeof entry !== "object") return;
-          total++;
-          const role = entry.role === "admin" ? "admin" : "caddie";
-          if (role === "admin") admin++;
-          else caddie++;
-
-          const entityId = String(entry.entityId || "");
-          const entityType = String(entry.entityType || "");
-          const view = String(entry.view || "");
-          const pendingQueueCount = Math.max(0, Number(entry.pendingQueueCount) || 0);
-          const pendingByEntity =
-            entry.pendingByEntity && typeof entry.pendingByEntity === "object"
-              ? entry.pendingByEntity
-              : {};
-          const rejectedCount = Math.max(0, Number(entry.rejectedCount) || 0);
-          const lastSyncAt = Number(entry.lastSyncAt) || 0;
-          const ts = Number(entry.ts) || 0;
-
-          const normalizedSession = {
-            sessionId,
-            uid: String(entry.uid || ""),
-            role,
-            view,
-            entityType,
-            entityId,
-            engine: String(entry.engine || ""),
-            pendingQueueCount,
-            pendingByEntity,
-            rejectedCount,
-            lastSyncAt,
-            ts
-          };
-          sessions.push(normalizedSession);
-
-          if (role === "caddie" && entityId) {
-            this._lastSeenPresenceByEntity[entityId] = {
-              uid: normalizedSession.uid,
-              sessionId,
-              entityType,
-              entityId,
-              view,
-              lastSeenAt: ts || Date.now(),
-              lastSyncAt,
-              pendingQueueCount,
-              rejectedCount
-            };
-          }
-        });
-      }
-      const prevPeakTotal = Math.max(0, Number(this.presenceStats?.peakTotal) || 0);
-      const isNewPeak = total > prevPeakTotal;
-      this.presenceStats = {
-        supported: true,
-        total,
-        caddie,
-        admin,
-        peakTotal: Math.max(prevPeakTotal, total),
-        peakCaddie: Math.max(Number(this.presenceStats?.peakCaddie) || 0, caddie),
-        peakAdmin: Math.max(Number(this.presenceStats?.peakAdmin) || 0, admin),
-        peakAt: isNewPeak ? Date.now() : Number(this.presenceStats?.peakAt) || (total > 0 ? Date.now() : 0),
-        updatedAt: Date.now(),
-        sessions
-      };
-      this._emitPresence();
+      this._lastRtdbPresenceRaw = val;
+      this._recomputePresenceStatsFromRaw(val);
     };
 
     watchRef.on("value", this._rtdbPresenceWatchHandler, () => {
+      this._lastRtdbPresenceRaw = null;
       this.presenceStats = {
         supported: false,
         total: 0,
         caddie: 0,
         admin: 0,
+        wsTotal: 0,
+        wsCaddie: 0,
+        wsAdmin: 0,
+        restCaddie: 0,
         peakTotal: Number(this.presenceStats?.peakTotal) || 0,
         peakCaddie: Number(this.presenceStats?.peakCaddie) || 0,
         peakAdmin: Number(this.presenceStats?.peakAdmin) || 0,
+        peakWsTotal: Number(this.presenceStats?.peakWsTotal) || 0,
+        peakWsAt: Number(this.presenceStats?.peakWsAt) || 0,
         peakAt: Number(this.presenceStats?.peakAt) || 0,
         updatedAt: Date.now(),
         sessions: []
       };
       this._emitPresence();
     });
+
+    if (this._rtdbPresenceExpiryTimer) {
+      clearInterval(this._rtdbPresenceExpiryTimer);
+    }
+    this._rtdbPresenceExpiryTimer = setInterval(() => {
+      if (this._lastRtdbPresenceRaw && typeof this._lastRtdbPresenceRaw === "object") {
+        this._recomputePresenceStatsFromRaw(this._lastRtdbPresenceRaw);
+      }
+    }, PRESENCE_HEARTBEAT_MS);
   },
 
   _stopRtdbPresenceWatch() {
+    if (this._rtdbPresenceExpiryTimer) {
+      clearInterval(this._rtdbPresenceExpiryTimer);
+      this._rtdbPresenceExpiryTimer = null;
+    }
+    this._lastRtdbPresenceRaw = null;
     if (this._rtdbPresenceWatchRef && this._rtdbPresenceWatchHandler) {
       this._rtdbPresenceWatchRef.off("value", this._rtdbPresenceWatchHandler);
     }
@@ -488,7 +658,177 @@ export const syncRtdbMixin = {
     this._deliverData(withQueue);
   },
 
+  _applyNarrowRtdbSettingsUpdate(rawSettings) {
+    if (!rawSettings || typeof rawSettings !== "object") return;
+    const base = this._serverConfirmedData || this._currentData || this.loadLocal();
+    if (!base) return;
+    const cloned = JSON.parse(JSON.stringify(base));
+    cloned.settings = { ...(cloned.settings || {}), ...rawSettings };
+    const normalized = this.normalizeTournament(cloned);
+    this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+    this._checkEmbeddedEngineHint(normalized.settings);
+    const withQueue = this._applyOfflineQueueOverlay(normalized);
+    this.writeLocal(withQueue);
+    this._deliverData(withQueue);
+  },
+
+  _scheduleNextCaddieRestPoll() {
+    if (this._caddieRestPollTimer) {
+      clearTimeout(this._caddieRestPollTimer);
+      this._caddieRestPollTimer = null;
+    }
+    if (this.mode !== "firebase" || this.engine !== "rtdb" || this._rtdbTransportMode !== "caddie_rest") {
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
+
+    const idleMs = Date.now() - (Number(this._lastUserActivityAt) || Date.now());
+    if (idleMs >= CADDIE_REST_DEEP_IDLE_PAUSE_MS) {
+      this._caddieRestPausedByIdle = true;
+      return;
+    }
+
+    const interval = idleMs >= 3 * 60 * 1000 ? CADDIE_REST_IDLE_POLL_MS : CADDIE_REST_POLL_MS;
+    this._caddieRestPollTimer = setTimeout(async () => {
+      this._caddieRestPollTimer = null;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (this._rtdbTransportMode !== "caddie_rest") return;
+      await this.fetchCaddieRestOnce(false);
+      this._scheduleNextCaddieRestPoll();
+    }, interval);
+  },
+
+  async fetchCaddieRestOnce(isManual = false) {
+    if (!this.tournamentSlug || this._rtdbTransportMode !== "caddie_rest") return false;
+    if (this._fetchingCaddieRestPromise) return this._fetchingCaddieRestPromise;
+
+    const cType = this.clientContext.caddieEntityType;
+    const cId = this.clientContext.caddieEntityId;
+    if ((cType !== "flight" && cType !== "match") || !cId) {
+      return this.fetchRtdbRestOnce(isManual);
+    }
+
+    const subName = cType === "flight" ? "flights" : "matches";
+    const slugAtFetch = this.tournamentSlug;
+
+    this._fetchingCaddieRestPromise = (async () => {
+      try {
+        const now = Date.now();
+        const shouldFetchSettings =
+          Boolean(isManual) ||
+          !this._caddieRestLastSettingsSyncAt ||
+          now - this._caddieRestLastSettingsSyncAt >= CADDIE_SETTINGS_REFRESH_MS;
+
+        const entityPath = `${this.rtdbPath}/tournaments/${slugAtFetch}/${subName}/${cId}`;
+        const controlPath = `${this.rtdbPath}/control/${slugAtFetch}`;
+        const settingsPath = `${this.rtdbPath}/tournaments/${slugAtFetch}/settings`;
+
+        const [entityVal, controlVal, settingsVal] = await Promise.all([
+          this._rtdbRestGet(entityPath, { requireAuth: false, timeoutMs: 8000 }),
+          this._rtdbRestGet(controlPath, { requireAuth: true, ensureAnonymous: false, timeoutMs: 6000 }).catch(() => null),
+          shouldFetchSettings
+            ? this._rtdbRestGet(settingsPath, { requireAuth: false, timeoutMs: 6000 }).catch(() => null)
+            : Promise.resolve(null)
+        ]);
+
+        if (this.tournamentSlug !== slugAtFetch || this._rtdbTransportMode !== "caddie_rest") {
+          return false;
+        }
+
+        this.lastRtdbError = "";
+        this._lastCaddieRestFetchAt = Date.now();
+        this.stats.lastSyncAt = Date.now();
+        this._bumpStats();
+        this._emitConnection({ connected: true, error: "" });
+
+        if (settingsVal && typeof settingsVal === "object") {
+          this._caddieRestLastSettingsSyncAt = Date.now();
+          this._applyNarrowRtdbSettingsUpdate(settingsVal);
+        }
+
+        this._applyNarrowRtdbEntityUpdate(subName, cId, entityVal, isManual);
+
+        if (controlVal && typeof controlVal === "object") {
+          this._applyRtdbControlPayload(controlVal);
+        }
+        return true;
+      } catch (err) {
+        const code = err?.rtdbRestCode || err?.code || err?.message || "RTDB_REST_ERROR";
+        this.lastRtdbError = code;
+        if (this._isRtdbFailoverError?.(err || code)) {
+          await this._tryAutoFailoverToFirestore?.(code);
+          return false;
+        }
+        this._emitConnection({ connected: navigator.onLine !== false, error: code });
+        return false;
+      } finally {
+        this._fetchingCaddieRestPromise = null;
+      }
+    })();
+
+    return this._fetchingCaddieRestPromise;
+  },
+
+  _attachRtdbCaddieRest(entityType, entityId) {
+    if (!entityId) return;
+    const subName = entityType === "flight" ? "flights" : "matches";
+    const targetKey = `${subName}/${entityId}`;
+
+    this._detachRtdbListenersOnly();
+    if (this._ecoPollTimer) {
+      clearTimeout(this._ecoPollTimer);
+      this._ecoPollTimer = null;
+    }
+    if (this._caddieRestPollTimer) {
+      clearTimeout(this._caddieRestPollTimer);
+      this._caddieRestPollTimer = null;
+    }
+
+    this._rtdbTransportMode = "caddie_rest";
+    this._rtdbNarrowTargetKey = targetKey;
+    this._caddieRestPausedByIdle = false;
+    this._caddieRestLastSettingsSyncAt = 0;
+    this._releaseRtdbSocketIfIdle?.();
+    this._emitConnection({ connected: navigator.onLine !== false, error: "" });
+
+    if (typeof document === "undefined" || !document.hidden) {
+      this.fetchCaddieRestOnce(false);
+      this._scheduleNextCaddieRestPoll();
+    }
+  },
+
+  _pauseRtdbSocketWhileHidden({ fromPageHide = false } = {}) {
+    if (this.mode !== "firebase" || !this.rtdb || typeof this.rtdb.goOffline !== "function") {
+      return false;
+    }
+    if (!this.rtdb.isSocketActive?.()) return false;
+    // Không ngắt khi đang có điểm trong offline queue cần gửi
+    if (typeof this.getOfflineQueueCount === "function" && this.getOfflineQueueCount() > 0) {
+      return false;
+    }
+    this._stopRtdbPresenceHeartbeat();
+    this._rtdbSocketOfflineByIdle = !fromPageHide;
+    return this.rtdb.goOffline();
+  },
+
+  _resumeRtdbSocketFromHidden() {
+    if (this.mode !== "firebase" || !this.tournamentSlug) return false;
+    if (!this._shouldUseRtdbWebSocket?.()) return false;
+    this._rtdbSocketOfflineByIdle = false;
+    if (this.rtdb && typeof this.rtdb.goOnline === "function") {
+      this.rtdb.goOnline();
+    }
+    if (this._shouldConnectRtdbControl()) {
+      this._writeRtdbPresenceSelf().catch(() => {});
+      this._startRtdbPresenceHeartbeat();
+    }
+    return true;
+  },
+
   _attachRtdbCaddieNarrow(entityType, entityId) {
+    if (!this.rtdbRef) {
+      this._ensureRtdbRefs?.();
+    }
     if (!this.rtdbRef || !entityId) return;
     const subName = entityType === "flight" ? "flights" : "matches";
     const targetKey = `${subName}/${entityId}`;
@@ -497,6 +837,10 @@ export const syncRtdbMixin = {
     if (this._ecoPollTimer) {
       clearTimeout(this._ecoPollTimer);
       this._ecoPollTimer = null;
+    }
+    if (this._caddieRestPollTimer) {
+      clearTimeout(this._caddieRestPollTimer);
+      this._caddieRestPollTimer = null;
     }
 
     this._rtdbTransportMode = "caddie_narrow";
@@ -530,27 +874,25 @@ export const syncRtdbMixin = {
       if (!rawSettings || typeof rawSettings !== "object") return;
       this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(rawSettings);
       this._bumpStats();
-      const base = this._serverConfirmedData || this._currentData || this.loadLocal();
-      if (!base) return;
-      const cloned = JSON.parse(JSON.stringify(base));
-      cloned.settings = { ...(cloned.settings || {}), ...rawSettings };
-      const normalized = this.normalizeTournament(cloned);
-      this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
-      this._checkEmbeddedEngineHint(normalized.settings);
-      const withQueue = this._applyOfflineQueueOverlay(normalized);
-      this.writeLocal(withQueue);
-      this._deliverData(withQueue);
+      this._applyNarrowRtdbSettingsUpdate(rawSettings);
     };
     this._rtdbSettingsRef.on("value", this._rtdbSettingsHandler, () => {});
     this._emitConnection({ connected: navigator.onLine !== false, error: "" });
   },
 
   _attachRtdbFullRealtime() {
+    if (!this.rtdbRef) {
+      this._ensureRtdbRefs?.();
+    }
     if (!this.rtdbRef) return;
     this._detachRtdbListenersOnly();
     if (this._ecoPollTimer) {
       clearTimeout(this._ecoPollTimer);
       this._ecoPollTimer = null;
+    }
+    if (this._caddieRestPollTimer) {
+      clearTimeout(this._caddieRestPollTimer);
+      this._caddieRestPollTimer = null;
     }
 
     this._rtdbTransportMode = "full_realtime";
@@ -606,8 +948,13 @@ export const syncRtdbMixin = {
       const alreadyEdgeRest = this._rtdbTransportMode === "edge_rest";
       if (!alreadyEdgeRest) {
         this._detachRtdbListenersOnly();
+        if (this._caddieRestPollTimer) {
+          clearTimeout(this._caddieRestPollTimer);
+          this._caddieRestPollTimer = null;
+        }
         this._rtdbTransportMode = "edge_rest";
         this._rtdbNarrowTargetKey = "";
+        this._releaseRtdbSocketIfIdle?.();
         this._emitConnection({ connected: navigator.onLine !== false, error: "" });
       }
       if (!document.hidden) {
@@ -619,7 +966,7 @@ export const syncRtdbMixin = {
       return;
     }
 
-    // 2. Caddie thường (chưa mở Admin): chỉ gắn listener hẹp vào đúng Flight / Trận đang nhập điểm
+    // 2. Caddie thường (chưa mở Admin):
     const cType = this.clientContext.caddieEntityType;
     const cId = this.clientContext.caddieEntityId;
     if (
@@ -631,6 +978,16 @@ export const syncRtdbMixin = {
       this._currentData
     ) {
       const nextTargetKey = `${cType === "flight" ? "flights" : "matches"}/${cId}`;
+      // 2a. Ưu tiên tuyệt đối Zero-WebSocket HTTP REST (`caddie_rest` = 0 kết nối đồng thời!)
+      if (this._isCaddieRestMode()) {
+        if (this._rtdbTransportMode === "caddie_rest" && this._rtdbNarrowTargetKey === nextTargetKey) {
+          return;
+        }
+        this._attachRtdbCaddieRest(cType, cId);
+        return;
+      }
+
+      // 2b. Fallback nhánh hẹp WebSocket (chỉ khi bật ?rtdb=ws hoặc môi trường test không mock REST)
       if (this._rtdbTransportMode === "caddie_narrow" && this._rtdbNarrowTargetKey === nextTargetKey) {
         return;
       }
@@ -638,7 +995,17 @@ export const syncRtdbMixin = {
       return;
     }
 
-    // 3. Admin / BTC hoặc Caddie chưa có bản cục bộ: gắn Full Realtime RTDB (chỉ 1–5 máy BTC)
+    // Nếu Caddie vào chế độ REST nhưng chưa có dữ liệu cục bộ -> tải 1 lần bằng HTTP REST thay vì mở Full Realtime WS!
+    if (this._isCaddieRestMode()) {
+      this._detachRtdbListenersOnly();
+      this._rtdbTransportMode = "caddie_rest";
+      this._rtdbNarrowTargetKey = "";
+      this._releaseRtdbSocketIfIdle?.();
+      this.fetchRtdbRestOnce(false);
+      return;
+    }
+
+    // 3. Admin / BTC (chỉ 1–5 máy BTC): gắn Full Realtime RTDB
     if (this._rtdbTransportMode === "full_realtime" && this._rtdbValueHandler) {
       return;
     }

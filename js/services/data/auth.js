@@ -99,6 +99,7 @@ export const authMixin = {
         if (verified) {
           this.clientContext.adminUnlocked = true;
           if (this.tournamentSlug) {
+            this._syncRtdbAuthUpgrade?.();
             this._loadAdminPinVaultIfUnlocked().catch(() => {});
           }
         }
@@ -115,7 +116,19 @@ export const authMixin = {
     const preferRtdb = this.getEffectiveEngine() === "rtdb";
 
     // 1. Ưu tiên kiểm tra `system_admins/{uid}` trên RTDB trước (0 lượt đọc Firestore khi chạy RTDB!)
-    if (preferRtdb && this.rtdb) {
+    // Dùng REST nếu WebSocket chưa mở để không mở kết nối thừa ở Trang chủ / Dashboard
+    if (preferRtdb && this._canUseAuthenticatedRtdbRest?.() && !this.rtdb?.isSocketActive?.()) {
+      try {
+        const val = await this._rtdbRestGet(
+          `${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`,
+          { requireAuth: true, timeoutMs: 6000 }
+        );
+        this._bumpStats();
+        if (val !== null && val !== undefined) {
+          return true;
+        }
+      } catch (e) {}
+    } else if (preferRtdb && this.rtdb) {
       try {
         const rtdbSnap = await this.rtdb
           .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
@@ -384,10 +397,18 @@ export const authMixin = {
     this.authStatus.isSystemAdmin = false;
     this.clientContext.adminUnlocked = false;
     this._privateVaultCache = null;
+    this._lastRtdbIdToken = "";
+    this._stopRtdbPresenceWatch?.();
+    this._stopRtdbControlChannel?.();
+    this._detachRtdbListenersOnly?.();
+    this._releaseRtdbSocketIfIdle?.();
     if (this.mode === "firebase" && this.auth && this.auth.currentUser && !this.auth.currentUser.isAnonymous) {
       try {
         await this.auth.signOut();
       } catch (e) {}
+    }
+    if (this.tournamentSlug && this.engine === "rtdb") {
+      this._refreshRtdbTransport?.();
     }
   }
 };

@@ -382,22 +382,33 @@ export const adminToolsMixin = {
     const total = Number(p.total) || 0;
     const caddie = Number(p.caddie) || 0;
     const admin = Number(p.admin) || 0;
+    const hasWsField = typeof p.wsTotal === "number";
+    const wsTotal = hasWsField ? Math.max(0, Number(p.wsTotal) || 0) : total;
+    const restCaddie = Math.max(0, Number(p.restCaddie) || 0);
+    const peakWs = Math.max(wsTotal, Number(hasWsField ? p.peakWsTotal : p.peakTotal) || 0);
+    const loadRef = Math.max(wsTotal, peakWs);
 
     let styleCls = "border-emerald-300 bg-emerald-50 text-emerald-900";
     let dotCls = "bg-emerald-500 live-dot";
     let warnSuffix = "";
-    if (total >= 80) {
+    if (loadRef >= 80) {
       styleCls = "border-rose-400 bg-rose-50 text-rose-900";
       dotCls = "bg-rose-500 animate-pulse";
       warnSuffix = " • Gần trần";
-    } else if (total >= 60) {
+    } else if (loadRef >= 60) {
       styleCls = "border-amber-400 bg-amber-50 text-amber-950";
       dotCls = "bg-amber-500 live-dot";
     }
 
+    const peakTag = peakWs > wsTotal ? ` (Đỉnh ${peakWs})` : "";
+    const labelText =
+      restCaddie > 0
+        ? `${wsTotal}/100 WS${peakTag} • ${caddie} Caddie`
+        : `${wsTotal}/100 RTDB${peakTag}${warnSuffix}`;
+
     pill.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums border transition hover:brightness-95 active:scale-95 ${styleCls}`;
-    pill.title = `Kết nối RTDB trực tiếp: ${total}/100 (Caddie: ${caddie} • Admin: ${admin}) • Khán giả qua Edge/REST = 0 kết nối. Bấm để mở chuyển đổi DB.`;
-    pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span><span>${total}/100 RTDB${warnSuffix}</span>`;
+    pill.title = `WebSocket RTDB thực tế: ${wsTotal}/100 (Đỉnh phiên: ${peakWs}/100) • Caddie HTTP REST (0 WS): ${restCaddie} • Tổng Caddie: ${caddie} • Admin: ${admin} • Khán giả qua Edge/REST = 0 WS. Bấm để mở chuyển đổi DB.`;
+    pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span><span>${escapeHtml(labelText)}</span>`;
   },
 
   renderEngineControlUI(app) {
@@ -469,15 +480,23 @@ export const adminToolsMixin = {
     const rtdbModeLabel =
       DataService._rtdbTransportMode === "edge_rest"
         ? "Khán giả: Edge/REST (0 WebSocket)"
-        : DataService._rtdbTransportMode === "caddie_narrow"
-          ? "Caddie: Nhánh hẹp (-95% băng thông)"
-          : "Admin: Realtime trực tiếp";
+        : DataService._rtdbTransportMode === "caddie_rest"
+          ? "Caddie: HTTP REST (0 WebSocket)"
+          : DataService._rtdbTransportMode === "caddie_narrow"
+            ? "Caddie: Nhánh hẹp (-95% băng thông)"
+            : "Admin: Realtime trực tiếp";
 
     const presence = DataService.presenceStats || { supported: true, total: 0, caddie: 0, admin: 0 };
+    const wsNow = typeof presence.wsTotal === "number" ? presence.wsTotal : Number(presence.total) || 0;
+    const wsPeak = Math.max(
+      wsNow,
+      Number(typeof presence.wsTotal === "number" ? presence.peakWsTotal : presence.peakTotal) || 0
+    );
+    const restCaddieNow = Math.max(0, Number(presence.restCaddie) || 0);
     const presenceLineHtml =
       DataService.mode === "firebase" && DataService.isRtdbConfigured()
         ? presence.supported
-          ? `<div class="text-[11px] font-bold ${presence.total >= 80 ? "text-rose-700" : presence.total >= 60 ? "text-amber-800" : "text-sky-900"}">📡 Kết nối RTDB trực tiếp: <strong class="tabular-nums">${presence.total}/100</strong> (Caddie: ${presence.caddie} • Admin: ${presence.admin})</div>`
+          ? `<div class="text-[11px] font-bold ${wsPeak >= 80 ? "text-rose-700" : wsPeak >= 60 ? "text-amber-800" : "text-sky-900"}">📡 WebSocket RTDB: <strong class="tabular-nums">${wsNow}/100</strong> (Đỉnh: <strong class="tabular-nums">${wsPeak}/100</strong>) • Caddie REST (0 WS): <strong>${restCaddieNow}</strong> • Admin: <strong>${presence.admin}</strong></div>`
           : `<div class="text-[11px] text-slate-600">📡 Bộ đếm kết nối RTDB: <em>cần Publish file <code>database.rules.json</code> mới</em></div>`
         : "";
 
@@ -514,7 +533,7 @@ export const adminToolsMixin = {
           </div>
           ${presenceLineHtml}
           <p class="text-[11px] leading-relaxed text-sky-900/90">
-            Không giới hạn lượt đọc/ngày • Khán giả đi qua Cloudflare Edge / REST HTTP (<strong>0 kết nối đồng thời</strong>) • Caddie chỉ tải nhánh Flight/Trận của mình. <strong>Cloud Firestore</strong> luôn sẵn sàng chuyển nóng dự phòng 1-click khi cần.
+            Không giới hạn lượt đọc/ngày • Khán giả qua Cloudflare Edge/REST và <strong>Caddie qua HTTP REST (0 WebSocket đồng thời!)</strong> • Chỉ máy Admin giữ WebSocket trực tiếp. <strong>Cloud Firestore</strong> luôn sẵn sàng chuyển nóng dự phòng 1-click khi cần.
           </p>
         </div>
       `;
@@ -584,8 +603,8 @@ export const adminToolsMixin = {
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center text-[11px]">
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
-            <div class="text-slate-500 font-semibold">Peak RTDB</div>
-            <div class="font-black text-slate-900 tabular-nums text-xs">${report ? `${report.connections.peakTotal}/${report.connections.sparkLimit}` : `${presence.total}/100`}</div>
+            <div class="text-slate-500 font-semibold">Peak RTDB (WS)</div>
+            <div class="font-black text-slate-900 tabular-nums text-xs">${report ? `${report.connections.peakWsTotal}/${report.connections.sparkLimit}` : `${wsPeak}/100`}</div>
           </div>
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
             <div class="text-slate-500 font-semibold">Băng thông RTDB</div>

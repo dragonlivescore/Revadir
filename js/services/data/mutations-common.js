@@ -327,17 +327,39 @@ export const mutationsCommonMixin = {
     const exec = (factory) =>
       useOfflineGuard ? this._runRemoteWriteWithOfflineGuard(factory) : Promise.resolve().then(factory);
 
-    if (this.engine === "rtdb" && this.rtdbRef) {
-      await exec(() => this.rtdbRef.update(rtdbUpdates));
-      this.stats.rtdbWrites++;
-      this.stats.rtdbBytesWritten =
-        (this.stats.rtdbBytesWritten || 0) + estimatePayloadBytes(rtdbUpdates);
-      if (this.standbyState && this.standbyState.targetEngine === "firestore") {
-        this.standbyState.inSync = false;
-        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+    if (this.engine === "rtdb") {
+      if (this._isCaddieRestMode?.()) {
+        await exec(() =>
+          this._rtdbRestPatch(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`, rtdbUpdates, {
+            requireAuth: true,
+            silent: true,
+            timeoutMs: 8000
+          })
+        );
+        this.stats.rtdbWrites++;
+        if (this.standbyState && this.standbyState.targetEngine === "firestore") {
+          this.standbyState.inSync = false;
+          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+        }
+        this._bumpStats();
+        return "rtdb_rest";
       }
-      this._bumpStats();
-      return "rtdb";
+
+      if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
+        this._ensureRtdbRefs?.();
+      }
+      if (this.rtdbRef) {
+        await exec(() => this.rtdbRef.update(rtdbUpdates));
+        this.stats.rtdbWrites++;
+        this.stats.rtdbBytesWritten =
+          (this.stats.rtdbBytesWritten || 0) + estimatePayloadBytes(rtdbUpdates);
+        if (this.standbyState && this.standbyState.targetEngine === "firestore") {
+          this.standbyState.inSync = false;
+          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+        }
+        this._bumpStats();
+        return "rtdb";
+      }
     }
 
     if (this.storageLayout === "sharded_v2" && this.docRef) {
@@ -429,7 +451,7 @@ export const mutationsCommonMixin = {
         useOfflineGuard: false
       });
 
-      if (this.rtdbControlRef) {
+      if (isAdminActor && this.rtdbControlRef) {
         this.rtdbControlRef
           .update({
             [`${controlMapKey}/${entityId}`]: {
@@ -474,6 +496,9 @@ export const mutationsCommonMixin = {
         }
       });
 
+      if (this.engine === "rtdb") {
+        if (!this.rtdbRef) this._ensureRtdbRefs?.();
+      }
       if (this.engine === "rtdb" && this.rtdbRef) {
         await this.rtdbRef.update(rtdbUpdates);
         this.stats.rtdbWrites++;
@@ -541,6 +566,9 @@ export const mutationsCommonMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "rtdb" && !this.rtdbRef) {
+        this._ensureRtdbRefs?.();
+      }
       if (this.engine === "rtdb" && this.rtdbRef) {
         await this.rtdbRef.update(rtdbUpdates);
         this.stats.rtdbWrites++;
@@ -612,6 +640,9 @@ export const mutationsCommonMixin = {
         rtdbUpdates[`flights/${id}/updatedAt`] = now;
       });
 
+      if (this.engine === "rtdb" && !this.rtdbRef) {
+        this._ensureRtdbRefs?.();
+      }
       if (this.engine === "rtdb" && this.rtdbRef) {
         await this.rtdbRef.update(rtdbUpdates);
         this.stats.rtdbWrites++;

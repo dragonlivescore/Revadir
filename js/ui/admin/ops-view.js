@@ -402,10 +402,17 @@ export const adminOpsMixin = {
                 <div class="font-extrabold text-slate-900 mt-0.5">${escapeHtml(connection.engineLabel)} • ${escapeHtml(connection.storageLayoutLabel)}</div>
               </div>
               <div class="rounded-xl bg-slate-50 p-2.5">
-                <div class="text-[10px] font-bold text-slate-400 uppercase">Kết nối RTDB</div>
+                <div class="text-[10px] font-bold text-slate-400 uppercase">WebSocket RTDB (Đỉnh)</div>
                 <div class="font-extrabold text-slate-900 mt-0.5 tabular-nums">${
-                  presence.totalRtdbConnections === null ? UNKNOWN_LABEL : `${presence.totalRtdbConnections}/100`
+                  presence.wsConnections === null
+                    ? UNKNOWN_LABEL
+                    : `${presence.wsConnections}/100 (Đỉnh ${presence.peakWsConnections ?? presence.wsConnections})`
                 }</div>
+                ${
+                  (presence.restCaddieCount || 0) > 0
+                    ? `<div class="text-[10px] text-emerald-700 font-bold tabular-nums">Caddie REST (0 WS): ${presence.restCaddieCount}</div>`
+                    : ""
+                }
               </div>
               <div class="rounded-xl bg-slate-50 p-2.5">
                 <div class="text-[10px] font-bold text-slate-400 uppercase">Dữ liệu giải cập nhật cuối</div>

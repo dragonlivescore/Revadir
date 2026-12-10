@@ -82,7 +82,26 @@ export const pinMixin = {
         }
       };
 
+      const useRtdbRest = this._canUseAuthenticatedRtdbRest?.() && !this.rtdb?.isSocketActive?.();
+
       const lookupRtdbClaim = async () => {
+        if (useRtdbRest) {
+          try {
+            const val = await this._rtdbRestGet(`${this.rtdbPath}/pin_claims/${slug}/${pinHash}`, {
+              requireAuth: true,
+              timeoutMs: 8000
+            });
+            this._bumpStats();
+            return val && typeof val === "object" ? val : null;
+          } catch (err) {
+            rtdbLookupError = {
+              code: String(err?.code || "RTDB_ERR"),
+              message: String(err?.message || "")
+            };
+            log.warn("RTDB REST pin_claims lookup error", { details: rtdbLookupError });
+            return null;
+          }
+        }
         if (!this.rtdb) return null;
         try {
           const snap = await this.rtdb.ref(`${this.rtdbPath}/pin_claims/${slug}/${pinHash}`).get();
@@ -167,6 +186,21 @@ export const pinMixin = {
         };
 
         const writeRtdbSession = async () => {
+          if (useRtdbRest) {
+            try {
+              await this._rtdbRestPut(`${this.rtdbPath}/caddie_sessions/${slug}/${authUser.uid}`, sessionDoc, {
+                requireAuth: true,
+                silent: true,
+                timeoutMs: 8000
+              });
+              this.stats.rtdbWrites++;
+              this._bumpStats();
+            } catch (e) {
+              rtdbSessionErr = { code: String(e?.code || "RTDB_SESSION_ERR"), message: String(e?.message || "") };
+              log.warn("RTDB REST caddie_session write error", { details: rtdbSessionErr });
+            }
+            return;
+          }
           if (!this.rtdb) return;
           try {
             await this.rtdb
@@ -182,7 +216,8 @@ export const pinMixin = {
 
         // Ghi phiên lên engine đang hoạt động trước (await để phát hiện lỗi ngay);
         // engine còn lại ghi nền không await để loại bỏ độ trễ nối tiếp.
-        if (this.engine === "rtdb" && this.rtdb) {
+        const hasRtdbTarget = Boolean(useRtdbRest || this.rtdb);
+        if (this.engine === "rtdb" && hasRtdbTarget) {
           await writeRtdbSession();
           if (this.db) {
             writeFirestoreSession().catch((e) => {
@@ -191,12 +226,12 @@ export const pinMixin = {
           }
         } else if (this.db) {
           await writeFirestoreSession();
-          if (this.rtdb) {
+          if (hasRtdbTarget) {
             writeRtdbSession().catch((e) => {
               log.warn("RTDB background caddie_session write error", { details: { code: e?.code || "", message: e?.message || "" } });
             });
           }
-        } else if (this.rtdb) {
+        } else if (hasRtdbTarget) {
           await writeRtdbSession();
         }
 
@@ -204,7 +239,7 @@ export const pinMixin = {
         if (!this.authStatus.isSystemAdmin) {
           const activeErr =
             this.engine === "rtdb"
-              ? this.rtdb
+              ? hasRtdbTarget
                 ? rtdbSessionErr
                 : fsSessionErr
               : this.db
@@ -231,6 +266,8 @@ export const pinMixin = {
 
         if (claim.role === "admin") {
           this.clientContext.adminUnlocked = true;
+          this._ensureRtdbSocketOnline?.();
+          this._ensureRtdbRefs?.();
           await this._loadAdminPinVaultIfUnlocked();
           return { ok: true, role: "admin" };
         }

@@ -515,7 +515,7 @@ export const mutationsMatchMixin = {
         );
         this._clearOfflineQueueEntry(holeDedupKey);
       } catch (err) {
-        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && this.rtdbRef) {
+        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && (this.rtdbRef || this.isRtdbConfigured())) {
           const switched = await this._tryAutoFailoverToRtdb();
           if (switched) {
             await this._writeMatchHoleRemote(

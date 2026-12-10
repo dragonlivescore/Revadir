@@ -56,6 +56,9 @@ export const syncEngineSwitchMixin = {
 
   async _readEngineSnapshotRaw(targetEngine) {
     if (targetEngine === "rtdb") {
+      if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
+        this._ensureRtdbRefs?.();
+      }
       const ref =
         this.rtdbRef ||
         (this.rtdb && this.tournamentSlug

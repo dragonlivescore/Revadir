@@ -411,7 +411,12 @@ export const portalIndexMixin = {
 
     if (this.mode === "firebase") {
       const preferRtdb = this.getEffectiveEngine() === "rtdb";
-      const useRtdbRest = !isAdminViewer;
+      const realAdapterIdle =
+        typeof this.rtdb?.isSocketStarted === "function" &&
+        !this.rtdb.isSocketStarted() &&
+        Boolean(this.getRtdbDatabaseUrl()) &&
+        typeof fetch === "function";
+      const useRtdbRest = !isAdminViewer || realAdapterIdle;
 
       const primaryRes = preferRtdb
         ? await this._readRtdbIndexNode({ useRest: useRtdbRest })

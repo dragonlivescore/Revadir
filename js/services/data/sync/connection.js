@@ -20,6 +20,88 @@ export const syncConnectionMixin = {
     }
   },
 
+  _shouldUseRtdbWebSocket() {
+    if (this.mode !== "firebase" || !this.isRtdbConfigured()) return false;
+    if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) return true;
+    // Caddie chỉ dùng WebSocket fallback khi môi trường không hỗ trợ REST có auth (VD: unit test giả lập hoặc ?rtdb=ws)
+    if (this.clientContext.view === "caddie" && !this._isCaddieRestMode()) {
+      return true;
+    }
+    return false;
+  },
+
+  _ensureRtdbRefs() {
+    if (!this.rtdb || !this.tournamentSlug) return false;
+    const cleanSlug = this.tournamentSlug;
+    if (!this.rtdbRef) {
+      this.rtdbRef = this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`);
+    }
+    if (!this.rtdbControlRef) {
+      this.rtdbControlRef = this.rtdb.ref(`${this.rtdbPath}/control/${cleanSlug}`);
+    }
+    if (!this.rtdbBackupRef) {
+      this.rtdbBackupRef = this.rtdb.ref(`${this.rtdbPath}/tournament_backups/${cleanSlug}`);
+    }
+    if (!this.rtdbAuditRef) {
+      this.rtdbAuditRef = this.rtdb.ref(`${this.rtdbPath}/audit_logs/${cleanSlug}`);
+    }
+    if (!this.rtdbConnectedRef) {
+      this.rtdbConnectedRef = this.rtdb.ref(".info/connected");
+    }
+    if (!this.rtdbServerOffsetRef) {
+      this.rtdbServerOffsetRef = this.rtdb.ref(".info/serverTimeOffset");
+    }
+    return true;
+  },
+
+  _clearRtdbRefs() {
+    this.rtdbRef = null;
+    this.rtdbControlRef = null;
+    this.rtdbBackupRef = null;
+    this.rtdbAuditRef = null;
+    this.rtdbConnectedRef = null;
+    this.rtdbServerOffsetRef = null;
+  },
+
+  _ensureRtdbSocketOnline() {
+    if (this.rtdb && typeof this.rtdb.goOnline === "function") {
+      this.rtdb.goOnline();
+    }
+    this._rtdbSocketOfflineByIdle = false;
+  },
+
+  _releaseRtdbSocketIfIdle() {
+    if (this._rtdbHiddenOfflineTimer) {
+      clearTimeout(this._rtdbHiddenOfflineTimer);
+      this._rtdbHiddenOfflineTimer = null;
+    }
+    this._rtdbSocketOfflineByIdle = false;
+    if (this.rtdb && typeof this.rtdb.goOffline === "function") {
+      if (typeof this.rtdb.isSocketActive === "function" && !this.rtdb.isSocketActive()) {
+        return false;
+      }
+      return this.rtdb.goOffline();
+    }
+    return false;
+  },
+
+  _syncRtdbAuthUpgrade() {
+    if (this.mode !== "firebase" || !this.tournamentSlug) return;
+    if (this._shouldUseRtdbWebSocket()) {
+      this._ensureRtdbSocketOnline();
+      this._ensureRtdbRefs();
+      if (this._shouldConnectRtdbControl()) {
+        this._startRtdbControlChannel();
+      }
+      if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) {
+        this._startRtdbPresenceWatch();
+      }
+      if (this.engine === "rtdb") {
+        this._refreshRtdbTransport();
+      }
+    }
+  },
+
   disconnectTournament() {
     this._teardownActiveTransport();
     this._stopRtdbControlChannel();
@@ -28,12 +110,14 @@ export const syncConnectionMixin = {
       clearTimeout(this._offlineFlushTimer);
       this._offlineFlushTimer = null;
     }
+    if (this._rtdbPresenceExpiryTimer) {
+      clearInterval(this._rtdbPresenceExpiryTimer);
+      this._rtdbPresenceExpiryTimer = null;
+    }
     this.tournamentSlug = "";
     this.docRef = null;
-    this.rtdbRef = null;
-    this.rtdbControlRef = null;
-    this.rtdbBackupRef = null;
-    this.rtdbAuditRef = null;
+    this._clearRtdbRefs();
+    this._releaseRtdbSocketIfIdle();
     this._currentData = null;
     this._serverConfirmedData = null;
     this._privateVaultCache = null;
@@ -51,12 +135,17 @@ export const syncConnectionMixin = {
     this._notFoundEmitted = false;
     this._lastFirestoreFetchAt = 0;
     this._lastRtdbRestFetchAt = 0;
+    this._lastCaddieRestFetchAt = 0;
+    this._fetchingCaddieRestPromise = null;
+    this._caddieRestPausedByIdle = false;
+    this._caddieRestLastSettingsSyncAt = 0;
     this._lastControlUpdatedAt = 0;
     this._lastLockControlAt = 0;
     this._ecoPausedByIdle = false;
     this.rtdbControlOk = false;
     this._rtdbTransportMode = "";
     this._rtdbNarrowTargetKey = "";
+    this._lastRtdbPresenceRaw = null;
     this._lastSeenPresenceByEntity = {};
     this._failoverInFlight = false;
     this.presenceStats = {
@@ -64,9 +153,15 @@ export const syncConnectionMixin = {
       total: 0,
       caddie: 0,
       admin: 0,
+      wsTotal: 0,
+      wsCaddie: 0,
+      wsAdmin: 0,
+      restCaddie: 0,
       peakTotal: 0,
       peakCaddie: 0,
       peakAdmin: 0,
+      peakWsTotal: 0,
+      peakWsAt: 0,
       peakAt: 0,
       updatedAt: 0,
       sessions: []
@@ -192,13 +287,13 @@ export const syncConnectionMixin = {
       if (this.db) {
         this.docRef = this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug);
       }
-      if (this.rtdb) {
-        this.rtdbRef = this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`);
-        this.rtdbControlRef = this.rtdb.ref(`${this.rtdbPath}/control/${cleanSlug}`);
-        this.rtdbBackupRef = this.rtdb.ref(`${this.rtdbPath}/tournament_backups/${cleanSlug}`);
-        this.rtdbAuditRef = this.rtdb.ref(`${this.rtdbPath}/audit_logs/${cleanSlug}`);
-        this.rtdbConnectedRef = this.rtdb.ref(".info/connected");
-        this.rtdbServerOffsetRef = this.rtdb.ref(".info/serverTimeOffset");
+      // CHỈ khởi tạo RTDB ref (và WebSocket SDK) cho Admin/BTC hoặc fallback WS;
+      // Khán giả & Caddie HTTP REST tuyệt đối không gọi rtdb.ref() để giữ 0 kết nối WebSocket!
+      if (this._shouldUseRtdbWebSocket()) {
+        this._ensureRtdbSocketOnline();
+        this._ensureRtdbRefs();
+      } else {
+        this._releaseRtdbSocketIfIdle();
       }
 
       this._emitConnection({ connected: navigator.onLine !== false });
@@ -263,6 +358,12 @@ export const syncConnectionMixin = {
     this.clientContext = { ...this.clientContext, ...partial };
 
     if (this.mode === "firebase" && this.tournamentSlug) {
+      const needsWs = this._shouldUseRtdbWebSocket();
+      if (needsWs) {
+        this._ensureRtdbSocketOnline();
+        this._ensureRtdbRefs();
+      }
+
       if (this._shouldConnectRtdbControl()) {
         this._startRtdbControlChannel();
       } else {
@@ -302,6 +403,10 @@ export const syncConnectionMixin = {
       } else if (this.engine === "firestore" && (prevView !== this.clientContext.view || prevTv !== this.clientContext.tvMode)) {
         this._refreshFirestoreTransport();
       }
+
+      if (!needsWs) {
+        this._releaseRtdbSocketIfIdle();
+      }
     }
   },
 
@@ -312,10 +417,19 @@ export const syncConnectionMixin = {
       clearTimeout(this._ecoPollTimer);
       this._ecoPollTimer = null;
     }
+    if (this._caddieRestPollTimer) {
+      clearTimeout(this._caddieRestPollTimer);
+      this._caddieRestPollTimer = null;
+    }
     if (this._hiddenDetachTimer) {
       clearTimeout(this._hiddenDetachTimer);
       this._hiddenDetachTimer = null;
     }
+    if (this._rtdbHiddenOfflineTimer) {
+      clearTimeout(this._rtdbHiddenOfflineTimer);
+      this._rtdbHiddenOfflineTimer = null;
+    }
+    this._caddieRestPausedByIdle = false;
   },
 
   _activateEngine(targetEngine) {
@@ -339,7 +453,7 @@ export const syncConnectionMixin = {
     try {
       if (checkedEngine === "firestore" && this.isRtdbConfigured()) {
         let val = null;
-        if (this._isPublicRtdbViewer()) {
+        if (this._isPublicRtdbViewer() || this._isCaddieRestMode() || !this.rtdbRef) {
           const baseUrl = this.getRtdbDatabaseUrl();
           if (baseUrl) {
             const resp = await fetch(

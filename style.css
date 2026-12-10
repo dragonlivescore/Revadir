@@ -65,6 +65,14 @@ body {
   box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 0 0 1.5px rgba(52, 211, 153, 0.45);
 }
 
+.club-logo-on-dark {
+  filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 6px rgba(255, 255, 255, 0.42)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+}
+
+.tournament-logo-on-dark {
+  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.92)) drop-shadow(0 0 8px rgba(255, 255, 255, 0.35)) drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+}
+
 .dragon-corner-credit {
   background: rgba(6, 20, 17, 0.78);
   color: rgba(226, 232, 240, 0.92);
@@ -645,6 +653,15 @@ body.tv-mode .tv-team-scroll-viewport {
   min-height: 0 !important;
   overflow-y: hidden !important;
   overflow-x: hidden !important;
+}
+
+body:not(.tv-mode) td.lb-sort-col {
+  background-color: rgb(255 251 235 / 0.75);
+}
+
+body:not(.tv-mode) th.lb-sort-col {
+  background-color: rgb(254 243 199 / 0.9);
+  color: #92400e;
 }
 
 body.tv-mode .stroke-mobile-list {

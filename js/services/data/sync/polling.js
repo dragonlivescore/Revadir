@@ -9,6 +9,7 @@ import {
   ECO_DEEP_IDLE_PAUSE_MS,
   VISIBILITY_RESUME_GAP_MS,
   REALTIME_HIDDEN_DETACH_MS,
+  RTDB_HIDDEN_OFFLINE_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
   hasValidTournamentPayload
 } from "../constants.js";
@@ -28,6 +29,7 @@ export const syncPollingMixin = {
     const markActive = () => {
       if (!this.tournamentSlug) return;
       const wasPaused = this._ecoPausedByIdle;
+      const wasCaddiePaused = this._caddieRestPausedByIdle;
       this._lastUserActivityAt = Date.now();
       if (wasPaused && this._isEcoPollingActive()) {
         this._ecoPausedByIdle = false;
@@ -35,6 +37,13 @@ export const syncPollingMixin = {
         if (!document.hidden && this.clientContext.view !== "caddie") {
           this._pollActiveEngineOnce(false);
           this._scheduleNextEcoPoll();
+        }
+      }
+      if (wasCaddiePaused && this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
+        this._caddieRestPausedByIdle = false;
+        if (!document.hidden) {
+          this.fetchCaddieRestOnce?.(false);
+          this._scheduleNextCaddieRestPoll?.();
         }
       }
     };
@@ -51,6 +60,10 @@ export const syncPollingMixin = {
           clearTimeout(this._ecoPollTimer);
           this._ecoPollTimer = null;
         }
+        if (this._caddieRestPollTimer) {
+          clearTimeout(this._caddieRestPollTimer);
+          this._caddieRestPollTimer = null;
+        }
         if (this.engine === "firestore" && this.firestoreSyncMode === "realtime") {
           clearTimeout(this._hiddenDetachTimer);
           this._hiddenDetachTimer = setTimeout(() => {
@@ -58,12 +71,29 @@ export const syncPollingMixin = {
               this._detachFirestoreListenersOnly();
             }
           }, REALTIME_HIDDEN_DETACH_MS);
+        } else if (this._shouldUseRtdbWebSocket?.() && this.rtdb?.isSocketActive?.()) {
+          // Ngắt WebSocket RTDB khi tab Admin/WS bị ẩn lâu (>45s) để giải phóng slot kết nối ngay
+          clearTimeout(this._rtdbHiddenOfflineTimer);
+          this._rtdbHiddenOfflineTimer = setTimeout(() => {
+            this._rtdbHiddenOfflineTimer = null;
+            if (document.hidden) {
+              this._pauseRtdbSocketWhileHidden?.({ fromPageHide: false });
+            }
+          }, RTDB_HIDDEN_OFFLINE_MS);
         }
       } else {
         clearTimeout(this._hiddenDetachTimer);
         this._hiddenDetachTimer = null;
+        clearTimeout(this._rtdbHiddenOfflineTimer);
+        this._rtdbHiddenOfflineTimer = null;
         this._lastUserActivityAt = Date.now();
         this._ecoPausedByIdle = false;
+        this._caddieRestPausedByIdle = false;
+
+        if (this._rtdbSocketOfflineByIdle) {
+          this._resumeRtdbSocketFromHidden?.();
+        }
+
         this.flushOfflineQueue();
         this.flushPendingAuditEvents?.().catch(() => {});
 
@@ -84,16 +114,52 @@ export const syncPollingMixin = {
             this.fetchRtdbRestOnce(false);
           }
           this._scheduleNextEcoPoll();
+        } else if (this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
+          const elapsed = Date.now() - (Number(this._lastCaddieRestFetchAt) || 0);
+          if (elapsed >= VISIBILITY_RESUME_GAP_MS) {
+            this.fetchCaddieRestOnce?.(false);
+          }
+          this._scheduleNextCaddieRestPoll?.();
+          this._writeRtdbPresenceSelf?.().catch(() => {});
+          this._startRtdbPresenceHeartbeat?.();
         }
+      }
+    });
+
+    window.addEventListener("pagehide", () => {
+      if (this.mode !== "firebase" || !this.tournamentSlug) return;
+      if (this._rtdbTransportMode === "caddie_rest" && this._rtdbPresenceRestPath) {
+        this._unregisterRtdbPresence?.({ keepalive: true });
+      } else if (this.rtdb?.isSocketActive?.()) {
+        // Giải phóng WebSocket ngay lập tức khi đóng tab / vào bfcache (tránh giữ socket bóng 30–60s!)
+        this._pauseRtdbSocketWhileHidden?.({ fromPageHide: true });
+      }
+    });
+
+    window.addEventListener("pageshow", (evt) => {
+      if (!evt?.persisted || this.mode !== "firebase" || !this.tournamentSlug) return;
+      if (this._shouldUseRtdbWebSocket?.()) {
+        this._resumeRtdbSocketFromHidden?.();
+      } else if (this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
+        this._registerRtdbPresence?.();
+        this.fetchCaddieRestOnce?.(false);
+        this._scheduleNextCaddieRestPoll?.();
       }
     });
 
     window.addEventListener("online", () => {
       if (this.mode === "firebase" && this.tournamentSlug) {
         this._emitConnection({ connected: true });
+        if (this._rtdbSocketOfflineByIdle && !document.hidden) {
+          this._resumeRtdbSocketFromHidden?.();
+        }
         this.flushOfflineQueue();
         this.flushPendingAuditEvents?.().catch(() => {});
-        if (!document.hidden && this.clientContext.view !== "caddie") {
+        if (!document.hidden && this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
+          this.fetchCaddieRestOnce?.(false);
+          this._scheduleNextCaddieRestPoll?.();
+          this._writeRtdbPresenceSelf?.().catch(() => {});
+        } else if (!document.hidden && this.clientContext.view !== "caddie") {
           if (this.engine === "firestore") {
             this.fetchFirestoreOnce(false);
             if (this.firestoreSyncMode === "eco") this._scheduleNextEcoPoll();
@@ -182,6 +248,13 @@ export const syncPollingMixin = {
       if (this._isPublicRtdbViewer()) {
         const ok = await this.fetchRtdbRestOnce(true);
         this._scheduleNextEcoPoll();
+        return { ok, throttled: false, error: this.lastRtdbError };
+      }
+
+      // Caddie HTTP REST (0 WebSocket): làm mới đúng Flight/Trận + settings + control qua HTTP
+      if (this._rtdbTransportMode === "caddie_rest") {
+        const ok = await this.fetchCaddieRestOnce(true);
+        this._scheduleNextCaddieRestPoll?.();
         return { ok, throttled: false, error: this.lastRtdbError };
       }
 

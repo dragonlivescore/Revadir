@@ -64,7 +64,7 @@ export const ENGINE_MIRROR_MATRIX = Object.freeze([
     primaryEngine: "rtdb",
     standbyEngine: "none",
     syncPolicy: "rtdb_only",
-    note: "Chỉ Caddie/Admin giữ kênh RTDB (khán giả dùng Edge/REST = 0 kết nối đồng thời)."
+    note: "Chỉ Admin giữ WebSocket RTDB (1–5 máy); Khán giả & Caddie dùng HTTP REST (0 kết nối đồng thời)."
   })
 ]);
 
@@ -423,6 +423,13 @@ export function buildEngineTelemetryReport(input = {}) {
   const peakTotal = Math.max(currentTotal, Number(presenceStats.peakTotal) || 0);
   const peakCaddie = Math.max(Number(presenceStats.caddie) || 0, Number(presenceStats.peakCaddie) || 0);
   const peakAdmin = Math.max(Number(presenceStats.admin) || 0, Number(presenceStats.peakAdmin) || 0);
+  const hasWsMetrics = typeof presenceStats.wsTotal === "number";
+  const currentWsTotal = hasWsMetrics ? Math.max(0, Number(presenceStats.wsTotal) || 0) : currentTotal;
+  const restCaddie = Math.max(0, Number(presenceStats.restCaddie) || 0);
+  const peakWsTotal = hasWsMetrics
+    ? Math.max(currentWsTotal, Number(presenceStats.peakWsTotal) || 0)
+    : peakTotal;
+  const peakWsAt = hasWsMetrics ? Number(presenceStats.peakWsAt) || 0 : Number(presenceStats.peakAt) || 0;
 
   const standbyConfigured = Boolean(
     mode === "firebase" &&
@@ -452,14 +459,18 @@ export function buildEngineTelemetryReport(input = {}) {
       currentTotal,
       currentCaddie: Math.max(0, Number(presenceStats.caddie) || 0),
       currentAdmin: Math.max(0, Number(presenceStats.admin) || 0),
+      currentWsTotal,
+      restCaddie,
       peakTotal,
       peakCaddie,
       peakAdmin,
+      peakWsTotal,
+      peakWsAt,
       peakAt: Number(presenceStats.peakAt) || 0,
       sparkLimit: SPARK_FREE_LIMITS.rtdbMaxConnections,
       peakUtilizationPct: Math.min(
         100,
-        Math.round((peakTotal / SPARK_FREE_LIMITS.rtdbMaxConnections) * 1000) / 10
+        Math.round((peakWsTotal / SPARK_FREE_LIMITS.rtdbMaxConnections) * 1000) / 10
       )
     },
     rtdbBandwidth: {

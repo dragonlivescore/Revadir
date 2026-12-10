@@ -473,7 +473,7 @@ export const mutationsStrokeMixin = {
         // Xóa bản ghi cũ của đúng các golfer vừa ghi thành công khỏi offlineQueue (ngăn ghi đè ngược sau timeout 8s!)
         this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
       } catch (err) {
-        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && this.rtdbRef) {
+        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && (this.rtdbRef || this.isRtdbConfigured())) {
           const switched = await this._tryAutoFailoverToRtdb();
           if (switched) {
             await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
@@ -744,7 +744,7 @@ export const mutationsStrokeMixin = {
         await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
         clearQueueForAllHoles();
       } catch (err) {
-        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && this.rtdbRef) {
+        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && (this.rtdbRef || this.isRtdbConfigured())) {
           const switched = await this._tryAutoFailoverToRtdb();
           if (switched) {
             await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);

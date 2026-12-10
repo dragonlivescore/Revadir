@@ -165,17 +165,38 @@ export const auditMixin = {
 
   async _persistAuditEventRemote(record) {
     const cleanRecord = { ...record };
-    if (this.engine === "rtdb" && this.rtdbAuditRef) {
-      const svTimestamp = firebase?.database?.ServerValue?.TIMESTAMP ?? this.nowServer();
-      await this._runRemoteWriteWithOfflineGuard(() =>
-        this.rtdbAuditRef.child(cleanRecord.eventId).set({
-          ...cleanRecord,
-          serverTimestamp: svTimestamp
-        })
-      );
-      this.stats.rtdbWrites++;
-      this._bumpStats();
-      return "rtdb";
+    if (this.engine === "rtdb") {
+      if (this._isCaddieRestMode?.()) {
+        await this._runRemoteWriteWithOfflineGuard(() =>
+          this._rtdbRestPut(
+            `${this.rtdbPath}/audit_logs/${this.tournamentSlug}/${cleanRecord.eventId}`,
+            {
+              ...cleanRecord,
+              serverTimestamp: { ".sv": "timestamp" }
+            },
+            { requireAuth: true, silent: true, timeoutMs: 8000 }
+          )
+        );
+        this.stats.rtdbWrites++;
+        this._bumpStats();
+        return "rtdb_rest";
+      }
+
+      if (!this.rtdbAuditRef && this._shouldUseRtdbWebSocket?.()) {
+        this._ensureRtdbRefs?.();
+      }
+      if (this.rtdbAuditRef) {
+        const svTimestamp = firebase?.database?.ServerValue?.TIMESTAMP ?? this.nowServer();
+        await this._runRemoteWriteWithOfflineGuard(() =>
+          this.rtdbAuditRef.child(cleanRecord.eventId).set({
+            ...cleanRecord,
+            serverTimestamp: svTimestamp
+          })
+        );
+        this.stats.rtdbWrites++;
+        this._bumpStats();
+        return "rtdb";
+      }
     }
 
     if (this.docRef) {
@@ -191,16 +212,27 @@ export const auditMixin = {
       this.stats.firestoreWrites++;
       this._bumpStats();
 
-      if (this.isRtdbConfigured() && this.rtdbAuditRef) {
-        try {
-          const svTimestamp = firebase?.database?.ServerValue?.TIMESTAMP ?? this.nowServer();
-          Promise.resolve(
-            this.rtdbAuditRef.child(cleanRecord.eventId).set({
+      if (this.isRtdbConfigured()) {
+        if (this.rtdbAuditRef) {
+          try {
+            const svTimestamp = firebase?.database?.ServerValue?.TIMESTAMP ?? this.nowServer();
+            Promise.resolve(
+              this.rtdbAuditRef.child(cleanRecord.eventId).set({
+                ...cleanRecord,
+                serverTimestamp: svTimestamp
+              })
+            ).catch(() => {});
+          } catch (_) {}
+        } else if (this._canUseAuthenticatedRtdbRest?.() && this.tournamentSlug) {
+          this._rtdbRestPut(
+            `${this.rtdbPath}/audit_logs/${this.tournamentSlug}/${cleanRecord.eventId}`,
+            {
               ...cleanRecord,
-              serverTimestamp: svTimestamp
-            })
+              serverTimestamp: { ".sv": "timestamp" }
+            },
+            { requireAuth: true, silent: true, timeoutMs: 6000 }
           ).catch(() => {});
-        } catch (_) {}
+        }
       }
       return "firestore";
     }
