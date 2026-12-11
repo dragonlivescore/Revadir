@@ -94,10 +94,20 @@ export function buildLandscapeScorecardHTML(app, flight, course, settings = {}) 
   const frontHoles = course.frontNine.holes;
   const backHoles = course.backNine.holes;
   const fmtType = settings.formatType || "stroke_net";
-  const playerCount = Math.max(1, (flight.players || []).length);
+  const isSingleMode = settings?.caddieScoringMode === "single_player";
+  const claimedIds = isSingleMode && Array.isArray(app?.state?.caddieClaimedPlayerIds)
+    ? app.state.caddieClaimedPlayerIds
+    : [];
+  const allPlayersWithIdx = (flight.players || []).map((p, idx) => ({ p, idx }));
+  const visiblePlayersWithIdx =
+    isSingleMode && claimedIds.length > 0
+      ? allPlayersWithIdx.filter(({ p }) => claimedIds.includes(p.id))
+      : allPlayersWithIdx;
+  const playersForGrid = visiblePlayersWithIdx.length > 0 ? visiblePlayersWithIdx : allPlayersWithIdx;
+  const playerCount = Math.max(1, playersForGrid.length);
 
-  const activePlayers = (flight.players || []).filter((p) => !p.excluded);
-  const targetPlayers = activePlayers.length > 0 ? activePlayers : flight.players || [];
+  const activePlayers = playersForGrid.map(({ p }) => p).filter((p) => !p.excluded);
+  const targetPlayers = activePlayers.length > 0 ? activePlayers : playersForGrid.map(({ p }) => p);
   const totalMissingCells = course.holeNumbers.reduce((acc, hNum) => {
     let miss = 0;
     for (const p of targetPlayers) {
@@ -112,8 +122,14 @@ export function buildLandscapeScorecardHTML(app, flight, course, settings = {}) 
   const frontPars = frontHoles.map((h) => buildLandscapeParCell(h, startHole)).join("");
   const backPars = backHoles.map((h) => buildLandscapeParCell(h, startHole)).join("");
 
-  const rowsHtml = flight.players
-    .map((p, idx) => {
+  const formatOverLabel = (diff) => {
+    if (diff === null || diff === undefined || !Number.isFinite(diff)) return "—";
+    if (diff === 0) return "E";
+    return diff > 0 ? `+${diff}` : String(diff);
+  };
+
+  const rowsHtml = playersForGrid
+    .map(({ p, idx }) => {
       const colorCls = getPlayerNumberColorClass(idx);
       const frontCells = frontHoles.map((h) => buildLandscapeScoreCell(app, flight, p, idx, h, activeHole)).join("");
       const backCells = backHoles.map((h) => buildLandscapeScoreCell(app, flight, p, idx, h, activeHole)).join("");
@@ -126,6 +142,51 @@ export function buildLandscapeScorecardHTML(app, flight, course, settings = {}) 
             ? `${p.stablefordTotal}đ`
             : p.grossToParText
           : "";
+
+      let overRowHtml = "";
+      if (isSingleMode) {
+        let outOver = 0;
+        let outPlayed = 0;
+        let inOver = 0;
+        let inPlayed = 0;
+        const buildOverCell = (h, isFront) => {
+          const { val } = getCellValue(app, flight, p, h.holeNumber);
+          const hasVal = val !== null && val !== undefined && Number(val) >= 1;
+          if (!hasVal) {
+            return `<div class="h-5 border border-slate-200 bg-slate-50/70 flex items-center justify-center text-[10px] text-slate-300 tabular-nums">·</div>`;
+          }
+          const diff = Number(val) - h.par;
+          if (isFront) {
+            outOver += diff;
+            outPlayed++;
+          } else {
+            inOver += diff;
+            inPlayed++;
+          }
+          const cls =
+            diff <= -2
+              ? "text-orange-700 font-black"
+              : diff === -1
+                ? "text-rose-600 font-black"
+                : diff === 0
+                  ? "text-slate-600 font-bold"
+                  : diff === 1
+                    ? "text-sky-700 font-extrabold"
+                    : "text-indigo-950 font-black";
+          return `<div class="h-5 border border-slate-200 bg-slate-50/70 flex items-center justify-center text-[10px] tabular-nums ${cls}">${escapeHtml(formatOverLabel(diff))}</div>`;
+        };
+        const frontOverCells = frontHoles.map((h) => buildOverCell(h, true)).join("");
+        const backOverCells = backHoles.map((h) => buildOverCell(h, false)).join("");
+        const totOver = outPlayed + inPlayed > 0 ? outOver + inOver : null;
+        overRowHtml = `
+          <div class="h-5 border border-slate-200 bg-slate-100 text-[9px] font-black text-slate-500 flex items-center justify-center">±P</div>
+          ${frontOverCells}
+          <div class="h-5 border border-slate-300 bg-emerald-100/70 text-[10px] font-black text-emerald-950 flex items-center justify-center tabular-nums">${outPlayed > 0 ? escapeHtml(formatOverLabel(outOver)) : "—"}</div>
+          ${backOverCells}
+          <div class="h-5 border border-slate-300 bg-sky-100/70 text-[10px] font-black text-sky-950 flex items-center justify-center tabular-nums">${inPlayed > 0 ? escapeHtml(formatOverLabel(inOver)) : "—"}</div>
+          <div class="h-5 border border-slate-700 bg-slate-800 text-[10px] font-black text-amber-300 flex items-center justify-center tabular-nums">${totOver !== null ? escapeHtml(formatOverLabel(totOver)) : "—"}</div>
+        `;
+      }
 
       return `
         <button type="button"
@@ -148,6 +209,7 @@ export function buildLandscapeScorecardHTML(app, flight, course, settings = {}) 
           <span class="text-sm font-black leading-none">${escapeHtml(totVal)}</span>
           ${grossSub ? `<span class="text-[10px] font-extrabold text-amber-300 leading-none mt-0.5">${escapeHtml(grossSub)}</span>` : ""}
         </div>
+        ${overRowHtml}
       `;
     })
     .join("");
@@ -238,12 +300,15 @@ export const LandscapeScorecard = {
     const isCaddieView = app?.state?.view === "caddie";
     const isStrokePlay = app?.state?.evaluation?.mode === "stroke";
     const isV2 = isCaddieUiV2();
+    const isPickingPlayers =
+      app?.state?.tournament?.settings?.caddieScoringMode === "single_player" &&
+      Boolean(app?.state?.caddiePlayerPickerOpen);
 
     const show = shouldShowLandscapeScorecard({
       isLandscapeCompact,
       isStrokePlay,
       isCaddieView,
-      isV2,
+      isV2: isV2 && !isPickingPlayers,
       dismissed: this._dismissed
     });
 

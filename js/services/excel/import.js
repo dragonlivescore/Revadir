@@ -15,6 +15,8 @@ import {
   isStrokePlayFormat,
   AUTO_SYS36_HDC_SENTINEL,
   isAutoSys36Hdc,
+  isGuestClubTag,
+  isGuestAutoExcluded,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode
 } from "../../engines/stroke-play-engine.js";
@@ -414,6 +416,19 @@ export const excelImportMixin = {
           : pinAutoRes.generated[0];
       warnings.push(
         `Đã tự động điền mã PIN nối tiếp (${sampleRange}) cho ${pinAutoRes.count} Flight để trống cột PIN.`
+      );
+    }
+
+    const guestAutoExcluded = isGuestAutoExcluded(settings.guestConfig, settings.prizeConfig);
+    let guestAutoOBCount = 0;
+    flightsList.forEach((fl) => {
+      (fl.players || []).forEach((p) => {
+        if (guestAutoExcluded && isGuestClubTag(p.club)) guestAutoOBCount++;
+      });
+    });
+    if (guestAutoOBCount > 0) {
+      warnings.push(
+        `Phát hiện ${guestAutoOBCount} Golfer Khách mời (cột CLB/Đội ghi KM): sẽ tự động đánh dấu OB (không tính điểm lên bảng xếp hạng) theo cấu hình giải.`
       );
     }
 

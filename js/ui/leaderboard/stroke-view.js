@@ -8,7 +8,14 @@ import {
   TOURNAMENT_FORMATS,
   MAX_SCORE_CAP_OPTIONS
 } from "../../engines/stroke-play-engine.js";
-import { DataService, normalizeTournamentLogoUrls } from "../../services/data-service.js";
+import {
+  DataService,
+  sanitizeBannerUrl,
+  normalizeBannerMetaPosition,
+  normalizeBannerOverlaySize,
+  resolveEffectiveBannerLayout,
+  normalizeTournamentLogoUrls
+} from "../../services/data-service.js";
 import { getResultStatusMeta, normalizeResultStatus } from "../../services/audit-service.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import {
@@ -17,6 +24,10 @@ import {
   resolveGolferClubInfo,
   renderClubLogoImgHTML,
   renderTournamentLogosStripHTML,
+  renderTournamentBannerFrameHTML,
+  renderBannerCornerOverlayHTML,
+  getBannerOverlayHeightClasses,
+  renderBannerVenueMetaStripHTML,
   formatOverValue,
   getOverTextColorClass,
   getStablefordTextColorClass,
@@ -143,10 +154,22 @@ export const strokeViewMixin = {
 
     const heroEl = document.getElementById("hero-strokeplay-inner");
     if (heroEl) {
-      const bestGrossLeader = ev.grossLeaderboard.find((g) => g.played > 0) || null;
+      const guestPolicyEnabled = Boolean(ev.guestConfig?.enabled);
+      const bestGrossLeader =
+        (ev.prizeConfig?.enableBestGross
+          ? ev.grossLeaderboard.find((g) => g.prizeBadge?.code === "BEST_GROSS")
+          : null) ||
+        ev.grossLeaderboard.find((g) => g.played > 0) ||
+        null;
       const divisionLeaders = ev.divisions.map((div) => {
         const list = ev.divisionLeaderboards[div.id] || [];
-        return { div, leader: list.find((g) => g.played > 0) || null };
+        const leader =
+          (guestPolicyEnabled
+            ? list.find((g) => g.prizeBadge?.code === `DIV_${div.id}_1`)
+            : null) ||
+          list.find((g) => g.played > 0) ||
+          null;
+        return { div, leader };
       });
 
       const spotlightCards = [
@@ -194,8 +217,8 @@ export const strokeViewMixin = {
           : "";
 
       const heroGridCls = hasWideMultiLogos
-        ? "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.15fr)_minmax(0,1fr)] items-center gap-y-3 lg:gap-x-4 mb-5"
-        : "grid grid-cols-1 sm:grid-cols-12 items-center gap-y-3 sm:gap-x-4 mb-5";
+        ? "hero-stroke-header grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.15fr)_minmax(0,1fr)] items-center gap-y-3 lg:gap-x-4 mb-5"
+        : "hero-stroke-header grid grid-cols-1 sm:grid-cols-12 items-center gap-y-3 sm:gap-x-4 mb-5";
       const leftColCls = hasWideMultiLogos
         ? "flex items-center justify-center lg:justify-start gap-2.5 sm:gap-3 flex-wrap"
         : "sm:col-span-2 flex items-center justify-center sm:justify-start gap-3";
@@ -203,6 +226,23 @@ export const strokeViewMixin = {
       const rightColCls = hasWideMultiLogos
         ? "hidden lg:flex items-center justify-end"
         : "hidden sm:flex sm:col-span-2 items-center justify-end";
+
+      const bannerUrl = sanitizeBannerUrl(settings.bannerUrl);
+      const hasBanner = Boolean(bannerUrl);
+      const hideDefaultHeader = hasBanner && settings.bannerHideDefaultHeader !== false;
+      const detectedRatio = Number(settings.bannerAspectRatio) || Number(settings._detectedBannerAspectRatio) || 0;
+      const rawBannerLayout = hasBanner
+        ? resolveEffectiveBannerLayout(settings.bannerDisplayMode, detectedRatio)
+        : "none";
+      const bannerMetaPosition = normalizeBannerMetaPosition(settings.bannerMetaPosition);
+      const bannerOverlaySize = normalizeBannerOverlaySize(settings.bannerOverlaySize);
+      const useOverlayBanner = Boolean(hasBanner && hideDefaultHeader && rawBannerLayout === "overlay" && !isTeamTabActive);
+      const useSplitBanner = Boolean(hasBanner && hideDefaultHeader && rawBannerLayout === "split" && !isTeamTabActive);
+      const effectiveBannerLayout = useOverlayBanner ? "overlay" : useSplitBanner ? "split" : "full";
+
+      const spotlightDesktopColsCls = useSplitBanner
+        ? `sm:grid-cols-2 ${spotlightCards.length >= 5 ? "xl:grid-cols-3" : ""}`
+        : `sm:grid-cols-2 ${spotlightCards.length >= 5 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`;
 
       const spotlightGridHtml = isTeamTabActive
         ? (() => {
@@ -214,9 +254,9 @@ export const strokeViewMixin = {
                   ? "grid-cols-1 sm:grid-cols-3"
                   : "grid-cols-2 lg:grid-cols-4";
             // Ẩn trên web thường vì Bảng Tổng Sắp Đồng Đội ngay bên dưới đã hiển thị đủ các đội
-            // (TV Mode vẫn hiện nhờ CSS `#hero-strokeplay-inner > div:nth-child(2)` ép display:grid).
+            // (TV Mode vẫn hiện nhờ CSS `.hero-stroke-spotlight-grid` ép display:grid).
             return `
-              <div class="hidden grid ${colsCls} gap-2 sm:gap-3">
+              <div class="hero-stroke-spotlight-grid hidden grid ${colsCls} gap-2 sm:gap-3">
                 ${teamCards
                   .map(
                     (card) => `
@@ -238,7 +278,7 @@ export const strokeViewMixin = {
             `;
           })()
         : `
-          <div class="flex sm:grid sm:grid-cols-2 ${spotlightCards.length >= 5 ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-2 sm:gap-3 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory -mx-3 px-3 sm:mx-0 sm:px-0">
+          <div class="hero-stroke-spotlight-grid flex sm:grid ${spotlightDesktopColsCls} gap-2 sm:gap-3 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory -mx-3 px-3 sm:mx-0 sm:px-0">
             ${spotlightCards
               .map((card) => {
                 if (!card.golfer) {
@@ -268,7 +308,18 @@ export const strokeViewMixin = {
           </div>
         `;
 
-      const heroHtml = `
+      const opBadgesNoStatusHtml = `
+        <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">${escapeHtml(coursesHeaderBadge)}</span>
+        <span class="px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-400/30">🏅 ${escapeHtml(fmtMeta.shortLabel)}</span>
+        <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(capShort)}</span>
+        <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(cbShort)}</span>
+      `;
+      const opBadgesHtml = `
+        ${opBadgesNoStatusHtml}
+        ${resultStatusBadgeHtml}
+      `;
+
+      const defaultHeaderHtml = `
         <div class="${heroGridCls}">
           <!-- Dragon Golf Links Official Logo (+ paired Tournament Logos on Mobile/Tablet) -->
           <div class="${leftColCls}">
@@ -295,11 +346,7 @@ export const strokeViewMixin = {
               ${escapeHtml(settings.name)}
             </h1>
             <div class="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 mt-2.5 text-[11px] font-bold">
-              <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">${escapeHtml(coursesHeaderBadge)}</span>
-              <span class="px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-400/30">🏅 ${escapeHtml(fmtMeta.shortLabel)}</span>
-              <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(capShort)}</span>
-              <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(cbShort)}</span>
-              ${resultStatusBadgeHtml}
+              ${opBadgesHtml}
             </div>
           </div>
 
@@ -308,10 +355,10 @@ export const strokeViewMixin = {
             ${rightHeroSlotHtml}
           </div>
         </div>
+      `;
 
-        ${spotlightGridHtml}
-
-        <div class="mt-3.5 px-3.5 py-2.5 rounded-2xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
+      const statsBarHtml = `
+        <div class="hero-stroke-stats-bar mt-3.5 px-3.5 py-2.5 rounded-2xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
           <div class="flex items-center gap-2 flex-wrap font-semibold">
             <span class="px-2.5 py-0.5 rounded-lg bg-white/10 text-white font-bold">👥 ${ev.totalGolfers} Golfer (${ev.totalFlights} Flight)</span>
             <span class="px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang đánh: ${ev.golfersLive}</span>
@@ -319,6 +366,92 @@ export const strokeViewMixin = {
           </div>
         </div>
       `;
+
+      let heroHtml = "";
+      if (useOverlayBanner) {
+        const overlayHeightCls = getBannerOverlayHeightClasses(bannerOverlaySize);
+        const cornerOverlayHtml = renderBannerCornerOverlayHTML({
+          metaPosition: bannerMetaPosition,
+          badgesHtml: opBadgesNoStatusHtml,
+          statusBadgeHtml: resultStatusBadgeHtml
+        });
+        const mobileOrExternalMetaHtml =
+          bannerMetaPosition === "bar"
+            ? `<div class="mt-3">${renderBannerVenueMetaStripHTML({ badgesHtml: opBadgesHtml })}</div>`
+            : `<div class="md:hidden mt-2.5">${renderBannerVenueMetaStripHTML({ badgesHtml: opBadgesHtml, compact: true })}</div>`;
+
+        heroHtml = `
+          <div class="hero-banner-overlay-stage relative rounded-2xl sm:rounded-3xl md:overflow-hidden md:border md:border-white/20 md:shadow-2xl md:bg-slate-950 md:flex md:flex-col md:justify-end ${overlayHeightCls}">
+            <div class="hero-banner-overlay-media relative w-full aspect-[16/9] md:aspect-auto md:absolute md:inset-0 md:h-full rounded-2xl md:rounded-none overflow-hidden border border-white/20 md:border-0 shadow-xl md:shadow-none bg-slate-950">
+              <img src="${escapeHtml(bannerUrl)}" alt="" aria-hidden="true" class="hero-banner-blur-bg md:hidden" />
+              <img src="${escapeHtml(bannerUrl)}" alt="${escapeHtml(settings.name || "Banner Giải Đấu")}"
+                onload="window.App?.onHeroBannerImageLoad?.(this)"
+                onerror="this.closest('.hero-banner-overlay-media')?.classList.add('hidden')"
+                class="relative z-10 w-full h-full object-contain md:object-cover md:object-top block" />
+            </div>
+            <div class="hero-banner-overlay-scrim hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-[50%] bg-gradient-to-t from-slate-950/92 via-slate-950/55 to-transparent z-[12]"></div>
+            ${cornerOverlayHtml}
+            ${bannerMetaPosition !== "bar" ? mobileOrExternalMetaHtml : ""}
+            <div class="hero-banner-overlay-bottom relative z-20 mt-2.5 md:mt-auto md:px-4 md:pb-4 lg:px-5 lg:pb-5">
+              ${spotlightGridHtml}
+            </div>
+          </div>
+          ${bannerMetaPosition === "bar" ? mobileOrExternalMetaHtml : ""}
+          ${statsBarHtml}
+        `;
+      } else if (useSplitBanner) {
+        const bannerFrameHtml = renderTournamentBannerFrameHTML(bannerUrl, settings.name, "split");
+        const metaStripHtml = renderBannerVenueMetaStripHTML({
+          badgesHtml: opBadgesHtml,
+          compact: true
+        });
+        heroHtml = `
+          <div class="hero-stroke-split-grid grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-4 items-stretch">
+            <div class="hero-banner-wrap lg:col-span-5 flex flex-col">
+              ${bannerFrameHtml}
+            </div>
+            <div class="hero-stroke-right-col lg:col-span-7 flex flex-col justify-between gap-2.5 min-w-0">
+              ${metaStripHtml}
+              ${spotlightGridHtml}
+            </div>
+          </div>
+          ${statsBarHtml}
+        `;
+      } else if (hasBanner) {
+        const useCornersOnFull = hideDefaultHeader && bannerMetaPosition !== "bar";
+        const fullCornerOverlayHtml = useCornersOnFull
+          ? renderBannerCornerOverlayHTML({
+              metaPosition: bannerMetaPosition,
+              badgesHtml: opBadgesNoStatusHtml,
+              statusBadgeHtml: resultStatusBadgeHtml
+            })
+          : "";
+        const bannerFrameHtml = renderTournamentBannerFrameHTML(
+          bannerUrl,
+          settings.name,
+          effectiveBannerLayout,
+          fullCornerOverlayHtml
+        );
+        const topMetaOrHeaderHtml = !hideDefaultHeader
+          ? defaultHeaderHtml
+          : useCornersOnFull
+            ? `<div class="md:hidden mb-3">${renderBannerVenueMetaStripHTML({ badgesHtml: opBadgesHtml, compact: true })}</div>`
+            : `<div class="mb-3.5">${renderBannerVenueMetaStripHTML({ badgesHtml: opBadgesHtml })}</div>`;
+        heroHtml = `
+          <div class="hero-banner-wrap ${hideDefaultHeader ? (useCornersOnFull ? "mb-3 md:mb-3.5" : "mb-2.5") : "mb-4"}">
+            ${bannerFrameHtml}
+          </div>
+          ${topMetaOrHeaderHtml}
+          ${spotlightGridHtml}
+          ${statsBarHtml}
+        `;
+      } else {
+        heroHtml = `
+          ${defaultHeaderHtml}
+          ${spotlightGridHtml}
+          ${statsBarHtml}
+        `;
+      }
       patchHtmlIfChanged(heroEl, heroHtml);
     }
 
@@ -813,12 +946,18 @@ export const strokeViewMixin = {
         return `
           <div onclick="App.openGolferScorecard('${escapeJsStr(g.id)}')" class="cursor-pointer px-3.5 sm:px-5 py-2.5 hover:bg-rose-50/40 transition flex items-center justify-between gap-3">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black shrink-0">OB</span>
+              <span class="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black shrink-0">${g.excludedByGuestPolicy ? "OB·KM" : "OB"}</span>
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   ${renderClubLogoImgHTML(clubInfo, "h-6 w-8")}
                   <span class="text-xs sm:text-sm font-bold text-slate-700 tv-section-title truncate">${escapeHtml(g.name)}</span>
-                  ${clubInfo ? `<span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 tv-pill-bg text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>` : ""}
+                  ${
+                    g.excludedByGuestPolicy
+                      ? `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-200 tv-pill-bg text-[10px] font-bold">🎫 Khách mời</span>`
+                      : clubInfo
+                        ? `<span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 tv-pill-bg text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>`
+                        : ""
+                  }
                 </div>
                 <div class="text-[11px] font-semibold text-slate-500 tv-subtext mt-0.5">
                   ${escapeHtml(g.flightName)} · ${escapeHtml(formatDivisionDisplay(g.divisionName))} · HDC ${escapeHtml(g.effectiveHdc)}${
@@ -929,7 +1068,13 @@ export const strokeViewMixin = {
       <div class="mt-0.5 flex items-center gap-1 flex-wrap text-[10px] font-semibold text-slate-500 leading-tight">
         <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-extrabold">${escapeHtml(divLabel)}</span>
         <span class="tabular-nums">${escapeHtml(hdcMetaText)}</span>
-        ${clubInfo && !clubInfo.logoUrl ? `<span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold truncate max-w-[130px]">${escapeHtml(clubInfo.name)}</span>` : ""}
+        ${
+          settings?.guestConfig?.enabled && g.isGuest
+            ? `<span class="px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-300/80 font-extrabold whitespace-nowrap" title="Khách mời (xét giải theo điều lệ)">🎫 KM</span>`
+            : clubInfo && !clubInfo.logoUrl
+              ? `<span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold truncate max-w-[130px]">${escapeHtml(clubInfo.name)}</span>`
+              : ""
+        }
         ${courseMetaHtml}
       </div>
     `;
@@ -1094,9 +1239,11 @@ export const strokeViewMixin = {
         ${renderClubLogoImgHTML(clubInfo, "h-7 w-9")}
         <span class="tv-golfer-name font-extrabold text-slate-900 tv-section-title truncate">${escapeHtml(g.name)}</span>
         ${
-          clubInfo
-            ? `<span class="tv-club-pill px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold whitespace-nowrap">${escapeHtml(clubInfo.name)}</span>`
-            : ""
+          settings?.guestConfig?.enabled && g.isGuest
+            ? `<span class="tv-club-pill px-1.5 py-0.2 rounded bg-amber-50 border border-amber-300/80 tv-pill-bg text-amber-900 text-[10px] font-extrabold whitespace-nowrap" title="Khách mời (xét giải theo điều lệ)">🎫 KM</span>`
+            : clubInfo
+              ? `<span class="tv-club-pill px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold whitespace-nowrap">${escapeHtml(clubInfo.name)}</span>`
+              : ""
         }
       </div>
       <div class="tv-hide flex items-center gap-2 text-[11px] text-slate-500 tv-subtext mt-0.5 flex-wrap">
@@ -1156,8 +1303,14 @@ export const strokeViewMixin = {
                 ${renderClubLogoImgHTML(clubInfo, "h-7 w-9")}
                 <div class="text-xs sm:text-sm font-bold text-slate-900 tv-section-title truncate">
                   ${escapeHtml(p.name)}
-                  ${p.excluded ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black">OB</span>` : ""}
-                  ${clubInfo ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>` : ""}
+                  ${p.excluded ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black">${p.excludedByGuestPolicy ? "OB·KM" : "OB"}</span>` : ""}
+                  ${
+                    settings?.guestConfig?.enabled && p.isGuest
+                      ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-amber-50 border border-amber-300/80 tv-pill-bg text-amber-900 text-[10px] font-extrabold">🎫 KM</span>`
+                      : clubInfo
+                        ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>`
+                        : ""
+                  }
                   <span class="text-[11px] font-semibold text-slate-500">(${escapeHtml(p.divisionName)} • HDC ${escapeHtml(p.effectiveHdc)})</span>
                 </div>
               </div>

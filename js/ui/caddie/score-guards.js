@@ -66,12 +66,17 @@ export function checkScoreOutlier(strokes, par) {
  * @param {Record<string, Record<string, number|null>>|null} [pendingDraftsByHole]
  * @returns {Array<{ hole: number, missingPlayerIds: string[] }>}
  */
-export function findMissingHolesBefore(flight, currentHole, pendingDraftsByHole = null) {
+export function findMissingHolesBefore(flight, currentHole, pendingDraftsByHole = null, playerIdFilter = null) {
   if (!flight || !flight.stats || !Array.isArray(flight.stats.order)) return [];
   const allPlayers = Array.isArray(flight.players) ? flight.players : [];
   if (allPlayers.length === 0) return [];
   const activePlayers = allPlayers.filter((p) => !p.excluded);
-  const players = activePlayers.length > 0 ? activePlayers : allPlayers;
+  let players = activePlayers.length > 0 ? activePlayers : allPlayers;
+  if (playerIdFilter) {
+    const allowedSet = playerIdFilter instanceof Set ? playerIdFilter : new Set(playerIdFilter);
+    const filtered = allPlayers.filter((p) => allowedSet.has(p.id));
+    if (filtered.length > 0) players = filtered;
+  }
 
   const order = flight.stats.order;
   const targetHole = Number(currentHole);

@@ -26,7 +26,14 @@ import {
   normalizeSearchKey,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode,
-  resolvePreferLowerHdcOnTie
+  resolvePreferLowerHdcOnTie,
+  getDefaultGuestConfig,
+  normalizeGuestConfig,
+  isGuestClubTag,
+  isGuestGolfer,
+  isGuestAutoExcluded,
+  isPlayerEffectivelyExcluded,
+  canGolferWinPrize
 } from "./stroke-play/config.js";
 import { strokeHandicapMixin } from "./stroke-play/handicap.js";
 import { strokeScoringMixin } from "./stroke-play/scoring.js";
@@ -49,7 +56,14 @@ export {
   normalizeSearchKey,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode,
-  resolvePreferLowerHdcOnTie
+  resolvePreferLowerHdcOnTie,
+  getDefaultGuestConfig,
+  normalizeGuestConfig,
+  isGuestClubTag,
+  isGuestGolfer,
+  isGuestAutoExcluded,
+  isPlayerEffectivelyExcluded,
+  canGolferWinPrize
 };
 
 export const StrokePlayEngine = {

@@ -6,7 +6,11 @@
  * phụ thuộc DOM thật; `tvModeMixin` được gộp vào `App` trong `js/main.js`.
  */
 
-import { DataService, normalizeTournamentLogoUrls } from "../services/data-service.js";
+import {
+  DataService,
+  sanitizeBannerUrl,
+  normalizeTournamentLogoUrls
+} from "../services/data-service.js";
 import { ECO_TV_POLL_MS } from "../services/data/constants.js";
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
@@ -22,6 +26,7 @@ export const TV_IDLE_PAUSE_MS = 30 * 1000;
 export const TV_CURSOR_HIDE_MS = 3 * 1000;
 export const TV_TICKER_DISPLAY_MS = 6 * 1000;
 export const TV_TICKER_MAX_QUEUE = 5;
+export const TV_BANNER_INTERLUDE_MS = 6500;
 
 function clampInt(val, min, max, fallback) {
   const num = Number.parseInt(String(val ?? ""), 10);
@@ -609,6 +614,8 @@ export const tvModeMixin = {
       toggleElHidden("btn-tv-exit-float", true);
       toggleElHidden("tv-fullscreen-prompt", true);
       toggleElHidden("tv-sponsor-overlay", true);
+      toggleElHidden("tv-banner-overlay", true);
+      this._tvSingleTabCycleCount = 0;
 
       this._clearAllTvTimers();
       this._unbindTvListeners();
@@ -847,6 +854,7 @@ export const tvModeMixin = {
       "modal-engine-switch",
       "modal-system-login",
       "modal-create-tournament",
+      "modal-banner-designer",
       "modal-ops-dashboard",
       "modal-audit-log",
       "modal-official-export"
@@ -869,9 +877,13 @@ export const tvModeMixin = {
     const promptOpen = Boolean(promptEl && !promptEl.classList.contains("hidden"));
 
     if (this.state.tvMode) {
+      const bannerEl = document.getElementById("tv-banner-overlay");
+      const bannerOpen = Boolean(bannerEl && !bannerEl.classList.contains("hidden"));
       if (e.key === "Escape") {
         e.preventDefault();
-        if (promptOpen) {
+        if (bannerOpen) {
+          this.dismissTvBannerInterlude();
+        } else if (promptOpen) {
           this.dismissTvFullscreenPrompt();
         } else {
           this.setTvMode(false);
@@ -885,7 +897,9 @@ export const tvModeMixin = {
       }
       if (e.key === "Enter") {
         e.preventDefault();
-        if (promptOpen) {
+        if (bannerOpen) {
+          this.dismissTvBannerInterlude();
+        } else if (promptOpen) {
           this.requestTvFullscreenFromPrompt();
         } else if (Date.now() < (this.state.tvPausedUntil || 0)) {
           this.state.tvPausedUntil = 0;
@@ -898,12 +912,14 @@ export const tvModeMixin = {
       }
       if (e.key === "ArrowRight" || e.key === "PageDown") {
         e.preventDefault();
+        if (bannerOpen) this.dismissTvBannerInterlude();
         this._pauseTvAuto(TV_IDLE_PAUSE_MS);
         this._advanceTvPageManual(1);
         return true;
       }
       if (e.key === "ArrowLeft" || e.key === "PageUp") {
         e.preventDefault();
+        if (bannerOpen) this.dismissTvBannerInterlude();
         this._pauseTvAuto(TV_IDLE_PAUSE_MS);
         this._advanceTvPageManual(-1);
         return true;
@@ -1175,10 +1191,60 @@ export const tvModeMixin = {
     return true;
   },
 
+  dismissTvBannerInterlude() {
+    this._tvTimers = this._tvTimers || {};
+    if (this._tvTimers.bannerTimer) {
+      clearTimeout(this._tvTimers.bannerTimer);
+      this._tvTimers.bannerTimer = null;
+    }
+    toggleElHidden("tv-banner-overlay", true);
+  },
+
+  _flashTvBannerInterlude(bannerUrl, tournamentName = "") {
+    const safeUrl = sanitizeBannerUrl(bannerUrl);
+    const overlay = document.getElementById("tv-banner-overlay");
+    const imgEl = document.getElementById("tv-banner-overlay-img");
+    const bgEl = document.getElementById("tv-banner-overlay-bg");
+    const titleEl = document.getElementById("tv-banner-overlay-title");
+    const barEl = document.getElementById("tv-banner-progress-bar");
+    if (!safeUrl || !overlay || !imgEl) return false;
+
+    imgEl.src = safeUrl;
+    imgEl.alt = tournamentName || "Banner Giải Đấu";
+    if (bgEl) bgEl.src = safeUrl;
+    if (titleEl) titleEl.textContent = tournamentName || "Dragon Golf Links";
+
+    toggleElHidden("tv-sponsor-overlay", true);
+    overlay.classList.remove("hidden");
+
+    if (barEl) {
+      barEl.style.animation = "none";
+      // Trigger reflow để chạy lại animation thanh đếm ngược mượt mà
+      void barEl.offsetWidth;
+      barEl.style.animation = `tvBannerProgress ${TV_BANNER_INTERLUDE_MS}ms linear forwards`;
+    }
+
+    this._tvTimers = this._tvTimers || {};
+    if (this._tvTimers.bannerTimer) clearTimeout(this._tvTimers.bannerTimer);
+    this._tvTimers.bannerTimer = setTimeout(() => {
+      overlay.classList.add("hidden");
+      this._tvTimers.bannerTimer = null;
+    }, TV_BANNER_INTERLUDE_MS);
+    return true;
+  },
+
   _maybeFlashSponsorOverlay() {
+    const settings = this.state.tournament?.settings || {};
+    const bannerUrl = sanitizeBannerUrl(settings.bannerUrl);
+    if (bannerUrl && settings.bannerTvInterlude !== false) {
+      if (this._flashTvBannerInterlude(bannerUrl, settings.name)) {
+        return;
+      }
+    }
+
     const urls = normalizeTournamentLogoUrls(
-      this.state.tournament?.settings?.tournamentLogoUrls,
-      this.state.tournament?.settings?.tournamentLogoUrl
+      settings.tournamentLogoUrls,
+      settings.tournamentLogoUrl
     );
     const overlay = document.getElementById("tv-sponsor-overlay");
     const grid = document.getElementById("tv-sponsor-logos-grid");
@@ -1186,7 +1252,7 @@ export const tvModeMixin = {
     if (!overlay || !grid || urls.length === 0) return;
 
     if (titleEl) {
-      titleEl.textContent = this.state.tournament?.settings?.name || "Dragon Golf Links";
+      titleEl.textContent = settings.name || "Dragon Golf Links";
     }
     grid.innerHTML = renderTournamentLogosStripHTML(urls, titleEl?.textContent || "Nhà tài trợ", "desktop");
     overlay.classList.remove("hidden");
@@ -1234,6 +1300,10 @@ export const tvModeMixin = {
       const rotated = this._rotateToNextTvTab(1);
       if (!rotated) {
         this._scrollTvToPage(0, { instant: false });
+        this._tvSingleTabCycleCount = (this._tvSingleTabCycleCount || 0) + 1;
+        if (this._tvSingleTabCycleCount % 2 === 0) {
+          this._maybeFlashSponsorOverlay();
+        }
       }
     } else {
       this._scrollTvToPage(0, { instant: false });

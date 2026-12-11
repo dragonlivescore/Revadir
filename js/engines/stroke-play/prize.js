@@ -8,7 +8,12 @@ import {
   normalizeActiveCourseCombos,
   COURSE_COMBO_ORDER
 } from "../../config/courses.js";
-import { getDefaultPrizeConfig } from "./config.js";
+import {
+  getDefaultPrizeConfig,
+  normalizeGuestConfig,
+  isGuestAutoExcluded,
+  canGolferWinPrize
+} from "./config.js";
 
 export const strokePrizeMixin = {
   evaluateTournament(tournament) {
@@ -22,6 +27,8 @@ export const strokePrizeMixin = {
       ...getDefaultPrizeConfig(),
       ...(settings.prizeConfig || {})
     };
+    const guestConfig = normalizeGuestConfig(settings.guestConfig);
+    const guestAutoExcluded = isGuestAutoExcluded(guestConfig, prizeConfig);
 
     const rawFlights = Array.isArray(tournament.flights) ? tournament.flights : [];
     const allGolfers = [];
@@ -54,7 +61,7 @@ export const strokePrizeMixin = {
 
     const grossRanked = this.rankGolfers(competingGolfers, "gross", settings);
     const netModeKey = formatType === "stroke_stableford" ? "stableford" : "net";
-    const bestNetModeKey = formatType === "stroke_stableford" ? "stableford" : "raw_net";
+    const bestNetModeKey = formatType === "stroke_stableford" ? "best_stableford" : "raw_net";
     // Giải Best Net toàn giải không áp dụng cắt âm; cắt âm chỉ áp dụng tại từng bảng cá nhân
     const netRanked = this.rankGolfers(competingGolfers, bestNetModeKey, settings);
 
@@ -65,11 +72,14 @@ export const strokePrizeMixin = {
     });
 
     // Cơ cấu giải thưởng & Chống trùng giải (Best Gross -> Best Net -> Nhất/Nhì/Ba từng bảng)
+    // Có xét giới hạn đối tượng nhận giải đối với Khách mời (KM) nếu BTC bật phân chia Khách mời.
     const prizeByGolferId = new Map();
     const awardedIds = new Set();
 
     if (prizeConfig.enableBestGross) {
-      const bgWinner = grossRanked.find((g) => g.played > 0);
+      const bgWinner = grossRanked.find(
+        (g) => g.played > 0 && canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
+      );
       if (bgWinner) {
         awardedIds.add(bgWinner.id);
         prizeByGolferId.set(bgWinner.id, {
@@ -82,7 +92,12 @@ export const strokePrizeMixin = {
     }
 
     if (prizeConfig.enableBestNet) {
-      const bnWinner = netRanked.find((g) => g.played > 0 && !awardedIds.has(g.id));
+      const bnWinner = netRanked.find(
+        (g) =>
+          g.played > 0 &&
+          !awardedIds.has(g.id) &&
+          canGolferWinPrize(g, { type: "best_net" }, guestConfig)
+      );
       if (bnWinner) {
         awardedIds.add(bnWinner.id);
         prizeByGolferId.set(bnWinner.id, {
@@ -103,23 +118,24 @@ export const strokePrizeMixin = {
 
     divisions.forEach((div) => {
       const rankedInDiv = divisionLeaderboards[div.id] || [];
-      let slot = 0;
-      for (const candidate of rankedInDiv) {
-        if (candidate.played <= 0) break;
-        if (awardedIds.has(candidate.id)) continue;
-        const tpl = rankTemplates[slot];
-        if (!tpl) break;
-        const divUpper = String(div.name || "").trim().toUpperCase();
-        const divBadgeTitle = divUpper.startsWith("BẢNG") ? divUpper : `BẢNG ${divUpper}`;
-        awardedIds.add(candidate.id);
-        prizeByGolferId.set(candidate.id, {
+      const divUpper = String(div.name || "").trim().toUpperCase();
+      const divBadgeTitle = divUpper.startsWith("BẢNG") ? divUpper : `BẢNG ${divUpper}`;
+      for (const tpl of rankTemplates) {
+        const winner = rankedInDiv.find(
+          (candidate) =>
+            candidate.played > 0 &&
+            !awardedIds.has(candidate.id) &&
+            canGolferWinPrize(candidate, { type: "division", slot: tpl.idx, divisionId: div.id }, guestConfig)
+        );
+        if (!winner) continue;
+        awardedIds.add(winner.id);
+        prizeByGolferId.set(winner.id, {
           code: `DIV_${div.id}_${tpl.idx}`,
           label: `${tpl.icon} ${tpl.prefix} ${divBadgeTitle}`,
           tier: tpl.tier,
           divisionId: div.id,
-          isOfficial: candidate.isFinished
+          isOfficial: winner.isFinished
         });
-        slot++;
       }
     });
 
@@ -157,6 +173,8 @@ export const strokePrizeMixin = {
       usedCourseCombos: usedCourseCombos.length > 0 ? usedCourseCombos : [comboId],
       divisions,
       prizeConfig,
+      guestConfig,
+      guestAutoExcluded,
       evaluatedFlights,
       totalFlights: evaluatedFlights.length,
       flightsFinished,

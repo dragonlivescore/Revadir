@@ -2,7 +2,13 @@
  * Hằng số mẫu Hero & các hàm tiện ích định dạng dùng chung cho Leaderboard và Scorecard Modal.
  */
 
-import { sanitizeLogoUrl, normalizeTournamentLogoUrls } from "../../services/data-service.js";
+import {
+  sanitizeLogoUrl,
+  sanitizeBannerUrl,
+  normalizeBannerMetaPosition,
+  normalizeBannerOverlaySize,
+  normalizeTournamentLogoUrls
+} from "../../services/data-service.js";
 import { escapeHtml } from "../../utils/dom.js";
 import { patchHtmlIfChanged, patchTextIfChanged } from "./keyed-patcher.js";
 
@@ -50,8 +56,13 @@ export const HERO_MATCHPLAY_TEMPLATE_HTML = `
       </div>
     </div>
 
-    <!-- Hero Match Play Scoreboard -->
-    <div class="rounded-3xl bg-black/35 backdrop-blur-md border border-white/15 p-4 sm:p-5 shadow-2xl space-y-3.5">
+    <div id="lb-match-hero-main" class="space-y-3.5">
+      <div id="lb-match-banner-col" class="hidden hero-banner-wrap"></div>
+      <div id="lb-match-scoreboard-col" class="space-y-2.5 min-w-0">
+        <div id="lb-match-banner-meta" class="hidden hero-banner-meta-strip"></div>
+
+        <!-- Hero Match Play Scoreboard -->
+        <div id="lb-match-scoreboard-card" class="rounded-3xl bg-black/35 backdrop-blur-md border border-white/15 p-4 sm:p-5 shadow-2xl space-y-3.5">
       <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
         <span id="lb-hero-eyebrow" class="uppercase tracking-[0.16em] text-emerald-300 font-black">TỔNG TỶ SỐ ĐỐI KHÁNG</span>
         <span id="lb-target-badge" class="px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-300/30 font-extrabold"></span>
@@ -120,6 +131,8 @@ export const HERO_MATCHPLAY_TEMPLATE_HTML = `
         <div id="lb-match-counts" class="flex items-center gap-1.5 flex-wrap font-semibold"></div>
         <div id="lb-ntp-note" class="text-[11px] text-amber-200/90 font-semibold flex flex-wrap items-center gap-1"></div>
       </div>
+        </div>
+      </div>
     </div>
   </div>
 `;
@@ -174,6 +187,135 @@ export function renderClubLogoImgHTML(clubInfo, sizeCls = "w-7 h-7", opts = {}) 
 
 export function renderTournamentLogoImgHTML(logoUrl, altText, imgCls = "w-full h-full object-contain") {
   return `<img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(altText || "Logo Giải đấu")}" onerror="this.style.display='none'" class="${imgCls}" />`;
+}
+
+/**
+ * Render cụm nhãn thông tin sân + thể thức đặt nổi ở góc trên (trái / phải / 2 góc) của Banner.
+ * Trên mobile (< md) tự ẩn khỏi ảnh để tránh che chữ và nhường cho thanh thông tin gọn ngay bên dưới.
+ */
+export function renderBannerCornerOverlayHTML({
+  metaPosition = "corners",
+  badgesHtml = "",
+  statusBadgeHtml = ""
+} = {}) {
+  const pos = normalizeBannerMetaPosition(metaPosition);
+  if (pos === "bar") return "";
+
+  const venuePill = `
+    <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/70 backdrop-blur-md border border-white/20 shadow-lg max-w-full">
+      <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-5 h-5 rounded-md bg-white p-0.5 object-contain shrink-0 ring-1 ring-white/30" />
+      <span class="w-2 h-2 rounded-full bg-emerald-400 live-dot shrink-0"></span>
+      <span class="text-[10px] lg:text-[11px] font-black uppercase tracking-[0.14em] text-emerald-300 truncate">Dragon Golf Links • Official Live Score</span>
+    </div>
+  `;
+
+  const leftStack = statusBadgeHtml
+    ? `<div class="flex flex-col items-start gap-1.5">${venuePill}<div class="inline-flex items-center">${statusBadgeHtml}</div></div>`
+    : venuePill;
+
+  const rightPills = badgesHtml
+    ? `<div class="flex flex-wrap items-center justify-end gap-1.5 text-[11px] font-bold hero-corner-badges">${badgesHtml}</div>`
+    : "";
+
+  const leftAlignedPills = badgesHtml
+    ? `<div class="flex flex-wrap items-center justify-start gap-1.5 text-[11px] font-bold hero-corner-badges">${badgesHtml}</div>`
+    : "";
+
+  if (pos === "top_left") {
+    return `
+      <div class="hero-banner-corner-overlay hidden md:flex flex-col items-start gap-2 absolute top-3.5 left-3.5 lg:top-4 lg:left-4 z-20 max-w-[68%] pointer-events-none">
+        ${venuePill}
+        ${leftAlignedPills}
+        ${statusBadgeHtml ? `<div class="inline-flex items-center">${statusBadgeHtml}</div>` : ""}
+      </div>
+    `;
+  }
+
+  if (pos === "top_right") {
+    return `
+      <div class="hero-banner-corner-overlay hidden md:flex flex-col items-end gap-2 absolute top-3.5 right-3.5 lg:top-4 lg:right-4 z-20 max-w-[68%] pointer-events-none">
+        ${venuePill}
+        ${rightPills}
+        ${statusBadgeHtml ? `<div class="inline-flex items-center">${statusBadgeHtml}</div>` : ""}
+      </div>
+    `;
+  }
+
+  // Mặc định "corners": Góc trên trái = Dragon Golf Links (+ Trạng thái), Góc trên phải = Sân & Thể thức
+  return `
+    <div class="hero-banner-corner-overlay hidden md:flex items-start justify-between gap-3 absolute top-3.5 inset-x-3.5 lg:top-4 lg:inset-x-4 z-20 pointer-events-none">
+      <div class="max-w-[44%] min-w-0">${leftStack}</div>
+      <div class="max-w-[52%] min-w-0">${rightPills}</div>
+    </div>
+  `;
+}
+
+export function getBannerOverlayHeightClasses(overlaySize = "standard") {
+  const size = normalizeBannerOverlaySize(overlaySize);
+  if (size === "compact") return "md:min-h-[380px] lg:min-h-[440px] xl:min-h-[470px]";
+  if (size === "tall") return "md:aspect-[16/9]";
+  return "md:min-h-[430px] lg:min-h-[520px] xl:min-h-[560px]";
+}
+
+/**
+ * Render khung Banner giải đấu thích ứng các bố cục:
+ * - `split`: Khung 16:9 / tiêu chuẩn nằm ở cột trái trên PC (cạnh Spotlight / Tỷ số) và xếp dọc trên Mobile.
+ * - `full`: Khung toàn chiều rộng + nền mờ Ambient Blur cho banner dài ngang (>2.1:1) hoặc khi chọn Full.
+ * Luôn hiển thị `object-contain` trên nền mờ chính ảnh banner để 100% không cắt mất chữ hay viền góc.
+ */
+export function renderTournamentBannerFrameHTML(
+  bannerUrl,
+  tournamentName = "Banner Giải Đấu",
+  layoutMode = "split",
+  cornerOverlayHtml = ""
+) {
+  const safeUrl = sanitizeBannerUrl(bannerUrl);
+  if (!safeUrl) return "";
+  const isFull = layoutMode === "full";
+  const wrapCls = isFull
+    ? "hero-banner-card hero-banner-full relative w-full h-[175px] sm:h-[225px] lg:h-[270px] rounded-2xl sm:rounded-3xl overflow-hidden border border-white/20 shadow-2xl bg-slate-950/75 flex items-center justify-center"
+    : "hero-banner-card hero-banner-split relative w-full flex-1 min-h-[185px] sm:min-h-[220px] lg:min-h-[245px] rounded-2xl sm:rounded-3xl overflow-hidden border border-white/20 shadow-2xl bg-slate-950/75 flex items-center justify-center";
+  const fgCls = isFull
+    ? "relative z-10 w-auto max-w-full h-full object-contain block mx-auto"
+    : "relative z-10 w-full h-full max-h-[250px] sm:max-h-[310px] lg:max-h-[340px] object-contain block mx-auto";
+
+  return `
+    <div class="${wrapCls}">
+      <img src="${escapeHtml(safeUrl)}" alt="" aria-hidden="true" class="hero-banner-blur-bg" />
+      <img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(tournamentName || "Banner Giải Đấu")}"
+        onload="window.App?.onHeroBannerImageLoad?.(this)"
+        onerror="this.closest('.hero-banner-card')?.classList.add('hidden')"
+        class="${fgCls}" />
+      ${isFull && cornerOverlayHtml ? cornerOverlayHtml : ""}
+      <div class="pointer-events-none absolute inset-0 rounded-2xl sm:rounded-3xl ring-1 ring-inset ring-white/15"></div>
+    </div>
+  `;
+}
+
+/**
+ * Thanh thông tin vận hành gọn gàng đi kèm Banner (khi ẩn tiêu đề chữ mặc định):
+ * giữ nhận diện Dragon Golf Links, chấm LIVE, cụm sân, thể thức & trạng thái kết quả.
+ */
+export function renderBannerVenueMetaStripHTML({ badgesHtml = "", subtitleText = "", compact = false } = {}) {
+  return `
+    <div class="hero-banner-meta-strip rounded-2xl bg-black/35 backdrop-blur-md border border-white/15 ${compact ? "px-3 py-2" : "px-3.5 py-2.5"} flex flex-wrap items-center justify-between gap-2">
+      <div class="inline-flex items-center gap-2 min-w-0">
+        <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-5 h-5 rounded-md bg-white p-0.5 object-contain shrink-0 ring-1 ring-white/30" />
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot shrink-0"></span>
+        <span class="text-[10px] sm:text-[11px] font-black uppercase tracking-[0.14em] text-emerald-300 truncate">Dragon Golf Links • Official Live Score</span>
+      </div>
+      ${
+        subtitleText
+          ? `<div class="text-[11px] font-bold text-amber-200 truncate max-w-full">${escapeHtml(subtitleText)}</div>`
+          : ""
+      }
+      ${
+        badgesHtml
+          ? `<div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">${badgesHtml}</div>`
+          : ""
+      }
+    </div>
+  `;
 }
 
 /**

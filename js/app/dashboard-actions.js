@@ -9,7 +9,12 @@ import {
   normalizeActiveCourseCombos
 } from "../config/courses.js";
 import { DEFAULT_AUTO_LOCK_DELAY_SECONDS } from "../engines/match-play-engine.js";
-import { StrokePlayEngine, isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import {
+  StrokePlayEngine,
+  isStrokePlayFormat,
+  normalizeGuestConfig,
+  resolvePreferLowerHdcOnTie
+} from "../engines/stroke-play-engine.js";
 import {
   DataService,
   createBlankTournament,
@@ -439,7 +444,18 @@ export const dashboardActionsMixin = {
       day3CourseCombo: normalizeCourseComboId(ov.day3CourseCombo || s.day3CourseCombo || "CA"),
       formatType: ov.formatType || s.formatType || "stroke_net",
       maxScoreCap: ov.maxScoreCap || s.maxScoreCap || "double_par",
-      preferLowerHdcOnTie: (ov.preferLowerHdcOnTie ?? s.preferLowerHdcOnTie) !== false,
+      preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(
+        { ...s, ...ov },
+        "division"
+      ),
+      preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(
+        { ...s, ...ov },
+        "division"
+      ),
+      preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(
+        { ...s, ...ov },
+        "best_net"
+      ),
       countbackRule: ov.countbackRule || s.countbackRule || "9_6_3_1",
       countbackShotgunMode: ov.countbackShotgunMode || s.countbackShotgunMode || "course_card",
       autoLockEnabled: (ov.autoLockEnabled ?? s.autoLockEnabled) !== false,
@@ -454,6 +470,7 @@ export const dashboardActionsMixin = {
         ...(s.prizeConfig || {}),
         ...(ov.prizeConfig || {})
       },
+      guestConfig: normalizeGuestConfig(ov.guestConfig || s.guestConfig),
       teamCompetition: ov.teamCompetition
         ? JSON.parse(JSON.stringify(ov.teamCompetition))
         : s.teamCompetition
@@ -476,6 +493,14 @@ export const dashboardActionsMixin = {
         : Array.isArray(s.tournamentLogoUrls)
           ? [...s.tournamentLogoUrls]
           : [],
+      bannerUrl: ov.bannerUrl ?? s.bannerUrl ?? "",
+      bannerThumbUrl: ov.bannerThumbUrl ?? s.bannerThumbUrl ?? "",
+      bannerAspectRatio: Number(ov.bannerAspectRatio ?? s.bannerAspectRatio) || 0,
+      bannerDisplayMode: ov.bannerDisplayMode || s.bannerDisplayMode || "auto",
+      bannerMetaPosition: ov.bannerMetaPosition || s.bannerMetaPosition || "corners",
+      bannerOverlaySize: ov.bannerOverlaySize || s.bannerOverlaySize || "standard",
+      bannerHideDefaultHeader: (ov.bannerHideDefaultHeader ?? s.bannerHideDefaultHeader) !== false,
+      bannerTvInterlude: (ov.bannerTvInterlude ?? s.bannerTvInterlude) !== false,
       clubs: Array.isArray(ov.clubs)
         ? JSON.parse(JSON.stringify(ov.clubs))
         : Array.isArray(s.clubs)
@@ -649,6 +674,39 @@ export const dashboardActionsMixin = {
     } else {
       this.state.createTournamentDraft.prizeConfig[field] = Boolean(val);
     }
+    getAdminUI()?.renderCreateTournamentModal(this);
+  },
+
+  _ensureCreateGuestConfig() {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    if (!this.state.createTournamentDraft.guestConfig) {
+      this.state.createTournamentDraft.guestConfig = normalizeGuestConfig(null);
+    }
+    return this.state.createTournamentDraft.guestConfig;
+  },
+
+  updateCreateGuestConfig(field, value) {
+    const gc = this._ensureCreateGuestConfig();
+    if (field === "mode") {
+      gc.mode = value === "exclude_all" ? "exclude_all" : "limited_prizes";
+    } else {
+      gc[field] = Boolean(value);
+    }
+    getAdminUI()?.renderCreateTournamentModal(this);
+  },
+
+  toggleCreateGuestDivision(divId) {
+    const gc = this._ensureCreateGuestConfig();
+    const clean = String(divId || "").trim();
+    if (!clean) {
+      gc.allowedDivisionIds = [];
+    } else {
+      const cur = Array.isArray(gc.allowedDivisionIds) ? gc.allowedDivisionIds : [];
+      gc.allowedDivisionIds = cur.includes(clean)
+        ? cur.filter((id) => id !== clean)
+        : [...cur, clean];
+    }
+    getAdminUI()?.renderCreateTournamentModal(this);
   },
 
   async submitCreateTournament(event) {
@@ -710,6 +768,15 @@ export const dashboardActionsMixin = {
         Math.round(Number(d.autoLockDelaySeconds ?? DEFAULT_AUTO_LOCK_DELAY_SECONDS) || 0)
       );
 
+      const normalizedDivisions = StrokePlayEngine.normalizeDivisions(d.divisions);
+      const validDivIds = new Set(normalizedDivisions.map((dv) => dv.id));
+      const normalizedGuestCfg = normalizeGuestConfig(d.guestConfig);
+      normalizedGuestCfg.allowedDivisionIds = normalizedGuestCfg.allowedDivisionIds.filter((id) =>
+        validDivIds.has(id)
+      );
+      const preferLowHdcDiv = d.preferLowerHdcOnTieDivision !== false;
+      const preferLowHdcBestNet = d.preferLowerHdcOnTieBestNet !== false;
+
       const commonSettings = {
         name,
         subtitle: String(d.subtitle || "").trim() || autoSubtitle,
@@ -723,19 +790,24 @@ export const dashboardActionsMixin = {
         day3CourseCombo: normalizeCourseComboId(d.day3CourseCombo || "CA"),
         formatType: d.formatType,
         maxScoreCap: d.maxScoreCap,
-        preferLowerHdcOnTie: d.preferLowerHdcOnTie !== false,
+        preferLowerHdcOnTie: preferLowHdcDiv,
+        preferLowerHdcOnTieDivision: preferLowHdcDiv,
+        preferLowerHdcOnTieBestNet: preferLowHdcBestNet,
         countbackRule: d.countbackRule || "9_6_3_1",
         countbackShotgunMode: d.countbackShotgunMode || "course_card",
         autoLockEnabled: d.autoLockEnabled !== false,
         autoLockDelaySeconds: cleanAutoLockSec,
         sys36MaxHdc: Math.max(0, Number(d.sys36MaxHdc) || 36),
-        divisions: StrokePlayEngine.normalizeDivisions(d.divisions),
+        divisions: normalizedDivisions,
         prizeConfig: {
           ...d.prizeConfig,
-          preferLowerHdcOnTie: d.preferLowerHdcOnTie !== false,
+          preferLowerHdcOnTie: preferLowHdcDiv,
+          preferLowerHdcOnTieDivision: preferLowHdcDiv,
+          preferLowerHdcOnTieBestNet: preferLowHdcBestNet,
           autoLockEnabled: d.autoLockEnabled !== false,
           autoLockDelaySeconds: cleanAutoLockSec
         },
+        guestConfig: normalizedGuestCfg,
         ...(d.teamCompetition ? { teamCompetition: JSON.parse(JSON.stringify(d.teamCompetition)) } : {}),
         matchHandicapRule: d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule,
         multiDayMatchPlay: Boolean(d.multiDayMatchPlay),
@@ -745,7 +817,15 @@ export const dashboardActionsMixin = {
         teamAColor: d.teamAColor || "#ea580c",
         teamBName: String(d.teamBName || "").trim() || "ĐỘI B",
         captainB: String(d.captainB || "").trim(),
-        teamBColor: d.teamBColor || "#1e3a8a"
+        teamBColor: d.teamBColor || "#1e3a8a",
+        bannerUrl: String(d.bannerUrl || "").trim(),
+        bannerThumbUrl: String(d.bannerThumbUrl || "").trim(),
+        bannerAspectRatio: Number(d.bannerAspectRatio) || 0,
+        bannerDisplayMode: d.bannerDisplayMode || "auto",
+        bannerMetaPosition: d.bannerMetaPosition || "corners",
+        bannerOverlaySize: d.bannerOverlaySize || "standard",
+        bannerHideDefaultHeader: d.bannerHideDefaultHeader !== false,
+        bannerTvInterlude: d.bannerTvInterlude !== false
       };
 
       let created;
@@ -766,7 +846,10 @@ export const dashboardActionsMixin = {
         });
       } else {
         const freshTournament = createBlankTournament(commonSettings);
-        freshTournament.settings.preferLowerHdcOnTie = d.preferLowerHdcOnTie !== false;
+        freshTournament.settings.preferLowerHdcOnTie = preferLowHdcDiv;
+        freshTournament.settings.preferLowerHdcOnTieDivision = preferLowHdcDiv;
+        freshTournament.settings.preferLowerHdcOnTieBestNet = preferLowHdcBestNet;
+        freshTournament.settings.guestConfig = normalizedGuestCfg;
         freshTournament.settings.countbackShotgunMode = d.countbackShotgunMode || "course_card";
         freshTournament.settings.autoLockEnabled = d.autoLockEnabled !== false;
         freshTournament.settings.autoLockDelaySeconds = cleanAutoLockSec;

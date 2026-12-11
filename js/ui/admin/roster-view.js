@@ -12,6 +12,9 @@ import { MatchPlayEngine } from "../../engines/match-play-engine.js";
 import {
   StrokePlayEngine,
   isAutoSys36Hdc,
+  isGuestClubTag,
+  isGuestAutoExcluded,
+  normalizeGuestConfig,
   normalizeSearchKey,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode
@@ -117,11 +120,17 @@ export const adminRosterMixin = {
       )
       .join("");
 
+    const guestCfg = normalizeGuestConfig(settings.guestConfig);
+    const guestAutoOB = isGuestAutoExcluded(guestCfg, settings.prizeConfig);
     const configuredClubNames = Array.isArray(settings.clubs)
       ? settings.clubs.map((c) => String(c?.name || "").trim()).filter(Boolean)
       : [];
-    const clubDatalistHtml = configuredClubNames.length
-      ? `<datalist id="admin-clubs-datalist">${configuredClubNames
+    const datalistClubNames =
+      guestCfg.enabled && !configuredClubNames.some((n) => isGuestClubTag(n))
+        ? [...configuredClubNames, "KM"]
+        : configuredClubNames;
+    const clubDatalistHtml = datalistClubNames.length
+      ? `<datalist id="admin-clubs-datalist">${datalistClubNames
           .map((cn) => `<option value="${escapeHtml(cn)}"></option>`)
           .join("")}</datalist>`
       : "";
@@ -139,10 +148,20 @@ export const adminRosterMixin = {
           : StrokePlayEngine.resolveDivisionForPlayer("", Number(p.hdc) || 0, divisions).division.name;
         const hdcInputVal = blankSys36 ? "" : String(p.hdc);
         const canSwapThisPlayer = canSwapFlight && existingPlayerIds.has(p.id);
+        const isGuestRow = guestCfg.enabled && isGuestClubTag(p.club);
         return `
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-extrabold text-slate-600 uppercase">Golfer ${idx + 1}</span>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-[11px] font-extrabold text-slate-600 uppercase">Golfer ${idx + 1}</span>
+                ${
+                  isGuestRow
+                    ? guestAutoOB
+                      ? `<span class="px-1.5 py-0.2 rounded bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black">🚫 OB tự động (KM)</span>`
+                      : `<span class="px-1.5 py-0.2 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-black">🎫 Khách mời (KM)</span>`
+                    : ""
+                }
+              </div>
               <div class="flex items-center gap-2.5">
                 ${
                   canSwapThisPlayer
@@ -168,7 +187,7 @@ export const adminRosterMixin = {
                   class="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono outline-none focus:border-emerald-600" />
               </div>
               <div class="col-span-6 sm:col-span-3">
-                <input type="text" ${configuredClubNames.length ? 'list="admin-clubs-datalist"' : ""} placeholder="CLB / Đội" value="${escapeHtml(p.club || "")}"
+                <input type="text" ${datalistClubNames.length ? 'list="admin-clubs-datalist"' : ""} placeholder="${guestCfg.enabled ? "CLB / Đội (KM = Khách mời)" : "CLB / Đội"}" value="${escapeHtml(p.club || "")}"
                   oninput="App.updateFlightDraftPlayer(${idx}, 'club', this.value)"
                   class="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold outline-none focus:border-emerald-600" />
               </div>
@@ -388,9 +407,13 @@ export const adminRosterMixin = {
               `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg ${
                 p.excluded ? "bg-rose-50 border border-rose-200 text-rose-800 line-through" : "bg-slate-100 text-slate-800"
               } text-xs font-semibold">${escapeHtml(p.name)}${
-                p.excluded ? ` <span class="px-1 py-0.2 rounded bg-rose-600 text-white text-[9px] font-black no-underline">OB</span>` : ""
+                p.excluded ? ` <span class="px-1 py-0.2 rounded bg-rose-600 text-white text-[9px] font-black no-underline">${p.excludedByGuestPolicy ? "OB·KM" : "OB"}</span>` : ""
               }${
-                p.club ? ` <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">${escapeHtml(p.club)}</span>` : ""
+                app.state.tournament.settings?.guestConfig?.enabled && p.isGuest
+                  ? ` <span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold no-underline">🎫 KM</span>`
+                  : p.club
+                    ? ` <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">${escapeHtml(p.club)}</span>`
+                    : ""
               }${
                 p.teamDivision ? ` <span class="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-900 border border-indigo-200 text-[10px] font-black" title="Thành viên Giải Đồng Đội Bảng ${escapeHtml(p.teamDivision)}">🏆ĐĐ·${escapeHtml(p.teamDivision)}</span>` : ""
               } <strong class="text-slate-500">(${escapeHtml(p.inputHdc)}•${escapeHtml(p.divisionName)})</strong>${

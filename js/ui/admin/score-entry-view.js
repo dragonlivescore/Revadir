@@ -503,7 +503,9 @@ export const adminScoreEntryMixin = {
         const totals = halfTotals(sc, course);
         const metrics = computeDisplayMetrics(ev, settings.formatType);
         const m = missing[p.id] || 0;
-        const isOB = Boolean(p.excluded === true);
+        const isGuestAutoOB = Boolean(ev.excludedByGuestPolicy);
+        const isOB = Boolean(p.excluded === true) || isGuestAutoOB;
+        const obLocked = metaLocked || (isGuestAutoOB && p.excluded !== true);
 
         const blankSys36 = isAutoSys36Hdc(p.hdc, p.useSystem36);
         const hdcInputVal = blankSys36 ? "" : String(Math.round(Number(p.hdc) || 0));
@@ -539,7 +541,15 @@ export const adminScoreEntryMixin = {
             })
             .join("");
 
-        const missingText = isOB ? "OB · Không tính điểm" : m === 0 ? "đủ 18 hố ✓" : m < 18 ? `thiếu ${m} hố` : "chưa nhập";
+        const missingText = isGuestAutoOB
+          ? "OB tự động (Khách mời)"
+          : isOB
+            ? "OB · Không tính điểm"
+            : m === 0
+              ? "đủ 18 hố ✓"
+              : m < 18
+                ? `thiếu ${m} hố`
+                : "chưa nhập";
         const missingCls = isOB
           ? "text-rose-700 font-black"
           : m === 0
@@ -576,14 +586,18 @@ export const adminScoreEntryMixin = {
                 </select>
 
                 <label class="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded border select-none text-[11px] font-black transition ${
-                  metaLocked ? "opacity-60 cursor-not-allowed " : "cursor-pointer "
+                  obLocked ? "opacity-75 cursor-not-allowed " : "cursor-pointer "
                 }${
                   isOB
                     ? "bg-rose-600 border-rose-700 text-white"
                     : "bg-white border-slate-300 text-slate-600 hover:border-rose-400 hover:text-rose-700"
-                }" title="Tích OB để ẩn Golfer khỏi BXH chính (vẫn giữ nguyên điểm đã nhập)">
-                  <input type="checkbox" data-se-meta-ob="${pIdx}" ${isOB ? "checked" : ""} ${metaLocked ? "disabled" : ""} class="w-3.5 h-3.5 accent-rose-600 cursor-pointer" />
-                  <span>OB</span>
+                }" title="${
+                  isGuestAutoOB && p.excluded !== true
+                    ? "Tự động OB theo cấu hình Khách mời (KM) — thay đổi ở mục Cấu hình giải đấu"
+                    : "Tích OB để ẩn Golfer khỏi BXH chính (vẫn giữ nguyên điểm đã nhập)"
+                }">
+                  <input type="checkbox" data-se-meta-ob="${pIdx}" ${isOB ? "checked" : ""} ${obLocked ? "disabled" : ""} class="w-3.5 h-3.5 accent-rose-600 cursor-pointer" />
+                  <span>${isGuestAutoOB && p.excluded !== true ? "OB·KM" : "OB"}</span>
                 </label>
               </div>
 

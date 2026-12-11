@@ -87,17 +87,143 @@ export function getDefaultPrizeConfig() {
     enableBestNet: false,
     divisionPrizesCount: 3,
     preferLowerHdcOnTie: true,
+    preferLowerHdcOnTieDivision: true,
+    preferLowerHdcOnTieBestNet: true,
     autoLockEnabled: true,
     autoLockDelaySeconds: 60
   };
 }
 
-export function resolvePreferLowerHdcOnTie(settings = {}) {
-  const flag =
+export function resolvePreferLowerHdcOnTie(settings = {}, scope = "division") {
+  const scopeKey = String(scope || "division").toLowerCase();
+  if (scopeKey === "gross") return false;
+
+  const legacyFlag =
     settings?.preferLowerHdcOnTie !== undefined
       ? settings.preferLowerHdcOnTie
       : settings?.prizeConfig?.preferLowerHdcOnTie;
-  return flag !== false;
+  const legacyDefault = legacyFlag !== false;
+
+  if (scopeKey === "best_net" || scopeKey === "raw_net" || scopeKey === "best_stableford") {
+    const bestNetFlag =
+      settings?.preferLowerHdcOnTieBestNet !== undefined
+        ? settings.preferLowerHdcOnTieBestNet
+        : settings?.prizeConfig?.preferLowerHdcOnTieBestNet;
+    return bestNetFlag !== undefined ? Boolean(bestNetFlag) : legacyDefault;
+  }
+
+  const divisionFlag =
+    settings?.preferLowerHdcOnTieDivision !== undefined
+      ? settings.preferLowerHdcOnTieDivision
+      : settings?.prizeConfig?.preferLowerHdcOnTieDivision;
+  return divisionFlag !== undefined ? Boolean(divisionFlag) : legacyDefault;
+}
+
+export function getDefaultGuestConfig() {
+  return {
+    enabled: false,
+    mode: "limited_prizes",
+    allowBestGross: false,
+    allowBestNet: false,
+    allowDivisionFirst: false,
+    allowDivisionSecond: true,
+    allowDivisionThird: true,
+    allowedDivisionIds: []
+  };
+}
+
+export function normalizeGuestConfig(raw) {
+  const defaults = getDefaultGuestConfig();
+  if (!raw || typeof raw !== "object") {
+    return { ...defaults, allowedDivisionIds: [] };
+  }
+  const mode = raw.mode === "exclude_all" ? "exclude_all" : "limited_prizes";
+  const rawAllowedDivs = Array.isArray(raw.allowedDivisionIds)
+    ? raw.allowedDivisionIds
+    : raw.allowedDivisionIds && typeof raw.allowedDivisionIds === "object"
+      ? Object.keys(raw.allowedDivisionIds)
+          .sort((a, b) => Number(a) - Number(b))
+          .map((k) => raw.allowedDivisionIds[k])
+      : [];
+  const seen = new Set();
+  const allowedDivisionIds = [];
+  rawAllowedDivs.forEach((id) => {
+    const clean = String(id == null ? "" : id).trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    allowedDivisionIds.push(clean);
+  });
+
+  return {
+    enabled: Boolean(raw.enabled === true),
+    mode,
+    allowBestGross: Boolean(raw.allowBestGross === true),
+    allowBestNet: Boolean(raw.allowBestNet === true),
+    allowDivisionFirst: Boolean(raw.allowDivisionFirst === true),
+    allowDivisionSecond:
+      raw.allowDivisionSecond !== undefined ? Boolean(raw.allowDivisionSecond) : defaults.allowDivisionSecond,
+    allowDivisionThird:
+      raw.allowDivisionThird !== undefined ? Boolean(raw.allowDivisionThird) : defaults.allowDivisionThird,
+    allowedDivisionIds
+  };
+}
+
+export function isGuestClubTag(rawClub) {
+  const norm = normalizeSearchKey(rawClub);
+  if (!norm) return false;
+  return (
+    norm === "km" ||
+    norm === "k.m" ||
+    norm === "khach moi" ||
+    norm === "khachmoi" ||
+    norm === "guest"
+  );
+}
+
+export function isGuestGolfer(player) {
+  if (!player || typeof player !== "object") return false;
+  return isGuestClubTag(player.club);
+}
+
+export function isGuestAutoExcluded(guestConfig, prizeConfig = {}) {
+  const cfg = normalizeGuestConfig(guestConfig);
+  if (!cfg.enabled) return false;
+  if (cfg.mode === "exclude_all") return true;
+  const allowGross = Boolean(cfg.allowBestGross) && prizeConfig?.enableBestGross !== false;
+  const allowNet = Boolean(cfg.allowBestNet) && prizeConfig?.enableBestNet !== false;
+  const allowDiv1 = Boolean(cfg.allowDivisionFirst);
+  const allowDiv2 = Boolean(cfg.allowDivisionSecond);
+  const allowDiv3 = Boolean(cfg.allowDivisionThird) && Number(prizeConfig?.divisionPrizesCount) !== 2;
+  return !(allowGross || allowNet || allowDiv1 || allowDiv2 || allowDiv3);
+}
+
+export function isPlayerEffectivelyExcluded(player, settings = {}) {
+  if (!player || typeof player !== "object") return false;
+  if (player.excluded === true) return true;
+  return isGuestGolfer(player) && isGuestAutoExcluded(settings?.guestConfig, settings?.prizeConfig);
+}
+
+export function canGolferWinPrize(golfer, prizeTarget = {}, guestConfig = null) {
+  const cfg = normalizeGuestConfig(guestConfig);
+  if (!cfg.enabled) return true;
+  const isGuest = Boolean(golfer?.isGuest || isGuestGolfer(golfer));
+  if (!isGuest) return true;
+  if (cfg.mode === "exclude_all") return false;
+
+  const type = String(prizeTarget?.type || "").toLowerCase();
+  if (type === "best_gross") return Boolean(cfg.allowBestGross);
+  if (type === "best_net") return Boolean(cfg.allowBestNet);
+  if (type === "division") {
+    const divId = String(prizeTarget?.divisionId || "").trim();
+    if (cfg.allowedDivisionIds.length > 0 && divId && !cfg.allowedDivisionIds.includes(divId)) {
+      return false;
+    }
+    const slot = Number(prizeTarget?.slot) || 0;
+    if (slot === 1) return Boolean(cfg.allowDivisionFirst);
+    if (slot === 2) return Boolean(cfg.allowDivisionSecond);
+    if (slot === 3) return Boolean(cfg.allowDivisionThird);
+  }
+  return false;
 }
 
 export function normalizeSearchKey(str) {

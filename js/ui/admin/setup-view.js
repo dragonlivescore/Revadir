@@ -17,10 +17,22 @@ import {
   MAX_SCORE_CAP_OPTIONS,
   COUNTBACK_RULE_OPTIONS,
   COUNTBACK_SHOTGUN_OPTIONS,
+  normalizeGuestConfig,
+  isGuestAutoExcluded,
+  resolvePreferLowerHdcOnTie,
   normalizeTeamCompetitionConfig,
   isStrokePlayFormat
 } from "../../engines/stroke-play-engine.js";
-import { sanitizeLogoUrl, normalizeTournamentLogoUrls } from "../../services/data-service.js";
+import {
+  sanitizeLogoUrl,
+  sanitizeBannerUrl,
+  sanitizeBannerThumbUrl,
+  normalizeBannerDisplayMode,
+  normalizeBannerMetaPosition,
+  normalizeBannerOverlaySize,
+  normalizeBannerAspectRatio,
+  normalizeTournamentLogoUrls
+} from "../../services/data-service.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import { TEAM_COLOR_PRESETS, formatCourseHoleRange, formatDivShortLabel } from "./helpers.js";
 
@@ -34,8 +46,8 @@ export const adminSetupMixin = {
       s.autoLockDelaySeconds !== undefined ? s.autoLockDelaySeconds : s.prizeConfig?.autoLockDelaySeconds;
     const rawEnabled =
       s.autoLockEnabled !== undefined ? s.autoLockEnabled : s.prizeConfig?.autoLockEnabled;
-    const rawPreferLowHdc =
-      s.preferLowerHdcOnTie !== undefined ? s.preferLowerHdcOnTie : s.prizeConfig?.preferLowerHdcOnTie;
+    const preferLowerHdcDivision = resolvePreferLowerHdcOnTie(s, "division");
+    const preferLowerHdcBestNet = resolvePreferLowerHdcOnTie(s, "best_net");
 
     const parsedDelay =
       rawDelay !== undefined && rawDelay !== null && rawDelay !== ""
@@ -59,9 +71,12 @@ export const adminSetupMixin = {
         day3CourseCombo: normalizeCourseComboId(s.day3CourseCombo || "CA"),
         formatType: s.formatType || "stroke_net",
         maxScoreCap: s.maxScoreCap || "double_par",
-        preferLowerHdcOnTie: rawPreferLowHdc !== false,
+        preferLowerHdcOnTie: preferLowerHdcDivision,
+        preferLowerHdcOnTieDivision: preferLowerHdcDivision,
+        preferLowerHdcOnTieBestNet: preferLowerHdcBestNet,
         countbackRule: s.countbackRule || "9_6_3_1",
         countbackShotgunMode: s.countbackShotgunMode || "course_card",
+        caddieScoringMode: s.caddieScoringMode === "single_player" ? "single_player" : "flight",
         autoLockEnabled,
         autoLockDelaySeconds,
         sys36MaxHdc: Number(s.sys36MaxHdc) || 36,
@@ -84,6 +99,14 @@ export const adminSetupMixin = {
         teamBLogoUrl: sanitizeLogoUrl(s.teamBLogoUrl),
         tournamentLogoUrls: normalizeTournamentLogoUrls(s.tournamentLogoUrls, s.tournamentLogoUrl),
         tournamentLogoUrl: normalizeTournamentLogoUrls(s.tournamentLogoUrls, s.tournamentLogoUrl)[0] || "",
+        bannerUrl: sanitizeBannerUrl(s.bannerUrl),
+        bannerThumbUrl: sanitizeBannerThumbUrl(s.bannerThumbUrl, s.bannerUrl),
+        bannerAspectRatio: normalizeBannerAspectRatio(s.bannerAspectRatio),
+        bannerDisplayMode: normalizeBannerDisplayMode(s.bannerDisplayMode),
+        bannerMetaPosition: normalizeBannerMetaPosition(s.bannerMetaPosition),
+        bannerOverlaySize: normalizeBannerOverlaySize(s.bannerOverlaySize),
+        bannerHideDefaultHeader: s.bannerHideDefaultHeader !== false,
+        bannerTvInterlude: s.bannerTvInterlude !== false,
         clubs: Array.isArray(s.clubs)
           ? s.clubs.map((c, idx) => ({
               id: String(c?.id || `club_${idx + 1}`),
@@ -91,6 +114,7 @@ export const adminSetupMixin = {
               logoUrl: sanitizeLogoUrl(c?.logoUrl)
             }))
           : [],
+        guestConfig: normalizeGuestConfig(s.guestConfig),
         teamCompetition: normalizeTeamCompetitionConfig(s.teamCompetition)
       })
     );
@@ -207,6 +231,40 @@ export const adminSetupMixin = {
         <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-3.5">
           <div class="text-xs font-black uppercase tracking-wider text-emerald-800">2. Cấu Hình Chi Tiết Đấu Gậy (Stroke Play)</div>
 
+          <div class="rounded-xl bg-white border border-emerald-200 p-3 space-y-2">
+            <div class="text-xs font-black uppercase tracking-wide text-emerald-900">📱 Chế Độ Nhập Điểm Caddie</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button type="button" onclick="App.updateSetupField('caddieScoringMode', 'flight')"
+                class="rounded-xl border-2 p-2.5 text-left transition flex items-start gap-2 ${
+                  d.caddieScoringMode !== "single_player"
+                    ? "border-emerald-600 bg-emerald-50/80 text-emerald-950 shadow-xs"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                }">
+                <span class="w-4 h-4 mt-0.5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
+                  d.caddieScoringMode !== "single_player" ? "bg-emerald-600 text-white" : "border border-slate-300 bg-white text-transparent"
+                }">✓</span>
+                <div class="min-w-0">
+                  <div class="text-xs font-black leading-tight">👥 Nhập cả Flight (Mặc định)</div>
+                  <div class="text-[11px] font-medium opacity-85 mt-0.5">1 caddie nhập điểm cho cả nhóm 1–4 golfer trên 1 màn hình.</div>
+                </div>
+              </button>
+              <button type="button" onclick="App.updateSetupField('caddieScoringMode', 'single_player')"
+                class="rounded-xl border-2 p-2.5 text-left transition flex items-start gap-2 ${
+                  d.caddieScoringMode === "single_player"
+                    ? "border-orange-600 bg-orange-50/80 text-orange-950 shadow-xs"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                }">
+                <span class="w-4 h-4 mt-0.5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
+                  d.caddieScoringMode === "single_player" ? "bg-orange-600 text-white" : "border border-slate-300 bg-white text-transparent"
+                }">✓</span>
+                <div class="min-w-0">
+                  <div class="text-xs font-black leading-tight">👤 Nhập riêng từng Golfer</div>
+                  <div class="text-[11px] font-medium opacity-85 mt-0.5">Chung mã PIN Flight, mỗi caddie chọn 1–2 khách để nhập riêng trên thẻ 18 hố (Gross + Over).</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
           ${
             d.formatType !== "stroke_stableford"
               ? `
@@ -236,15 +294,26 @@ export const adminSetupMixin = {
 
           <div class="rounded-xl bg-white border border-emerald-200 p-3 space-y-2.5">
             <div class="text-xs font-black uppercase tracking-wide text-emerald-900">⚖️ Phân xử hòa (Tie-breaker)</div>
-            <label class="flex items-start gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-              <input type="checkbox" ${d.preferLowerHdcOnTie !== false ? "checked" : ""}
-                onchange="App.updateSetupField('preferLowerHdcOnTie', this.checked, false)"
-                class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
-              <span>
-                Ưu tiên người có HDC thấp hơn thắng khi bằng điểm
-                <span class="block text-[11px] font-normal text-slate-500">Mặc định bật cho Net / System 36 / Stableford (không áp dụng khi xét Best Gross).</span>
-              </span>
-            </label>
+            <div class="space-y-2">
+              <label class="flex items-start gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" ${d.preferLowerHdcOnTieDivision !== false ? "checked" : ""}
+                  onchange="App.updateSetupField('preferLowerHdcOnTieDivision', this.checked, false)"
+                  class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
+                <span>
+                  Ưu tiên HDC thấp hơn khi hòa điểm tại <strong>Các Bảng Đấu</strong> (Nhất / Nhì / Ba bảng)
+                  <span class="block text-[11px] font-normal text-slate-500">Bằng Net trong bảng xét người có HDC thấp hơn thắng trước; HDC bằng nhau mới xét Countback.</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" ${d.preferLowerHdcOnTieBestNet !== false ? "checked" : ""}
+                  onchange="App.updateSetupField('preferLowerHdcOnTieBestNet', this.checked, false)"
+                  class="w-4 h-4 mt-0.5 rounded accent-indigo-600 shrink-0" />
+                <span>
+                  Ưu tiên HDC thấp hơn khi hòa điểm tại <strong>Giải Best Net / Best Points</strong> (Toàn giải)
+                  <span class="block text-[11px] font-normal text-slate-500">Bỏ tích nếu muốn hòa điểm Best Net thì xét Countback ngay (không so HDC trước). Không áp dụng cho Best Gross.</span>
+                </span>
+              </label>
+            </div>
             <div>
               <label class="block text-[11px] font-bold text-slate-700 mb-1">Countback 9 hố sau</label>
               <select onchange="App.updateSetupField('countbackRule', this.value, false)" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold outline-none focus:border-orange-500">
@@ -291,6 +360,8 @@ export const adminSetupMixin = {
               </select>
             </div>
           </div>
+
+          ${this._renderGuestConfigHTML("setupDraft", d)}
 
           ${this._renderClubsConfigHTML("setupDraft", d.clubs || [])}
 
@@ -485,6 +556,17 @@ export const adminSetupMixin = {
             </select>
           </div>
 
+          ${this._renderBannerCompactCardHTML({
+            draftKey: "setupDraft",
+            bannerUrl: d.bannerUrl || "",
+            bannerAspectRatio: d.bannerAspectRatio || 0,
+            bannerDisplayMode: d.bannerDisplayMode || "auto",
+            bannerMetaPosition: d.bannerMetaPosition || "corners",
+            bannerOverlaySize: d.bannerOverlaySize || "standard",
+            bannerHideDefaultHeader: d.bannerHideDefaultHeader !== false,
+            bannerTvInterlude: d.bannerTvInterlude !== false
+          })}
+
           ${this._renderTournamentLogosPickerHTML({
             draftKey: "setupDraft",
             logoUrls: d.tournamentLogoUrls,
@@ -670,7 +752,179 @@ export const adminSetupMixin = {
         }
       </div>
     `;
-  }
+  },
+
+  _renderGuestConfigHTML(draftKey, d) {
+    const isSetup = draftKey === "setupDraft";
+    const updateFn = isSetup ? "App.updateSetupGuestConfig" : "App.updateCreateGuestConfig";
+    const toggleDivFn = isSetup ? "App.toggleSetupGuestDivision" : "App.toggleCreateGuestDivision";
+    const gc = normalizeGuestConfig(d?.guestConfig);
+    const pc = d?.prizeConfig || {};
+    const divisions = Array.isArray(d?.divisions) ? d.divisions : [];
+    const bestGrossOn = pc.enableBestGross !== false;
+    const bestNetOn = Boolean(pc.enableBestNet);
+    const hasDiv3 = Number(pc.divisionPrizesCount) !== 2;
+    const isAutoOB = isGuestAutoExcluded(gc, pc);
+    const hasAnyDivSlot = Boolean(gc.allowDivisionFirst || gc.allowDivisionSecond || (gc.allowDivisionThird && hasDiv3));
+    const allowedDivIds = Array.isArray(gc.allowedDivisionIds) ? gc.allowedDivisionIds : [];
+    const validAllowedDivs = divisions.filter((dv) => allowedDivIds.includes(dv.id));
+
+    const allowedPrizeLabels = [];
+    if (gc.allowBestGross && bestGrossOn) allowedPrizeLabels.push("Best Gross");
+    if (gc.allowBestNet && bestNetOn) allowedPrizeLabels.push(d?.formatType === "stroke_stableford" ? "Best Points" : "Best Net");
+    const divSlotLabels = [];
+    if (gc.allowDivisionFirst) divSlotLabels.push("Nhất");
+    if (gc.allowDivisionSecond) divSlotLabels.push("Nhì");
+    if (gc.allowDivisionThird && hasDiv3) divSlotLabels.push("Ba");
+    if (divSlotLabels.length > 0) {
+      const scopeTxt =
+        validAllowedDivs.length > 0
+          ? validAllowedDivs.map((dv) => formatDivShortLabel(dv.name)).join(", ")
+          : "tất cả bảng";
+      allowedPrizeLabels.push(`Giải ${divSlotLabels.join(", ")} (${scopeTxt})`);
+    }
+
+    const divScopeHtml =
+      hasAnyDivSlot && divisions.length > 0
+        ? `
+          <div class="pt-2 border-t border-amber-200/70 space-y-1.5">
+            <div class="text-[11px] font-bold text-slate-700">Phạm vi bảng đấu Khách mời được xét giải bảng:</div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="${toggleDivFn}('')"
+                class="px-2.5 py-1 rounded-lg border text-[11px] font-extrabold transition ${
+                  validAllowedDivs.length === 0
+                    ? "bg-amber-600 border-amber-700 text-white shadow-xs"
+                    : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
+                }">
+                Tất cả các bảng
+              </button>
+              ${divisions
+                .map((dv) => {
+                  const selected = allowedDivIds.includes(dv.id);
+                  return `
+                    <button type="button" onclick="${toggleDivFn}('${escapeJsStr(dv.id)}')"
+                      class="px-2.5 py-1 rounded-lg border text-[11px] font-extrabold transition ${
+                        selected
+                          ? "bg-emerald-600 border-emerald-700 text-white shadow-xs"
+                          : "bg-white border-slate-300 text-slate-700 hover:border-amber-400"
+                      }">
+                      ${selected ? "✓ " : ""}${escapeHtml(formatDivShortLabel(dv.name))}
+                    </button>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+    const statusBannerHtml = isAutoOB
+      ? `
+        <div class="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-2 text-[11px] font-bold text-rose-900">
+          🚫 <strong>Tự động đánh dấu OB:</strong> ${
+            gc.mode === "exclude_all"
+              ? "Đang chọn Khách mời không tính điểm."
+              : "Chưa tích chọn giải thưởng nào cho Khách mời."
+          } Mọi Golfer ghi <code>KM</code> (hoặc <code>Khách mời</code>) ở cột <strong>CLB / Đội</strong> sẽ tự động đánh dấu <strong>OB</strong> — ẩn khỏi BXH chính và không xét giải.
+        </div>
+      `
+      : `
+        <div class="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-2 text-[11px] font-semibold text-emerald-950">
+          ✅ <strong>Khách mời (CLB/Đội = <code>KM</code>)</strong> vẫn lên BXH và được xét: <strong>${escapeHtml(allowedPrizeLabels.join(" · "))}</strong>. Các giải còn lại tự động dành cho Hội viên chính thức.
+        </div>
+      `;
+
+    return `
+      <div class="rounded-xl bg-amber-50/50 border border-amber-200 p-3 space-y-2.5">
+        <label class="flex items-start gap-2.5 cursor-pointer">
+          <input type="checkbox" ${gc.enabled ? "checked" : ""}
+            onchange="${updateFn}('enabled', this.checked)"
+            class="w-4 h-4 mt-0.5 rounded accent-amber-600 shrink-0" />
+          <div>
+            <div class="text-xs font-black uppercase tracking-wide text-amber-950">🎫 Phân chia Khách mời (KM) &amp; Giải thưởng được nhận</div>
+            <div class="text-[11px] text-slate-600 mt-0.5">
+              Tự nhận diện Golfer ghi <strong>KM</strong> (hoặc <strong>Khách mời</strong>) tại cột <strong>CLB / Đội</strong>. Nếu chọn không tính điểm hoặc không tích giải nào, hệ thống tự động đánh dấu <strong>OB</strong>.
+            </div>
+          </div>
+        </label>
+
+        ${
+          gc.enabled
+            ? `
+              <div class="space-y-2.5 pt-2 border-t border-amber-200/80">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button type="button" onclick="${updateFn}('mode', 'limited_prizes')"
+                    class="px-3 py-2 rounded-xl border-2 text-left transition ${
+                      gc.mode !== "exclude_all"
+                        ? "border-amber-600 bg-white text-amber-950 shadow-xs"
+                        : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300"
+                    }">
+                    <div class="text-xs font-black">🏆 Tính điểm &amp; Chọn giải được nhận</div>
+                    <div class="text-[10.5px] font-medium opacity-80 mt-0.5">Lên bảng xếp hạng, chỉ xét các giải được tích bên dưới</div>
+                  </button>
+                  <button type="button" onclick="${updateFn}('mode', 'exclude_all')"
+                    class="px-3 py-2 rounded-xl border-2 text-left transition ${
+                      gc.mode === "exclude_all"
+                        ? "border-rose-600 bg-rose-50 text-rose-950 shadow-xs"
+                        : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300"
+                    }">
+                    <div class="text-xs font-black">🚫 Khách mời không tính điểm (Tự động OB)</div>
+                    <div class="text-[10.5px] font-medium opacity-80 mt-0.5">Tự đánh dấu OB toàn bộ cột CLB/Đội ghi KM</div>
+                  </button>
+                </div>
+
+                ${
+                  gc.mode !== "exclude_all"
+                    ? `
+                      <div class="rounded-xl bg-white border border-amber-200/90 p-2.5 space-y-2">
+                        <div class="text-[11px] font-black uppercase text-slate-700">Các giải thưởng Khách mời (KM) ĐƯỢC PHÉP nhận:</div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label class="inline-flex items-center gap-2 text-xs font-bold ${bestGrossOn ? "text-slate-800 cursor-pointer" : "text-slate-400 cursor-not-allowed"}">
+                            <input type="checkbox" ${gc.allowBestGross && bestGrossOn ? "checked" : ""} ${bestGrossOn ? "" : "disabled"}
+                              onchange="${updateFn}('allowBestGross', this.checked)"
+                              class="w-4 h-4 rounded accent-amber-600" />
+                            <span>🏆 Giải Best Gross${bestGrossOn ? "" : " (đang tắt)"}</span>
+                          </label>
+                          <label class="inline-flex items-center gap-2 text-xs font-bold ${bestNetOn ? "text-slate-800 cursor-pointer" : "text-slate-400 cursor-not-allowed"}">
+                            <input type="checkbox" ${gc.allowBestNet && bestNetOn ? "checked" : ""} ${bestNetOn ? "" : "disabled"}
+                              onchange="${updateFn}('allowBestNet', this.checked)"
+                              class="w-4 h-4 rounded accent-indigo-600" />
+                            <span>👑 Giải Best Net / Points${bestNetOn ? "" : " (đang tắt)"}</span>
+                          </label>
+                          <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                            <input type="checkbox" ${gc.allowDivisionFirst ? "checked" : ""}
+                              onchange="${updateFn}('allowDivisionFirst', this.checked)"
+                              class="w-4 h-4 rounded accent-amber-600" />
+                            <span>🥇 Giải Nhất các bảng</span>
+                          </label>
+                          <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                            <input type="checkbox" ${gc.allowDivisionSecond ? "checked" : ""}
+                              onchange="${updateFn}('allowDivisionSecond', this.checked)"
+                              class="w-4 h-4 rounded accent-emerald-600" />
+                            <span>🥈 Giải Nhì các bảng</span>
+                          </label>
+                          <label class="inline-flex items-center gap-2 text-xs font-bold ${hasDiv3 ? "text-slate-800 cursor-pointer" : "text-slate-400 cursor-not-allowed"}">
+                            <input type="checkbox" ${gc.allowDivisionThird && hasDiv3 ? "checked" : ""} ${hasDiv3 ? "" : "disabled"}
+                              onchange="${updateFn}('allowDivisionThird', this.checked)"
+                              class="w-4 h-4 rounded accent-emerald-600" />
+                            <span>🥉 Giải Ba các bảng${hasDiv3 ? "" : " (đang chọn Top 2)"}</span>
+                          </label>
+                        </div>
+                        ${divScopeHtml}
+                        <p class="text-[10.5px] text-slate-500">ℹ️ Các giải kỹ thuật (Longest Drive, Nearest to the Pin) do BTC xét độc lập ngoài bảng điểm gậy.</p>
+                      </div>
+                    `
+                    : ""
+                }
+
+                ${statusBannerHtml}
+              </div>
+            `
+            : ""
+        }
+      </div>
+    `;
+  },
 
   // ==========================================================================
   // 2. FORM THÊM / SỬA FLIGHT ĐẤU GẬY (CHỌN RIÊNG CỤM SÂN AB / BC / CA)

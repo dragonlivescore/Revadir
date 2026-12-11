@@ -164,6 +164,14 @@ function renderHandicapDots(strokesReceived) {
 }
 
 export const caddieStrokeKeypadMixin = {
+  _isV2ClearHoldActive() {
+    return Boolean(_v2ClearHoldState);
+  },
+
+  _syncV2DockHeight(dockEl) {
+    syncDockHeightObserver(dockEl);
+  },
+
   /**
    * Gỡ trạng thái UI v2 khi chuyển về v1 / Match Play / rời màn hình Caddie.
    */
@@ -186,25 +194,43 @@ export const caddieStrokeKeypadMixin = {
   },
 
   /**
-   * Hook được gọi sau khi 1 điểm đã ghi vào nháp (kể cả sau khi qua bottom sheet 4.1 / 4.2):
-   * Tự động di chuyển con trỏ sang golfer kế tiếp chưa có điểm.
+   * Hook được gọi sau khi 1 điểm đã ghi vào nháp (kể cả sau khi qua bottom sheet 4.2):
+   * - Chế độ nhập từng golfer (single_player): ủy quyền cho `onSinglePlayerStrokeCommitted`.
+   * - Chế độ nhập cả Flight (v2):
+   *   + Nếu vừa nhập MỚI (ô trước đó trống): tự động nhảy sang golfer kế tiếp chưa có điểm.
+   *   + Nếu vừa SỬA điểm cũ (ô trước đó đã có điểm): giữ nguyên golfer vừa sửa để tránh chạm nhầm đè người kế tiếp.
    */
-  onStrokeCommitted(app, flightId, holeNum, playerId, strokesOrNull) {
+  onStrokeCommitted(app, flightId, holeNum, playerId, strokesOrNull, meta = {}) {
     if (!app || app.state?.activeCaddieFlightId !== flightId) return;
     if (typeof this.isV2 === "function" && !this.isV2()) return;
     const flight = app.state?.evaluation?.evaluatedFlights?.find((f) => f.id === flightId);
     if (!flight) return;
 
+    if (
+      app.state?.tournament?.settings?.caddieScoringMode === "single_player" &&
+      typeof this.onSinglePlayerStrokeCommitted === "function"
+    ) {
+      this.onSinglePlayerStrokeCommitted(app, flight, Number(holeNum), playerId, strokesOrNull, meta);
+      return;
+    }
+
     const hNum = Number(holeNum);
     if (Number(app.state.caddieActiveHole) !== hNum) {
       app.state.caddieActiveHole = hNum;
     }
-    app.state.caddieForceEntry = false;
+    const wasEdit = meta && meta.prevVal !== null && meta.prevVal !== undefined && Number(meta.prevVal) >= 1;
     if (strokesOrNull !== null && strokesOrNull !== undefined && Number(strokesOrNull) >= 1) {
-      app.state.caddieActivePlayerId = pickNextUnscoredPlayer(app, flight, hNum, playerId);
       app.state.caddieTenPlusOpen = false;
+      if (wasEdit) {
+        app.state.caddieActivePlayerId = playerId;
+        app.state.caddieForceEntry = true;
+      } else {
+        app.state.caddieForceEntry = false;
+        app.state.caddieActivePlayerId = pickNextUnscoredPlayer(app, flight, hNum, playerId);
+      }
     } else {
       app.state.caddieActivePlayerId = playerId;
+      app.state.caddieForceEntry = true;
     }
   },
 
@@ -347,16 +373,18 @@ export const caddieStrokeKeypadMixin = {
         break;
       }
       case "prev-hole": {
-        const idx = s.order.indexOf(activeHole);
+        const courseHoles = s.courseData?.holeNumbers || s.order;
+        const idx = courseHoles.indexOf(activeHole);
         if (idx > 0) {
-          app.jumpToCaddieHole(s.order[idx - 1], true);
+          app.jumpToCaddieHole(courseHoles[idx - 1], true);
         }
         break;
       }
       case "next-hole": {
-        const idx = s.order.indexOf(activeHole);
-        if (idx >= 0 && idx < s.order.length - 1) {
-          app.jumpToCaddieHole(s.order[idx + 1], true);
+        const courseHoles = s.courseData?.holeNumbers || s.order;
+        const idx = courseHoles.indexOf(activeHole);
+        if (idx >= 0 && idx < courseHoles.length - 1) {
+          app.jumpToCaddieHole(courseHoles[idx + 1], true);
         }
         break;
       }
@@ -375,10 +403,6 @@ export const caddieStrokeKeypadMixin = {
       case "select-player": {
         const pid = el.dataset.playerId;
         if (!pid) return;
-        if (app.isCaddieHoleSoftLocked?.(flight.id, activeHole)) {
-          app.showToast?.(`🔒 Hố ${activeHole} đang khóa chống chạm nhầm — bấm "Mở sửa" để chỉnh điểm!`);
-          return;
-        }
         app.state.caddieActivePlayerId = pid;
         app.state.caddieForceEntry = true;
         this.render(app);
@@ -427,10 +451,7 @@ export const caddieStrokeKeypadMixin = {
         const targetHole = Number(el.dataset.hole);
         const pid = el.dataset.playerId || null;
         if (!Number.isFinite(targetHole)) return;
-        app.jumpToCaddieHole(targetHole, true, { playerId: pid });
-        if (app.isCaddieHoleSoftLocked?.(flight.id, targetHole)) {
-          app.showToast?.(`🔒 Hố ${targetHole} đã lưu & khóa mềm — bấm "Mở sửa" để chỉnh điểm.`);
-        }
+        app.jumpToCaddieHole(targetHole, true, { playerId: pid, forceEntry: true });
         break;
       }
       case "show-player-name": {
@@ -442,8 +463,12 @@ export const caddieStrokeKeypadMixin = {
         }
         break;
       }
-      default:
+      default: {
+        if (typeof this._handleSinglePlayerAction === "function") {
+          this._handleSinglePlayerAction(app, action, el);
+        }
         break;
+      }
     }
   },
 
@@ -484,9 +509,9 @@ export const caddieStrokeKeypadMixin = {
     toggleElHidden("caddie-v1-filter-bar", true);
     toggleElHidden("btn-jump-next-hole", true);
 
-    // Khi đã nhập đủ 18 hố thì tắt khóa chống chạm túi (khóa mềm theo hố đã đủ)
+    // Khi đã nhập đủ 18 hố thì tắt tự khóa idle Pocket Guard (nhưng vẫn giữ nút 🔒 bấm tay nếu chưa khóa cứng)
     PocketGuard.setDisabledForFinished(Boolean(s.isFinished));
-    toggleElHidden("btn-caddie-pocket-lock", Boolean(s.isFinished));
+    toggleElHidden("btn-caddie-pocket-lock", Boolean(lockState.isLocked));
 
     if (s.isFinished) {
       toggleElHidden("caddie-finished-banner", false);
@@ -562,8 +587,8 @@ export const caddieStrokeKeypadMixin = {
 
     const holeStatus = getHoleScoreStatus(app, flight, activeHole);
     const isHardLocked = lockState.isLocked;
-    const isSoftUnlocked = !isHardLocked && Boolean(app.isCaddieHoleSoftUnlocked?.(flight.id, activeHole));
-    const isSoftLocked = !isHardLocked && holeStatus.isSavedComplete && !isSoftUnlocked;
+    const isSoftUnlocked = false;
+    const isSoftLocked = false;
     const dockMode = getDockMode({
       isHardLocked,
       isSoftLocked,
@@ -648,7 +673,7 @@ export const caddieStrokeKeypadMixin = {
             <div data-v2-hole-picker class="hidden mt-1.5 pt-1.5 border-t border-slate-200">
               <div data-v2-start-hole-row class="flex items-center justify-between gap-2 text-xs font-bold text-slate-700 mb-1.5 px-1 py-1 rounded-xl bg-emerald-50/80 border border-emerald-200"></div>
               <div class="flex items-center justify-between text-[11px] font-bold text-slate-500 mb-1 px-0.5">
-                <span>Chọn nhanh hố theo thứ tự đánh</span>
+                <span>Chọn nhanh hố</span>
                 <span>✓ Đủ • Thiếu</span>
               </div>
               <div data-v2-hole-grid class="grid grid-cols-9 gap-1"></div>
@@ -666,20 +691,22 @@ export const caddieStrokeKeypadMixin = {
 
     if (!shell) return;
 
-    // 1. Patch thanh điều hướng hố (gộp trạng thái vào 1 chip nhỏ, bỏ SI)
+    // 1. Patch thanh điều hướng hố (thứ tự hố cố định theo cụm sân, bỏ đẩy XP lên đầu)
+    const courseHoles = course.holeNumbers;
+    const courseIdx = courseHoles.indexOf(activeHole);
     const prevBtn = shell.querySelector("[data-v2-prev]");
     const nextBtn = shell.querySelector("[data-v2-next]");
-    if (prevBtn) prevBtn.disabled = playIdx <= 0;
-    if (nextBtn) nextBtn.disabled = playIdx < 0 || playIdx >= s.order.length - 1;
+    if (prevBtn) prevBtn.disabled = courseIdx <= 0;
+    if (nextBtn) nextBtn.disabled = courseIdx < 0 || courseIdx >= courseHoles.length - 1;
 
     const titleEl = shell.querySelector("[data-v2-hole-title]");
     if (titleEl) titleEl.textContent = `Hố ${activeHole} · Par ${par}`;
 
     const xpBadge = shell.querySelector("[data-v2-xp-badge]");
-    if (xpBadge) xpBadge.classList.toggle("hidden", playIdx !== 0);
+    if (xpBadge) xpBadge.classList.toggle("hidden", activeHole !== s.startHole);
 
     const subEl = shell.querySelector("[data-v2-hole-sub]");
-    if (subEl) subEl.textContent = `Lượt ${playIdx + 1}/18 · ${hMeta?.nineName || ""}`;
+    if (subEl) subEl.textContent = `${hMeta?.nineName || ""} · Đã nhập ${s.played}/18`;
 
     const caretEl = shell.querySelector("[data-v2-picker-caret]");
     if (caretEl) caretEl.textContent = app.state.caddieHolePickerOpen ? "▴" : "▾";
@@ -689,17 +716,11 @@ export const caddieStrokeKeypadMixin = {
       if (isHardLocked) {
         chipEl.textContent = "🔒 Khóa";
         chipEl.className = "px-1.5 py-0.5 rounded-md bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[11px] font-black leading-none whitespace-nowrap shrink-0";
-      } else if (isSoftLocked) {
-        chipEl.textContent = `✓${holeStatus.scoredCount}/${holeStatus.totalPlayers} 🔒`;
-        chipEl.className = "px-1.5 py-0.5 rounded-md bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 text-[11px] font-black leading-none whitespace-nowrap shrink-0";
-      } else if (isSoftUnlocked) {
-        chipEl.textContent = "✎ Sửa";
-        chipEl.className = "px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-200 border border-amber-300/40 text-[11px] font-black leading-none whitespace-nowrap shrink-0";
       } else if (holeStatus.hasPendingSave) {
         chipEl.textContent = `⚠ chờ gửi`;
         chipEl.className = "px-1.5 py-0.5 rounded-md bg-orange-500/30 text-orange-200 border border-orange-400/50 text-[11px] font-black leading-none whitespace-nowrap shrink-0";
       } else if (holeStatus.allFilled) {
-        chipEl.textContent = `✓${holeStatus.scoredCount}/${holeStatus.totalPlayers}`;
+        chipEl.textContent = `✓ ${holeStatus.scoredCount}/${holeStatus.totalPlayers}`;
         chipEl.className = "px-1.5 py-0.5 rounded-md bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 text-[11px] font-black leading-none whitespace-nowrap shrink-0";
       } else {
         chipEl.textContent = `● ${holeStatus.scoredCount}/${holeStatus.totalPlayers}`;
@@ -739,10 +760,11 @@ export const caddieStrokeKeypadMixin = {
           }
         }
 
-        gridEl.innerHTML = s.order
-          .map((h, idx) => {
+        gridEl.innerHTML = course.holeNumbers
+          .map((h) => {
             const st = getHoleScoreStatus(app, flight, h);
             const isCur = h === activeHole;
+            const isStart = h === s.startHole;
             let cls = "bg-slate-100 text-slate-900 border-slate-300";
             let mark = "";
             if (st.allFilled) {
@@ -758,7 +780,7 @@ export const caddieStrokeKeypadMixin = {
                 class="relative min-h-[44px] rounded-xl border-2 flex flex-col items-center justify-center leading-none tabular-nums transition active:scale-95 touch-manipulation ${cls} ${curRing}">
                 <span class="text-sm font-black">${h}</span>
                 <span class="text-[11px] font-black mt-0.5 leading-none">${mark || "&nbsp;"}</span>
-                ${idx === 0 ? `<span class="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-emerald-300 ring-1 ring-slate-900" title="Hố xuất phát"></span>` : ""}
+                ${isStart ? `<span class="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-emerald-300 ring-1 ring-slate-900" title="Hố xuất phát"></span>` : ""}
               </button>
             `;
           })
@@ -895,8 +917,8 @@ export const caddieStrokeKeypadMixin = {
 
     const holeStatus = getHoleScoreStatus(app, flight, activeHole);
     const isHardLocked = lockState.isLocked;
-    const isSoftUnlocked = !isHardLocked && Boolean(app.isCaddieHoleSoftUnlocked?.(flight.id, activeHole));
-    const isSoftLocked = !isHardLocked && holeStatus.isSavedComplete && !isSoftUnlocked;
+    const isSoftUnlocked = false;
+    const isSoftLocked = false;
     const mode = getDockMode({
       isHardLocked,
       isSoftLocked,
@@ -1052,13 +1074,21 @@ export const caddieStrokeKeypadMixin = {
       const shortActiveName = activePlayer
         ? String(activePlayer.name || "").trim().split(/\s+/).slice(-2).join(" ") || activePlayer.name
         : "";
+      const editingHint = activeVal ? ` (đang là ${activeVal})` : "";
       const promptText = activePlayer
-        ? `Hố ${activeHole} · chọn điểm cho ${shortActiveName}`
+        ? `Hố ${activeHole} · ${shortActiveName}${editingHint}`
         : `Hố ${activeHole} (Par ${par})`;
+      const quickNextBtn = holeStatus.allFilled
+        ? `<button type="button" data-action="confirm-and-advance"
+            class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 text-xs font-black whitespace-nowrap shrink-0 transition touch-manipulation">
+            ${nextOrderHole ? `→ Hố ${nextOrderHole}` : "✓ Xong"}
+          </button>`
+        : "";
       dockBodyHtml = `
         <div class="space-y-1.5">
-          <div class="text-xs font-extrabold text-slate-200 truncate px-0.5">
-            ${escapeHtml(promptText)}
+          <div class="flex items-center justify-between gap-2 px-0.5">
+            <span class="text-xs font-extrabold text-slate-200 truncate">${escapeHtml(promptText)}</span>
+            ${quickNextBtn}
           </div>
           ${buildTenPlusHtml()}
           ${buildKeypadGridHtml()}

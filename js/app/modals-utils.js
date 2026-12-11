@@ -87,9 +87,12 @@ export const modalsUtilsMixin = {
       setElText("pin-modal-eyebrow", "DRAGON GOLF LINKS • LIVE SCORE");
       setElText("pin-modal-title", "Caddie Nhập Điểm");
       if (descEl) {
-        descEl.innerHTML = isStroke
-          ? "Nhập <strong>Mã PIN của Nhóm (Flight)</strong> để mở thẻ nhập điểm cho cả nhóm 1–4 Golfer."
-          : "Nhập <strong>Mã PIN của Trận đấu</strong> do Ban Tổ Chức phát trước giờ xuất phát.";
+        const isSingleMode = isStroke && this.state.tournament?.settings?.caddieScoringMode === "single_player";
+        descEl.innerHTML = isSingleMode
+          ? "Nhập <strong>Mã PIN của Nhóm (Flight)</strong>, sau đó chọn <strong>1–2 Golfer</strong> bạn phụ trách để nhập điểm riêng."
+          : isStroke
+            ? "Nhập <strong>Mã PIN của Nhóm (Flight)</strong> để mở thẻ nhập điểm cho cả nhóm 1–4 Golfer."
+            : "Nhập <strong>Mã PIN của Trận đấu</strong> do Ban Tổ Chức phát trước giờ xuất phát.";
       }
       input.placeholder = isStroke ? "Nhập mã PIN Flight..." : "Nhập mã PIN trận...";
       input.classList.add("uppercase");
@@ -424,17 +427,42 @@ export const modalsUtilsMixin = {
     }
   },
 
-  showToast(message) {
+  showToast(message, opts = {}) {
     if (this.state.tvMode) return;
     const toast = document.getElementById("toast");
     const msgEl = document.getElementById("toast-message");
+    const actionBtn = document.getElementById("toast-action");
     if (!toast || !msgEl) return;
     msgEl.textContent = message;
+
+    const hasAction = Boolean(opts && opts.actionLabel && typeof opts.onAction === "function");
+    if (actionBtn) {
+      if (hasAction) {
+        actionBtn.textContent = String(opts.actionLabel);
+        actionBtn.classList.remove("hidden");
+        actionBtn.onclick = () => {
+          clearTimeout(this.toastTimer);
+          toast.classList.add("hidden");
+          actionBtn.classList.add("hidden");
+          actionBtn.onclick = null;
+          opts.onAction();
+        };
+      } else {
+        actionBtn.classList.add("hidden");
+        actionBtn.onclick = null;
+      }
+    }
+
     toast.classList.remove("hidden");
     clearTimeout(this.toastTimer);
+    const durationMs = Number(opts?.durationMs) > 0 ? Number(opts.durationMs) : hasAction ? 4200 : 2700;
     this.toastTimer = setTimeout(() => {
       toast.classList.add("hidden");
-    }, 2700);
+      if (actionBtn) {
+        actionBtn.classList.add("hidden");
+        actionBtn.onclick = null;
+      }
+    }, durationMs);
   },
 
   hexToRgba(hex, alpha) {

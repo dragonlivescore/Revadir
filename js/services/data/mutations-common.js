@@ -8,8 +8,10 @@ import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-eng
 import {
   StrokePlayEngine,
   getDefaultPrizeConfig,
+  normalizeGuestConfig,
   normalizeTeamCompetitionConfig,
-  normalizeTeamDivisionCode
+  normalizeTeamDivisionCode,
+  resolvePreferLowerHdcOnTie
 } from "../../engines/stroke-play-engine.js";
 import { firebase } from "../firebase-adapter.js";
 import { sanitizeClubName } from "./branding.js";
@@ -119,14 +121,22 @@ export const mutationsCommonMixin = {
           ? "scratch"
           : rawSettings.matchHandicapRule || "up_headstart",
       maxScoreCap: rawSettings.maxScoreCap || "double_par",
+      preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(rawSettings, "division"),
+      preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(rawSettings, "division"),
+      preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(rawSettings, "best_net"),
       countbackRule: rawSettings.countbackRule || "9_6_3_1",
       countbackShotgunMode: rawSettings.countbackShotgunMode || "course_card",
+      caddieScoringMode: rawSettings.caddieScoringMode === "single_player" ? "single_player" : "flight",
       sys36MaxHdc: Math.max(0, Number(rawSettings.sys36MaxHdc) || 36),
       divisions: StrokePlayEngine.normalizeDivisions(rawSettings.divisions),
       prizeConfig: {
         ...getDefaultPrizeConfig(),
-        ...(rawSettings.prizeConfig || {})
+        ...(rawSettings.prizeConfig || {}),
+        preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(rawSettings, "division"),
+        preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(rawSettings, "division"),
+        preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(rawSettings, "best_net")
       },
+      guestConfig: normalizeGuestConfig(rawSettings.guestConfig),
       teamCompetition: normalizeTeamCompetitionConfig(rawSettings.teamCompetition),
       subtitle: String(rawSettings.subtitle || DEFAULT_TOURNAMENT_SETTINGS.subtitle).replace(
         /sân\s*(?:golf|gôn)\s*đồi\s*rồng/gi,

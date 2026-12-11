@@ -1,0 +1,767 @@
+/**
+ * ============================================================================
+ * POCKETBASE SDK ADAPTER (v0.29+ ESM <-> PocketBase Server v0.40.6)
+ * ============================================================================
+ * Giao diện chuẩn hóa kết nối PocketBase cho toàn bộ tầng `js/services/data/*`:
+ *   - Tương thích PocketBase JS SDK ^0.29.0 (`authStore.record`, `autoCancellation(false)`).
+ *   - Chuẩn hóa lỗi HTTP/hook về `ERROR_CODES` của ứng dụng để `isTransientNetworkError`
+ *     và `offline-queue.js` hoạt động đồng nhất giữa RTDB, Firestore và PocketBase.
+ *   - Hỗ trợ SSE Realtime hẹp: Caddie chỉ subscribe đúng 1 bản ghi flight/match + settings;
+ *     khán giả không mở kết nối SSE trực tiếp vào VPS (đi qua Cloudflare `_worker.js`).
+ */
+
+import PocketBase, { LocalAuthStore } from "pocketbase";
+import { ERROR_CODES, createAppError } from "../utils/errors.js";
+
+export const POCKETBASE_AUTH_STORAGE_KEY = "dgl_pb_auth_v1";
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+
+let _pbInstance = null;
+let _pbBaseUrl = "";
+const _activeUnsubscribers = new Map();
+
+/**
+ * Đọc cấu hình PocketBase từ `window.APP_CONFIG` (đặt trong `public/firebase-config.js`).
+ */
+export function getPocketBaseConfig() {
+  const cfg = typeof window !== "undefined" && window.APP_CONFIG && typeof window.APP_CONFIG === "object"
+    ? window.APP_CONFIG
+    : {};
+  const rawUrl = String(cfg.pocketbaseUrl || "").trim().replace(/\/+$/, "");
+  const defaultEngine = String(cfg.defaultEngine || "rtdb").trim().toLowerCase();
+  return {
+    pocketbaseUrl: rawUrl,
+    defaultEngine:
+      defaultEngine === "pocketbase" || defaultEngine === "firestore" || defaultEngine === "rtdb"
+        ? defaultEngine
+        : "rtdb"
+  };
+}
+
+export function isPocketBaseConfigured(overrideUrl = "") {
+  const url = String(overrideUrl || getPocketBaseConfig().pocketbaseUrl || "").trim();
+  return /^https?:\/\/.+/i.test(url);
+}
+
+/**
+ * Chuẩn hóa lỗi trả về từ PocketBase SDK (`ClientResponseError` hoặc lỗi mạng/timeout)
+ * thành AppError tương thích 100% với `isTransientNetworkError` và UI toast.
+ */
+export function mapPocketBaseError(err, fallbackMessage = "Lỗi kết nối máy chủ PocketBase.") {
+  if (!err) {
+    return createAppError(ERROR_CODES.UNKNOWN, { message: fallbackMessage, userMessage: fallbackMessage });
+  }
+  if (err.standardCode && Object.values(ERROR_CODES).includes(err.standardCode)) {
+    return err;
+  }
+
+  const status = Number(err?.status ?? err?.response?.status ?? 0) || 0;
+  const data = err?.data || err?.response || {};
+  const rawCodeField = data?.data?.code;
+  const hookCode = String(
+    (rawCodeField && typeof rawCodeField === "object" ? rawCodeField.code : rawCodeField) ||
+      data?.code ||
+      err?.code ||
+      ""
+  )
+    .trim()
+    .toUpperCase();
+  const rawMessage = String(data?.message || err?.message || fallbackMessage).trim();
+  const isAbort =
+    err?.isAbort === true ||
+    err?.name === "AbortError" ||
+    rawMessage.toLowerCase().includes("timeout") ||
+    rawMessage.toLowerCase().includes("aborted");
+
+  if (hookCode === "TOURNAMENT_ARCHIVED") {
+    return createAppError(ERROR_CODES.TOURNAMENT_ARCHIVED, {
+      legacyCode: "TOURNAMENT_ARCHIVED",
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "RESULT_OFFICIAL_LOCKED") {
+    return createAppError(ERROR_CODES.RESULT_OFFICIAL_LOCKED, {
+      legacyCode: "RESULT_OFFICIAL_LOCKED",
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "TOURNAMENT_DRAFT") {
+    return createAppError(ERROR_CODES.TOURNAMENT_DRAFT, {
+      legacyCode: "TOURNAMENT_DRAFT",
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "MATCH_LOCKED" || hookCode === "FLIGHT_LOCKED") {
+    return createAppError(ERROR_CODES.LOCKED, {
+      legacyCode: "MATCH_LOCKED",
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "PIN_INVALID" || hookCode === "WRONG_ROLE" || hookCode === "DAY_HIDDEN" || hookCode === "EMPTY_PIN") {
+    return createAppError(ERROR_CODES.PIN_INVALID, {
+      legacyCode: hookCode,
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "PERMISSION_DENIED" || hookCode === "UNAUTHENTICATED" || status === 401 || status === 403) {
+    return createAppError(ERROR_CODES.PERMISSION_DENIED, {
+      legacyCode: hookCode || (status === 401 ? "UNAUTHENTICATED" : "PERMISSION_DENIED"),
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "VALIDATION" || hookCode === "INVALID_SLUG" || status === 400 || status === 422) {
+    return createAppError(ERROR_CODES.VALIDATION, {
+      legacyCode: hookCode || "VALIDATION",
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (isAbort) {
+    return createAppError(ERROR_CODES.TIMEOUT, {
+      legacyCode: "TIMEOUT",
+      message: rawMessage || "Hết thời gian chờ máy chủ PocketBase.",
+      cause: err
+    });
+  }
+  if (status === 0 || status >= 500 || status === 429) {
+    return createAppError(ERROR_CODES.OFFLINE, {
+      legacyCode: status >= 500 ? `HTTP_${status}` : "NETWORK_UNAVAILABLE",
+      message: rawMessage || "Không kết nối được tới máy chủ PocketBase.",
+      cause: err
+    });
+  }
+
+  return createAppError(ERROR_CODES.UNKNOWN, {
+    legacyCode: hookCode || (status ? `HTTP_${status}` : "UNKNOWN"),
+    message: rawMessage,
+    userMessage: rawMessage,
+    cause: err
+  });
+}
+
+/**
+ * Tạo/trả về PocketBase client singleton.
+ * Tắt `autoCancellation` để các luồng ghi điểm đồng thời và SSE không hủy chéo nhau.
+ */
+export function getPocketBaseClient(overrideUrl = "", options = {}) {
+  const targetUrl = String(overrideUrl || getPocketBaseConfig().pocketbaseUrl || "")
+    .trim()
+    .replace(/\/+$/, "");
+
+  if (!targetUrl) {
+    throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+      message: "Chưa cấu hình URL máy chủ PocketBase (window.APP_CONFIG.pocketbaseUrl)."
+    });
+  }
+
+  if (_pbInstance && _pbBaseUrl === targetUrl && !options.forceNew) {
+    return _pbInstance;
+  }
+
+  const authStore =
+    options.authStore ||
+    (typeof localStorage !== "undefined" ? new LocalAuthStore(POCKETBASE_AUTH_STORAGE_KEY) : undefined);
+
+  const client = new PocketBase(targetUrl, authStore);
+  client.autoCancellation(false);
+
+  if (!options.forceNew) {
+    _pbInstance = client;
+    _pbBaseUrl = targetUrl;
+  }
+  return client;
+}
+
+export async function resetPocketBaseClient() {
+  await unsubscribeAll();
+  if (_pbInstance) {
+    try {
+      _pbInstance.authStore.clear();
+    } catch (_) {}
+  }
+  _pbInstance = null;
+  _pbBaseUrl = "";
+}
+
+/**
+ * Bọc request có giới hạn thời gian (`AbortController`) để không treo trên mạng 4G yếu.
+ */
+async function _withTimeout(fn, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timer = null;
+  if (controller && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      try {
+        controller.abort();
+      } catch (_) {}
+    }, timeoutMs);
+  }
+  try {
+    return await fn(controller ? controller.signal : undefined);
+  } catch (err) {
+    throw mapPocketBaseError(err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * ============================================================================
+ * AUTHENTICATION (Admin Email/Password + Caddie/Admin PIN Login)
+ * ============================================================================
+ */
+
+export function getAuthState(client = null) {
+  const pb = client || _pbInstance;
+  if (!pb || !pb.authStore || !pb.authStore.isValid) {
+    return {
+      isAuthenticated: false,
+      token: "",
+      record: null,
+      collectionName: "",
+      isSystemAdmin: false,
+      isTournamentAdmin: false,
+      isCaddie: false,
+      role: "",
+      slug: "",
+      entityType: "",
+      entityId: "",
+      uid: "",
+      email: ""
+    };
+  }
+  const rec = pb.authStore.record || null;
+  const colName = String(rec?.collectionName || "");
+  const isSuperuser = Boolean(pb.authStore.isSuperuser);
+  const isSystemAdmin = isSuperuser || colName === "admins";
+  const recRole = String(rec?.role || "");
+  const isTournamentAdmin = isSystemAdmin || (colName === "caddies" && recRole === "admin");
+  const isCaddie = colName === "caddies" && recRole === "caddie";
+
+  return {
+    isAuthenticated: true,
+    token: pb.authStore.token,
+    record: rec,
+    collectionName: colName,
+    isSystemAdmin,
+    isTournamentAdmin,
+    isCaddie,
+    role: isTournamentAdmin ? "admin" : isCaddie ? "caddie" : "",
+    slug: String(rec?.slug || ""),
+    entityType: String(rec?.entityType || ""),
+    entityId: String(rec?.entityId || ""),
+    uid: String(rec?.id || ""),
+    email: String(rec?.email || "")
+  };
+}
+
+export function onAuthChange(callback, fireImmediately = false, client = null) {
+  const pb = client || getPocketBaseClient();
+  return pb.authStore.onChange(() => {
+    callback(getAuthState(pb));
+  }, fireImmediately);
+}
+
+/**
+ * Đăng nhập Admin hệ thống (collection `admins`, hoặc fallback `_superusers` nếu bật `allowSuperuser`).
+ */
+export async function loginAdminWithPassword(email, password, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const cleanEmail = String(email || "").trim();
+  const cleanPassword = String(password || "");
+  const collection = options.collection || "admins";
+
+  return _withTimeout(async (signal) => {
+    try {
+      const authData = await pb.collection(collection).authWithPassword(cleanEmail, cleanPassword, {
+        signal,
+        requestKey: null
+      });
+      return {
+        ok: true,
+        token: authData.token,
+        record: authData.record,
+        authState: getAuthState(pb)
+      };
+    } catch (err) {
+      if (options.allowSuperuser && collection !== "_superusers" && (err?.status === 400 || err?.status === 404)) {
+        const superAuth = await pb.collection("_superusers").authWithPassword(cleanEmail, cleanPassword, {
+          signal,
+          requestKey: null
+        });
+        return {
+          ok: true,
+          token: superAuth.token,
+          record: superAuth.record,
+          authState: getAuthState(pb)
+        };
+      }
+      throw err;
+    }
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
+/**
+ * Đăng nhập bằng mã PIN qua `POST /api/dgl/pin-login` và tự động lưu token vào `pb.authStore`.
+ */
+export async function loginWithPin(slug, pin, targetRole = "caddie", options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(async (signal) => {
+    const res = await pb.send("/api/dgl/pin-login", {
+      method: "POST",
+      body: { slug, pin, targetRole },
+      signal,
+      requestKey: null
+    });
+
+    if (res?.token && res?.record) {
+      pb.authStore.save(res.token, res.record);
+    }
+
+    return {
+      ok: true,
+      token: res?.token || "",
+      record: res?.record || null,
+      claim: res?.meta?.claim || {
+        slug: res?.record?.slug || slug,
+        role: res?.record?.role || targetRole,
+        entityType: res?.record?.entityType || "",
+        entityId: res?.record?.entityId || "",
+        pinHash: res?.record?.pin_hash || ""
+      },
+      authState: getAuthState(pb)
+    };
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
+export async function refreshAuth(options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const state = getAuthState(pb);
+  if (!state.isAuthenticated || !state.collectionName) return state;
+
+  return _withTimeout(async (signal) => {
+    await pb.collection(state.collectionName).authRefresh({ signal, requestKey: null });
+    return getAuthState(pb);
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
+export function logout(client = null) {
+  const pb = client || _pbInstance;
+  if (pb?.authStore) {
+    pb.authStore.clear();
+  }
+}
+
+/**
+ * ============================================================================
+ * PUBLIC READS, PORTAL INDEX & TELEMETRY
+ * ============================================================================
+ */
+
+export async function healthCheck(options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) => pb.health.check({ signal, requestKey: null }),
+    options.timeoutMs || 5000
+  );
+}
+
+export async function fetchPublicTournament(slug, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const encoded = encodeURIComponent(String(slug || "").trim());
+  return _withTimeout(
+    (signal) =>
+      pb.send(`/api/dgl/public/${encoded}`, {
+        method: "GET",
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS
+  );
+}
+
+export async function fetchPortalIndex(options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/portal-index", {
+        method: "GET",
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS
+  );
+}
+
+export async function fetchServerStats(slug = "", options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const query = slug ? { slug: String(slug).trim() } : {};
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/stats", {
+        method: "GET",
+        query,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 6000
+  );
+}
+
+/**
+ * ============================================================================
+ * TRANSACTIONAL SCORE / LOCK / ADMIN SYNC MUTATIONS (qua `pb_hooks`)
+ * ============================================================================
+ */
+
+export async function writeFlightHole(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/flight-hole", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 8000
+  );
+}
+
+export async function writeMatchHole(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/match-hole", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 8000
+  );
+}
+
+export async function writeStartHole(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/start-hole", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 8000
+  );
+}
+
+export async function writeEntityLock(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/lock", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 8000
+  );
+}
+
+export async function syncTournamentAdmin(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/admin/sync-tournament", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 20000
+  );
+}
+
+/**
+ * ============================================================================
+ * COLLECTION CRUD HELPERS (Audit Logs, Backups, Private PINs, Presence)
+ * ============================================================================
+ */
+
+export async function getPrivatePins(slug, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(async (signal) => {
+    try {
+      const rec = await pb.collection("private_pins").getFirstListItem(
+        pb.filter("slug = {:slug}", { slug }),
+        { signal, requestKey: null }
+      );
+      return rec?.data || null;
+    } catch (err) {
+      if (err?.status === 404) return null;
+      throw err;
+    }
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
+export async function appendAuditLog(recordPayload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) => pb.collection("audit_logs").create(recordPayload, { signal, requestKey: null }),
+    options.timeoutMs || 8000
+  );
+}
+
+export async function listAuditLogs(slug, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const perPage = Number(options.limit) || 100;
+  return _withTimeout(
+    (signal) =>
+      pb.collection("audit_logs").getList(1, perPage, {
+        filter: pb.filter("slug = {:slug}", { slug }),
+        sort: "-clientTimestamp",
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS
+  );
+}
+
+export async function listBackups(slug, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const perPage = Number(options.limit) || 30;
+  return _withTimeout(
+    (signal) =>
+      pb.collection("tournament_backups").getList(1, perPage, {
+        filter: pb.filter("slug = {:slug}", { slug }),
+        sort: "-createdAt",
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS
+  );
+}
+
+export async function createBackup(recordPayload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) => pb.collection("tournament_backups").create(recordPayload, { signal, requestKey: null }),
+    options.timeoutMs || 15000
+  );
+}
+
+export async function deleteBackup(recordId, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) => pb.collection("tournament_backups").delete(recordId, { signal, requestKey: null }),
+    options.timeoutMs || 8000
+  );
+}
+
+export async function upsertPresence(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(async (signal) => {
+    const slug = String(payload?.slug || "");
+    const sessionId = String(payload?.sessionId || "");
+    if (!slug || !sessionId) return null;
+
+    let existing = null;
+    try {
+      existing = await pb.collection("presence").getFirstListItem(
+        pb.filter("slug = {:slug} && sessionId = {:sid}", { slug, sid: sessionId }),
+        { signal, requestKey: null }
+      );
+    } catch (err) {
+      if (err?.status !== 404) throw err;
+    }
+
+    if (existing) {
+      return pb.collection("presence").update(
+        existing.id,
+        {
+          role: payload.role,
+          entityType: payload.entityType || "",
+          entityId: payload.entityId || "",
+          lastSeen: Date.now()
+        },
+        { signal, requestKey: null }
+      );
+    }
+
+    return pb.collection("presence").create(
+      {
+        tournament: payload.tournamentPbId,
+        slug,
+        sessionId,
+        role: payload.role || "caddie",
+        uid: payload.uid || getAuthState(pb).uid,
+        entityType: payload.entityType || "",
+        entityId: payload.entityId || "",
+        lastSeen: Date.now()
+      },
+      { signal, requestKey: null }
+    );
+  }, options.timeoutMs || 6000);
+}
+
+export async function deletePresence(recordId, options = {}) {
+  if (!recordId) return;
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  try {
+    await _withTimeout(
+      (signal) => pb.collection("presence").delete(recordId, { signal, requestKey: null }),
+      options.timeoutMs || 5000
+    );
+  } catch (_) {}
+}
+
+/**
+ * ============================================================================
+ * REALTIME SSE SUBSCRIPTIONS (Hẹp theo entity cho Caddie, toàn giải cho Admin)
+ * ============================================================================
+ */
+
+async function _registerSubscription(key, subscribeFn) {
+  await unsubscribeKey(key);
+  const unsub = await subscribeFn();
+  _activeUnsubscribers.set(key, unsub);
+  return async () => {
+    await unsubscribeKey(key);
+  };
+}
+
+export async function unsubscribeKey(key) {
+  const prev = _activeUnsubscribers.get(key);
+  if (prev) {
+    _activeUnsubscribers.delete(key);
+    try {
+      await prev();
+    } catch (_) {}
+  }
+}
+
+export async function unsubscribeAll() {
+  const entries = Array.from(_activeUnsubscribers.entries());
+  _activeUnsubscribers.clear();
+  for (const [, unsub] of entries) {
+    try {
+      await unsub();
+    } catch (_) {}
+  }
+}
+
+export async function subscribeTournamentSettings(tournamentPbId, callback, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const key = `tournaments:${tournamentPbId}`;
+  return _registerSubscription(key, () =>
+    pb.collection("tournaments").subscribe(tournamentPbId, (ev) => callback(ev))
+  );
+}
+
+/**
+ * Caddie Stroke Play: chỉ subscribe đúng 1 bản ghi flight theo `pbId` (giảm 95% băng thông).
+ */
+export async function subscribeSingleFlight(flightPbId, callback, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const key = `flights:${flightPbId}`;
+  return _registerSubscription(key, () =>
+    pb.collection("flights").subscribe(flightPbId, (ev) => callback(ev))
+  );
+}
+
+/**
+ * Caddie Match Play: chỉ subscribe đúng 1 bản ghi match theo `pbId`.
+ */
+export async function subscribeSingleMatch(matchPbId, callback, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const key = `matches:${matchPbId}`;
+  return _registerSubscription(key, () =>
+    pb.collection("matches").subscribe(matchPbId, (ev) => callback(ev))
+  );
+}
+
+/**
+ * Admin: subscribe toàn bộ flights của 1 giải đấu (dùng filter server-side của PocketBase v0.23+).
+ */
+export async function subscribeTournamentFlights(slug, callback, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const key = `flights_slug:${slug}`;
+  return _registerSubscription(key, () =>
+    pb.collection("flights").subscribe(
+      "*",
+      (ev) => callback(ev),
+      { filter: pb.filter("slug = {:slug}", { slug }) }
+    )
+  );
+}
+
+/**
+ * Admin: subscribe toàn bộ matches của 1 giải đấu.
+ */
+export async function subscribeTournamentMatches(slug, callback, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const key = `matches_slug:${slug}`;
+  return _registerSubscription(key, () =>
+    pb.collection("matches").subscribe(
+      "*",
+      (ev) => callback(ev),
+      { filter: pb.filter("slug = {:slug}", { slug }) }
+    )
+  );
+}
+
+export const PocketBaseAdapter = Object.freeze({
+  POCKETBASE_AUTH_STORAGE_KEY,
+  getPocketBaseConfig,
+  isPocketBaseConfigured,
+  mapPocketBaseError,
+  getPocketBaseClient,
+  resetPocketBaseClient,
+  getAuthState,
+  onAuthChange,
+  loginAdminWithPassword,
+  loginWithPin,
+  refreshAuth,
+  logout,
+  healthCheck,
+  fetchPublicTournament,
+  fetchPortalIndex,
+  fetchServerStats,
+  writeFlightHole,
+  writeMatchHole,
+  writeStartHole,
+  writeEntityLock,
+  syncTournamentAdmin,
+  getPrivatePins,
+  appendAuditLog,
+  listAuditLogs,
+  listBackups,
+  createBackup,
+  deleteBackup,
+  upsertPresence,
+  deletePresence,
+  subscribeTournamentSettings,
+  subscribeSingleFlight,
+  subscribeSingleMatch,
+  subscribeTournamentFlights,
+  subscribeTournamentMatches,
+  unsubscribeKey,
+  unsubscribeAll
+});
+
+export default PocketBaseAdapter;

@@ -50,6 +50,14 @@ export const backupMixin = {
       s.teamBLogoUrl = "";
       stripped = true;
     }
+    if (isInlineDataImageUrl(s.bannerUrl)) {
+      s.bannerUrl = "";
+      stripped = true;
+    }
+    if (isInlineDataImageUrl(s.bannerThumbUrl)) {
+      s.bannerThumbUrl = "";
+      stripped = true;
+    }
     if (Array.isArray(s.clubs)) {
       s.clubs = s.clubs.map((c) => {
         if (c && typeof c === "object" && isInlineDataImageUrl(c.logoUrl)) {
@@ -98,6 +106,17 @@ export const backupMixin = {
     }
     if (!ts.teamBLogoUrl && fs.teamBLogoUrl) {
       ts.teamBLogoUrl = fs.teamBLogoUrl;
+    }
+    if (!ts.bannerUrl && fs.bannerUrl) {
+      ts.bannerUrl = fs.bannerUrl;
+      if (!ts.bannerThumbUrl && fs.bannerThumbUrl) {
+        ts.bannerThumbUrl = fs.bannerThumbUrl;
+      }
+      if (!ts.bannerAspectRatio && fs.bannerAspectRatio) {
+        ts.bannerAspectRatio = fs.bannerAspectRatio;
+      }
+    } else if (!ts.bannerThumbUrl && fs.bannerThumbUrl && ts.bannerUrl) {
+      ts.bannerThumbUrl = fs.bannerThumbUrl;
     }
     if (Array.isArray(ts.clubs) && Array.isArray(fs.clubs) && fs.clubs.length > 0) {
       const byId = new Map();

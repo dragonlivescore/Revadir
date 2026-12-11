@@ -9,7 +9,13 @@ import {
   normalizeCourseComboId
 } from "../../config/courses.js";
 import { MatchPlayEngine } from "../match-play-engine.js";
-import { isAutoSys36Hdc, normalizeTeamDivisionCode } from "./config.js";
+import {
+  isAutoSys36Hdc,
+  isGuestGolfer,
+  isGuestAutoExcluded,
+  isPlayerEffectivelyExcluded,
+  normalizeTeamDivisionCode
+} from "./config.js";
 
 export const strokeScoringMixin = {
   evaluateGolfer(player, rawPlayerScores, flightMeta, settings, divisions) {
@@ -231,13 +237,21 @@ export const strokeScoringMixin = {
     const displayEffectiveHdc = isBlankHdcSys36 && played === 0 ? "Sys36" : numericHdc;
     const tieCompareHdc = isBlankHdcSys36 && played === 0 ? 99 : numericHdc;
 
+    const isGuest = isGuestGolfer(player);
+    const manualExcluded = Boolean(player.excluded === true);
+    const excludedByGuestPolicy = isGuest && isGuestAutoExcluded(settings?.guestConfig, settings?.prizeConfig);
+    const effectiveExcluded = manualExcluded || excludedByGuestPolicy;
+
     return {
       id: player.id,
       name: player.name,
       vga: player.vga || "",
       club: String(player.club || "").trim(),
+      isGuest,
       teamDivision: normalizeTeamDivisionCode(player.teamDivision),
-      excluded: Boolean(player.excluded === true),
+      manualExcluded,
+      excludedByGuestPolicy,
+      excluded: effectiveExcluded,
       rawHdc: isBlankHdcSys36 ? null : fixedHdc,
       useSystem36: isBlankHdcSys36,
       inputHdc: displayInputHdc,
@@ -307,7 +321,7 @@ export const strokeScoringMixin = {
 
     const unionPlayedSet = new Set();
     const fullyScoredSet = new Set();
-    const activePlayers = players.filter((p) => !p.excluded);
+    const activePlayers = players.filter((p) => !isPlayerEffectivelyExcluded(p, settings));
     const completionTargetPlayers = activePlayers.length > 0 ? activePlayers : players;
 
     for (const hNum of flightCourse.holeNumbers) {

@@ -5,9 +5,19 @@
 import { TOURNAMENT_FORMATS } from "../../engines/stroke-play-engine.js";
 import {
   MAX_TOURNAMENT_LOGOS,
+  MAX_BANNER_URL_LENGTH,
+  MAX_BANNER_THUMB_LENGTH,
+  BANNER_WIDE_RATIO_THRESHOLD,
   sanitizeLogoUrl,
+  sanitizeBannerUrl,
+  normalizeBannerDisplayMode,
+  normalizeBannerMetaPosition,
+  normalizeBannerOverlaySize,
+  normalizeBannerAspectRatio,
+  resolveEffectiveBannerLayout,
   normalizeTournamentLogoUrls
 } from "../../services/data-service.js";
+import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 
 export const TEAM_COLOR_PRESETS = [
@@ -139,6 +149,638 @@ export const adminBrandingMixin = {
       };
       reader.readAsDataURL(file);
     });
+  },
+
+  /**
+   * Nén ảnh Banner giải đấu thành 2 phiên bản:
+   * - `bannerUrl`: HD rộng tối đa 1280px (WebP ~70–140KB) cho Leaderboard & TV Mode
+   * - `bannerThumbUrl`: Ảnh bìa nhỏ rộng tối đa 480px (WebP ~12–25KB) cho Trang chủ Portal
+   * Đồng thời trả về tỷ lệ khung hình (`aspectRatio`) để tự động chọn layout 2 cột hay toàn chiều rộng.
+   */
+  compressBannerFileToDataUrls(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) {
+        reject(new Error("Chưa chọn tệp ảnh banner."));
+        return;
+      }
+      if (file.type && !file.type.startsWith("image/")) {
+        reject(new Error("Vui lòng chọn tệp hình ảnh hợp lệ (PNG, JPG, WebP...)."));
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        reject(new Error("Ảnh banner quá lớn (tối đa 15 MB)."));
+        return;
+      }
+
+      const renderScaled = (img, maxW, maxH, quality) => {
+        const origW = img.naturalWidth || img.width || maxW;
+        const origH = img.naturalHeight || img.height || maxH;
+        const scale = Math.min(1, maxW / origW, maxH / origH);
+        const targetW = Math.max(1, Math.round(origW * scale));
+        const targetH = Math.max(1, Math.round(origH * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Trình duyệt không hỗ trợ nén ảnh Canvas.");
+        ctx.fillStyle = "#0b192c";
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        let url = "";
+        try {
+          const webp = canvas.toDataURL("image/webp", quality);
+          if (webp && webp.startsWith("data:image/webp")) url = webp;
+        } catch (e) {}
+        if (!url) {
+          url = canvas.toDataURL("image/jpeg", quality);
+        }
+        return { url, width: targetW, height: targetH };
+      };
+
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Không đọc được tệp ảnh banner."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Không thể giải mã tệp ảnh banner này."));
+        img.onload = () => {
+          try {
+            const origW = img.naturalWidth || img.width || 1280;
+            const origH = img.naturalHeight || img.height || 720;
+            const aspectRatio = normalizeBannerAspectRatio(origW / Math.max(1, origH));
+
+            // 1. Bản HD cho Leaderboard & TV Mode (giữ an toàn dưới ngưỡng Firestore)
+            const hdAttempts = [
+              { maxW: 1280, maxH: 900, q: 0.8 },
+              { maxW: 1280, maxH: 900, q: 0.72 },
+              { maxW: 1080, maxH: 760, q: 0.7 },
+              { maxW: 960, maxH: 680, q: 0.62 }
+            ];
+            let hd = null;
+            for (const attempt of hdAttempts) {
+              hd = renderScaled(img, attempt.maxW, attempt.maxH, attempt.q);
+              if (hd.url.length <= Math.min(280000, MAX_BANNER_URL_LENGTH)) break;
+            }
+            if (!hd || !hd.url || hd.url.length > MAX_BANNER_URL_LENGTH) {
+              reject(new Error("Ảnh banner sau khi nén vẫn vượt giới hạn dung lượng. Hãy dùng ảnh nhẹ hơn hoặc dán URL ảnh!"));
+              return;
+            }
+
+            // 2. Bản Thumbnail gọn nhẹ (~12–25KB) cho thẻ giải trên Trang chủ Portal
+            const thumbAttempts = [
+              { maxW: 480, maxH: 320, q: 0.72 },
+              { maxW: 400, maxH: 260, q: 0.62 },
+              { maxW: 320, maxH: 220, q: 0.56 }
+            ];
+            let thumb = null;
+            for (const attempt of thumbAttempts) {
+              thumb = renderScaled(img, attempt.maxW, attempt.maxH, attempt.q);
+              if (thumb.url.length <= Math.min(48000, MAX_BANNER_THUMB_LENGTH)) break;
+            }
+            const bannerThumbUrl =
+              thumb && thumb.url && thumb.url.length <= MAX_BANNER_THUMB_LENGTH ? thumb.url : "";
+
+            const approxKb = Math.max(1, Math.round((hd.url.length * 0.75) / 1024));
+            resolve({
+              bannerUrl: hd.url,
+              bannerThumbUrl,
+              aspectRatio,
+              width: hd.width,
+              height: hd.height,
+              approxKb
+            });
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+  },
+
+  _renderBannerCompactCardHTML({
+    draftKey,
+    bannerUrl = "",
+    bannerAspectRatio = 0,
+    bannerDisplayMode = "auto",
+    bannerMetaPosition = "corners",
+    bannerOverlaySize = "standard",
+    bannerHideDefaultHeader = true,
+    bannerTvInterlude = true
+  }) {
+    const safeUrl = sanitizeBannerUrl(bannerUrl);
+    const safeDraftKey = escapeJsStr(draftKey);
+    const mode = normalizeBannerDisplayMode(bannerDisplayMode);
+    const metaPos = normalizeBannerMetaPosition(bannerMetaPosition);
+    const overlaySize = normalizeBannerOverlaySize(bannerOverlaySize);
+    const ratio = normalizeBannerAspectRatio(bannerAspectRatio);
+    const effLayout = resolveEffectiveBannerLayout(mode, ratio);
+
+    const modeLabels = {
+      overlay: "Banner lớn phủ thẻ đáy",
+      split: "2 cột song song (PC)",
+      full: "Ngang toàn khung",
+      auto: effLayout === "full" ? "Tự động (Toàn khung)" : "Tự động (2 cột)"
+    };
+    const metaLabels = {
+      corners: "Thông tin 2 góc",
+      top_left: "Thông tin góc trái",
+      top_right: "Thông tin góc phải",
+      bar: "Thanh thông tin riêng"
+    };
+    const sizeLabels = {
+      compact: "Cao vừa",
+      standard: "Cao lớn",
+      tall: "Trọn 16:9"
+    };
+
+    const summaryParts = safeUrl
+      ? [
+          modeLabels[mode] || modeLabels.auto,
+          ...(effLayout === "overlay" || effLayout === "full" ? [metaLabels[metaPos]] : []),
+          ...(effLayout === "overlay" ? [sizeLabels[overlaySize]] : []),
+          bannerTvInterlude !== false ? "TV Slide" : null
+        ].filter(Boolean)
+      : [];
+
+    return `
+      <div class="rounded-xl bg-white border ${safeUrl ? "border-emerald-300 shadow-xs" : "border-slate-200"} p-2.5 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+        <div class="flex items-center gap-2.5 min-w-0 flex-1">
+          <div class="w-20 h-12 rounded-xl overflow-hidden border border-slate-200 bg-slate-900/90 flex items-center justify-center shrink-0 relative">
+            ${
+              safeUrl
+                ? `
+                  <img src="${escapeHtml(safeUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-md opacity-45" />
+                  <img src="${escapeHtml(safeUrl)}" alt="Banner" onerror="this.style.display='none'" class="relative z-10 w-full h-full object-contain" />
+                `
+                : `<span class="text-lg select-none">🎬</span>`
+            }
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-xs font-extrabold text-slate-800">Banner Giải Đấu</span>
+              ${
+                safeUrl
+                  ? `<span class="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9.5px] font-black">✓ Đang bật</span>`
+                  : `<span class="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[9.5px] font-bold">Tùy chọn</span>`
+              }
+            </div>
+            <p class="text-[11px] text-slate-500 truncate mt-0.5">
+              ${
+                safeUrl
+                  ? escapeHtml(summaryParts.join(" • "))
+                  : "Thiết kế hiển thị Leaderboard, TV Mode & ảnh bìa Trang Chủ"
+              }
+            </p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
+          <button type="button" onclick="App.openBannerDesignerModal('${safeDraftKey}')"
+            class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-xs transition active:scale-95">
+            <span>🎨</span>
+            <span>${safeUrl ? "Thiết kế Banner" : "Thêm Banner"}</span>
+          </button>
+          ${
+            safeUrl
+              ? `
+                <button type="button" onclick="App.clearDraftBanner('${safeDraftKey}')" title="Gỡ banner giải đấu"
+                  class="px-2.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold transition">
+                  Xóa
+                </button>
+              `
+              : ""
+          }
+        </div>
+      </div>
+    `;
+  },
+
+  _renderBannerLivePreviewHTML(draft) {
+    const safeUrl = sanitizeBannerUrl(draft?.bannerUrl);
+    if (!safeUrl) {
+      return `
+        <div class="rounded-2xl bg-slate-900/95 border border-dashed border-emerald-400/35 px-5 py-8 text-center space-y-2 text-slate-200">
+          <div class="text-3xl">🖼️</div>
+          <div class="text-sm font-black text-white">Chưa có ảnh Banner giải đấu</div>
+          <p class="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+            Bấm <strong>📁 Tải ảnh Banner</strong> hoặc dán đường dẫn URL bên dưới để xem trước trực tiếp bố cục <strong>Banner lớn phủ thẻ dẫn đầu</strong>, <strong>2 cột</strong> hoặc <strong>Toàn chiều rộng</strong>.
+          </p>
+        </div>
+      `;
+    }
+
+    const mode = normalizeBannerDisplayMode(draft.bannerDisplayMode);
+    const metaPos = normalizeBannerMetaPosition(draft.bannerMetaPosition);
+    const overlaySize = normalizeBannerOverlaySize(draft.bannerOverlaySize);
+    const ratio = normalizeBannerAspectRatio(draft.bannerAspectRatio);
+    const effLayout = resolveEffectiveBannerLayout(mode, ratio);
+    const hideHeader = draft.bannerHideDefaultHeader !== false;
+    const isStroke = isStrokePlayFormat(draft.formatType || "stroke_net");
+    const fmtLabel = getFormatShortLabel(draft.formatType || "stroke_net");
+
+    const venuePill = `
+      <div class="inline-flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-950/75 border border-white/20 backdrop-blur-md text-[9px] font-black text-emerald-300 tracking-wider uppercase shadow">
+        <img src="/logo-dragon.jpg" alt="" class="w-3.5 h-3.5 rounded bg-white p-0.5 object-contain" />
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+        <span>DRAGON GOLF LINKS • LIVE</span>
+      </div>
+    `;
+    const formatPills = `
+      <div class="inline-flex items-center gap-1 flex-wrap justify-end">
+        <span class="px-2 py-0.5 rounded-full bg-slate-950/75 border border-emerald-400/35 text-emerald-200 text-[9px] font-extrabold backdrop-blur-md">⛳ Sân AB • Par 72</span>
+        <span class="px-2 py-0.5 rounded-full bg-slate-950/75 border border-amber-400/35 text-amber-200 text-[9px] font-extrabold backdrop-blur-md">🏅 ${escapeHtml(fmtLabel)}</span>
+      </div>
+    `;
+
+    const mockCards = isStroke
+      ? `
+        <div class="grid grid-cols-4 gap-1.5">
+          <div class="rounded-xl border border-amber-400/50 bg-slate-950/70 backdrop-blur-md px-2 py-1.5">
+            <div class="text-[7.5px] font-black text-amber-300 truncate">🏆 DẪN ĐẦU BEST GROSS</div>
+            <div class="text-[10px] font-black text-white truncate mt-0.5">Nguyễn Văn A</div>
+            <div class="text-[8.5px] font-bold text-amber-200">74 (+2)</div>
+          </div>
+          <div class="rounded-xl border border-emerald-400/35 bg-slate-950/65 backdrop-blur-md px-2 py-1.5">
+            <div class="text-[7.5px] font-black text-emerald-200 truncate">🥇 BẢNG A</div>
+            <div class="text-[10px] font-black text-white truncate mt-0.5">Trần Minh B</div>
+            <div class="text-[8.5px] font-bold text-amber-200">Net 69 (-3)</div>
+          </div>
+          <div class="rounded-xl border border-emerald-400/35 bg-slate-950/65 backdrop-blur-md px-2 py-1.5">
+            <div class="text-[7.5px] font-black text-emerald-200 truncate">🥇 BẢNG B</div>
+            <div class="text-[10px] font-black text-white truncate mt-0.5">Lê Hoàng C</div>
+            <div class="text-[8.5px] font-bold text-amber-200">Net 70 (-2)</div>
+          </div>
+          <div class="rounded-xl border border-emerald-400/35 bg-slate-950/65 backdrop-blur-md px-2 py-1.5">
+            <div class="text-[7.5px] font-black text-emerald-200 truncate">🥇 BẢNG C</div>
+            <div class="text-[10px] font-black text-white truncate mt-0.5">Phạm Quang D</div>
+            <div class="text-[8.5px] font-bold text-amber-200">Net 71 (-1)</div>
+          </div>
+        </div>
+      `
+      : `
+        <div class="rounded-xl bg-slate-950/72 backdrop-blur-md border border-white/20 px-3 py-2 flex items-center justify-between text-white">
+          <span class="text-[10px] font-black text-orange-300">${escapeHtml(draft.teamAName || "ĐỘI A")}</span>
+          <span class="text-base font-black tabular-nums"><span class="text-orange-400">6.5</span> – <span class="text-amber-300">5.5</span></span>
+          <span class="text-[10px] font-black text-amber-200">${escapeHtml(draft.teamBName || "ĐỘI B")}</span>
+        </div>
+      `;
+
+    if (effLayout === "overlay") {
+      const stageHeightCls =
+        overlaySize === "compact"
+          ? "h-56 sm:h-64"
+          : overlaySize === "tall"
+            ? "aspect-[16/9]"
+            : "h-64 sm:h-80";
+
+      let topOverlayHtml = "";
+      if (hideHeader && metaPos === "corners") {
+        topOverlayHtml = `
+          <div class="absolute top-2.5 inset-x-2.5 z-20 flex items-start justify-between gap-2 pointer-events-none">
+            <div>${venuePill}</div>
+            <div>${formatPills}</div>
+          </div>
+        `;
+      } else if (hideHeader && metaPos === "top_left") {
+        topOverlayHtml = `
+          <div class="absolute top-2.5 left-2.5 z-20 flex flex-col items-start gap-1 max-w-[75%] pointer-events-none">
+            ${venuePill}
+            ${formatPills}
+          </div>
+        `;
+      } else if (hideHeader && metaPos === "top_right") {
+        topOverlayHtml = `
+          <div class="absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-1 max-w-[75%] pointer-events-none">
+            ${venuePill}
+            ${formatPills}
+          </div>
+        `;
+      }
+
+      const externalBarHtml =
+        hideHeader && metaPos === "bar"
+          ? `
+            <div class="mt-2 rounded-xl bg-black/45 border border-white/15 px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+              ${venuePill}
+              ${formatPills}
+            </div>
+          `
+          : "";
+
+      return `
+        <div class="rounded-2xl hero-broadcast p-2.5 sm:p-3 border border-emerald-400/30 shadow-lg">
+          <div class="relative w-full ${stageHeightCls} rounded-xl overflow-hidden border border-white/20 bg-slate-950 shadow-xl">
+            <img src="${escapeHtml(safeUrl)}" alt="Xem trước Banner lớn"
+              onload="App.onDraftBannerPreviewLoad('${escapeJsStr(draft.__draftKey || "")}', this, 'banner-designer-preview')"
+              class="w-full h-full object-cover object-top" />
+            <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[52%] bg-gradient-to-t from-slate-950/92 via-slate-950/55 to-transparent"></div>
+            ${topOverlayHtml}
+            <div class="absolute inset-x-2.5 bottom-2.5 z-20 space-y-1.5">
+              ${mockCards}
+            </div>
+          </div>
+          ${externalBarHtml}
+        </div>
+      `;
+    }
+
+    if (effLayout === "split") {
+      return `
+        <div class="rounded-2xl hero-broadcast p-2.5 sm:p-3 border border-emerald-400/30 shadow-lg">
+          <div class="grid grid-cols-12 gap-2.5 items-stretch">
+            <div class="col-span-5 relative rounded-xl overflow-hidden border border-white/20 bg-slate-950 min-h-[140px]">
+              <img src="${escapeHtml(safeUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45" />
+              <img src="${escapeHtml(safeUrl)}" alt="Xem trước Banner 2 cột"
+                onload="App.onDraftBannerPreviewLoad('${escapeJsStr(draft.__draftKey || "")}', this, 'banner-designer-preview')"
+                class="relative z-10 w-full h-full object-contain" />
+            </div>
+            <div class="col-span-7 flex flex-col justify-between gap-2">
+              <div class="rounded-xl bg-black/40 border border-white/15 px-2 py-1.5 flex items-center justify-between gap-1 flex-wrap">
+                ${venuePill}
+                ${formatPills}
+              </div>
+              <div class="grid grid-cols-2 gap-1.5">
+                <div class="rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-1.5 text-[9px] font-black text-amber-200">🏆 Best Gross</div>
+                <div class="rounded-lg border border-emerald-400/35 bg-white/5 px-2 py-1.5 text-[9px] font-black text-emerald-200">🥇 Bảng A</div>
+                <div class="rounded-lg border border-emerald-400/35 bg-white/5 px-2 py-1.5 text-[9px] font-black text-emerald-200">🥇 Bảng B</div>
+                <div class="rounded-lg border border-emerald-400/35 bg-white/5 px-2 py-1.5 text-[9px] font-black text-emerald-200">🥇 Bảng C</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Full-width + Ambient blur preview
+    let fullCornerHtml = "";
+    if (hideHeader && metaPos === "corners") {
+      fullCornerHtml = `
+        <div class="absolute top-2 inset-x-2 z-20 flex items-start justify-between gap-2 pointer-events-none">
+          <div>${venuePill}</div>
+          <div>${formatPills}</div>
+        </div>
+      `;
+    } else if (hideHeader && metaPos === "top_left") {
+      fullCornerHtml = `<div class="absolute top-2 left-2 z-20 flex flex-col items-start gap-1 pointer-events-none">${venuePill}${formatPills}</div>`;
+    } else if (hideHeader && metaPos === "top_right") {
+      fullCornerHtml = `<div class="absolute top-2 right-2 z-20 flex flex-col items-end gap-1 pointer-events-none">${venuePill}${formatPills}</div>`;
+    }
+
+    return `
+      <div class="rounded-2xl hero-broadcast p-2.5 sm:p-3 border border-emerald-400/30 shadow-lg space-y-2">
+        <div class="relative h-36 sm:h-40 rounded-xl overflow-hidden border border-white/20 bg-slate-950">
+          <img src="${escapeHtml(safeUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45" />
+          <img src="${escapeHtml(safeUrl)}" alt="Xem trước Banner toàn khung"
+            onload="App.onDraftBannerPreviewLoad('${escapeJsStr(draft.__draftKey || "")}', this, 'banner-designer-preview')"
+            class="relative z-10 w-auto max-w-full h-full object-contain mx-auto" />
+          ${fullCornerHtml}
+        </div>
+        ${
+          hideHeader && metaPos === "bar"
+            ? `<div class="rounded-xl bg-black/40 border border-white/15 px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap">${venuePill}${formatPills}</div>`
+            : ""
+        }
+        ${mockCards}
+      </div>
+    `;
+  },
+
+  renderBannerDesignerModal(app) {
+    const container = document.getElementById("banner-designer-modal-body");
+    const draftKey = app.state.bannerDesignerDraftKey;
+    if (!container || !draftKey) return;
+    const draft = app._getLogoDraftByKey?.(draftKey);
+    if (!draft) return;
+
+    const safeUrl = sanitizeBannerUrl(draft.bannerUrl);
+    const isDataUrl = safeUrl.startsWith("data:image/");
+    const textInputVal = isDataUrl ? "" : String(draft.bannerUrl || "");
+    const mode = normalizeBannerDisplayMode(draft.bannerDisplayMode);
+    const metaPos = normalizeBannerMetaPosition(draft.bannerMetaPosition);
+    const overlaySize = normalizeBannerOverlaySize(draft.bannerOverlaySize);
+    const ratio = normalizeBannerAspectRatio(draft.bannerAspectRatio);
+    const effLayout = resolveEffectiveBannerLayout(mode, ratio);
+    const hideHeader = draft.bannerHideDefaultHeader !== false;
+    const tvInterlude = draft.bannerTvInterlude !== false;
+    const safeDraftKey = escapeJsStr(draftKey);
+
+    const layoutCards = [
+      {
+        id: "overlay",
+        icon: "🎬",
+        title: "Banner lớn + Phủ thẻ ở đáy",
+        desc: "Banner to toàn chiều rộng, thẻ Dẫn đầu / Tỷ số phủ đẹp lên khoảng trống phía dưới"
+      },
+      {
+        id: "auto",
+        icon: "✨",
+        title: "Tự động theo tỷ lệ ảnh",
+        desc: `Ảnh ≤ ${BANNER_WIDE_RATIO_THRESHOLD}:1 xếp 2 cột • Ảnh dài > ${BANNER_WIDE_RATIO_THRESHOLD}:1 xếp ngang`
+      },
+      {
+        id: "split",
+        icon: "◫",
+        title: "2 cột song song (PC)",
+        desc: "Banner 16:9 bên trái • Thông tin & Thẻ Dẫn đầu / Tỷ số bên phải"
+      },
+      {
+        id: "full",
+        icon: "▬",
+        title: "Ngang toàn khung + Nền mờ",
+        desc: "Banner gọn phía trên, không cắt chữ, các thẻ Dẫn đầu xếp ngay bên dưới"
+      }
+    ];
+
+    const metaPosOptions = [
+      { id: "corners", icon: "◰", label: "Góc trái + Góc phải", desc: "Dragon Golf góc trái • Sân & Thể thức góc phải" },
+      { id: "top_left", icon: "◱", label: "Gom góc trên trái", desc: "Tất cả nhãn thông tin đặt gọn góc trái" },
+      { id: "top_right", icon: "◲", label: "Gom góc trên phải", desc: "Tất cả nhãn thông tin đặt gọn góc phải" },
+      { id: "bar", icon: "▬", label: "Thanh ngang riêng", desc: "Tách riêng dưới banner, không đè lên ảnh" }
+    ];
+
+    const sizeOptions = [
+      { id: "compact", label: "Vừa (gọn ~440px)" },
+      { id: "standard", label: "Lớn (~530px • Khuyên dùng)" },
+      { id: "tall", label: "Trọn khung 16:9" }
+    ];
+
+    const showMetaPosConfig = Boolean(safeUrl && hideHeader && (effLayout === "overlay" || effLayout === "full"));
+    const showOverlaySizeConfig = Boolean(safeUrl && effLayout === "overlay");
+    const isSetupContext = draftKey === "setupDraft";
+
+    const previewDraft = { ...draft, __draftKey: draftKey };
+
+    container.innerHTML = `
+      <div class="space-y-4">
+        <!-- 1. Xem trước trực quan -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-xs font-black uppercase tracking-wider text-slate-700">👁 Xem trước bố cục trên Leaderboard (PC)</span>
+            <div class="flex items-center gap-1.5">
+              <span id="banner-designer-preview-badge" class="${isDataUrl ? "" : "hidden"} px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">✓ Ảnh đã nén WebP</span>
+              <span id="banner-designer-preview-ratio" class="${ratio ? "" : "hidden"} px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold">Tỷ lệ ${ratio ? ratio.toFixed(2) : "—"}:1</span>
+            </div>
+          </div>
+          <div id="banner-designer-preview">
+            ${this._renderBannerLivePreviewHTML(previewDraft)}
+          </div>
+        </div>
+
+        <!-- 2. Tải ảnh / Dán URL -->
+        <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-xs font-extrabold text-slate-800">1. Chọn ảnh Banner từ máy hoặc dán URL</span>
+            <div class="flex items-center gap-1.5">
+              <label class="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition shadow-xs">
+                <span>📁 ${safeUrl ? "Đổi ảnh Banner" : "Tải ảnh Banner"}</span>
+                <input type="file" accept="image/*" class="hidden" onchange="App.handleDraftBannerFileChange('${safeDraftKey}', this)" />
+              </label>
+              <button id="banner-designer-preview-clear" type="button" onclick="App.clearDraftBanner('${safeDraftKey}')"
+                class="${safeUrl ? "" : "hidden"} px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold transition">
+                Xóa banner
+              </button>
+            </div>
+          </div>
+          <input type="text" value="${escapeHtml(textInputVal)}"
+            placeholder="${isDataUrl ? "Đã dùng ảnh banner từ máy (dán URL mới để thay thế)..." : "Hoặc dán URL ảnh banner (https://... hoặc /banner.jpg)"}"
+            oninput="App.updateDraftBannerUrl('${safeDraftKey}', this.value, 'banner-designer-preview')"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50/60 focus:bg-white text-xs font-medium text-slate-800 outline-none focus:border-emerald-500" />
+          <p class="text-[10.5px] text-slate-500">
+            Hệ thống tự nén sắc nét (HD 1280px WebP ~70–130KB) cho Leaderboard &amp; TV Mode, đồng thời tạo ảnh bìa nhỏ gọn cho Trang Chủ.
+          </p>
+        </div>
+
+        <!-- 3. Chọn kiểu bố cục -->
+        <div class="${safeUrl ? "" : "opacity-55 pointer-events-none"} rounded-2xl bg-white border border-slate-200 p-3.5 space-y-3">
+          <div class="text-xs font-extrabold text-slate-800">2. Kiểu hiển thị Banner trên Leaderboard</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            ${layoutCards
+              .map(
+                (c) => `
+                  <button type="button" onclick="App.updateDraftBannerOption('${safeDraftKey}', 'bannerDisplayMode', '${c.id}', true)"
+                    class="rounded-xl border-2 p-2.5 text-left transition flex items-start gap-2.5 ${
+                      mode === c.id
+                        ? "border-emerald-600 bg-emerald-50/80 shadow-xs"
+                        : "border-slate-200 bg-slate-50/40 hover:border-emerald-300"
+                    }">
+                    <span class="w-8 h-8 rounded-lg flex items-center justify-center text-base shrink-0 ${
+                      mode === c.id ? "bg-emerald-600 text-white" : "bg-white border border-slate-200 text-slate-700"
+                    }">${c.icon}</span>
+                    <div class="min-w-0">
+                      <div class="text-xs font-black ${mode === c.id ? "text-emerald-950" : "text-slate-800"}">${escapeHtml(c.title)}</div>
+                      <div class="text-[10.5px] text-slate-500 leading-snug mt-0.5">${escapeHtml(c.desc)}</div>
+                    </div>
+                  </button>
+                `
+              )
+              .join("")}
+          </div>
+
+          ${
+            showMetaPosConfig
+              ? `
+                <div class="pt-3 border-t border-slate-100 space-y-2">
+                  <div class="text-xs font-extrabold text-slate-800">3. Vị trí thông tin giải, cụm sân &amp; thể thức</div>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    ${metaPosOptions
+                      .map(
+                        (opt) => `
+                          <button type="button" onclick="App.updateDraftBannerOption('${safeDraftKey}', 'bannerMetaPosition', '${opt.id}', true)"
+                            class="rounded-xl border-2 px-2.5 py-2 text-left transition ${
+                              metaPos === opt.id
+                                ? "border-emerald-600 bg-emerald-50 text-emerald-950 shadow-xs"
+                                : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300"
+                            }">
+                            <div class="text-[11px] font-black leading-tight">${opt.icon} ${escapeHtml(opt.label)}</div>
+                            <div class="text-[9.5px] text-slate-500 leading-tight mt-0.5">${escapeHtml(opt.desc)}</div>
+                          </button>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                </div>
+              `
+              : ""
+          }
+
+          ${
+            showOverlaySizeConfig
+              ? `
+                <div class="pt-3 border-t border-slate-100 space-y-2">
+                  <div class="text-xs font-extrabold text-slate-800">4. Kích thước chiều cao Banner lớn (PC / Laptop)</div>
+                  <div class="grid grid-cols-3 gap-2">
+                    ${sizeOptions
+                      .map(
+                        (opt) => `
+                          <button type="button" onclick="App.updateDraftBannerOption('${safeDraftKey}', 'bannerOverlaySize', '${opt.id}', true)"
+                            class="px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold transition text-center ${
+                              overlaySize === opt.id
+                                ? "border-emerald-600 bg-emerald-700 text-white shadow-xs"
+                                : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300"
+                            }">
+                            ${escapeHtml(opt.label)}
+                          </button>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                  <p class="text-[10.5px] text-slate-500">
+                    Trên điện thoại màn hình nhỏ, hệ thống tự xếp thẻ Dẫn đầu xuống ngay dưới banner để không bao giờ che chữ trên banner.
+                  </p>
+                </div>
+              `
+              : ""
+          }
+
+          <div class="pt-3 border-t border-slate-100 space-y-2">
+            <label class="flex items-start gap-2.5 text-xs font-bold text-slate-800 cursor-pointer">
+              <input type="checkbox" ${hideHeader ? "checked" : ""}
+                onchange="App.updateDraftBannerOption('${safeDraftKey}', 'bannerHideDefaultHeader', this.checked, true)"
+                class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
+              <span>
+                Ẩn tiêu đề chữ &amp; logo mặc định ở đầu trang (vì banner đã có tên giải &amp; logo)
+                <span class="block text-[10.5px] font-normal text-slate-500">Bỏ tick nếu banner chỉ là ảnh phong cảnh không có chữ.</span>
+              </span>
+            </label>
+
+            <label class="flex items-start gap-2.5 text-xs font-bold text-slate-800 cursor-pointer">
+              <input type="checkbox" ${tvInterlude ? "checked" : ""}
+                onchange="App.updateDraftBannerOption('${safeDraftKey}', 'bannerTvInterlude', this.checked, false)"
+                class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
+              <span>
+                📺 Chiếu slide Banner toàn màn hình xen kẽ (6.5 giây) sau mỗi vòng xoay trên TV Mode
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Footer Modal -->
+        <div class="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+          ${
+            isSetupContext
+              ? `
+                <button type="button" onclick="App.closeBannerDesignerModal()"
+                  class="px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition">
+                  Đóng (giữ trong nháp)
+                </button>
+                <button type="button" onclick="App.saveBannerDesignerAndApply()"
+                  class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-700 to-emerald-600 hover:from-emerald-800 hover:to-emerald-700 text-white text-xs sm:text-sm font-black shadow-md transition active:scale-[0.99]">
+                  💾 Áp dụng &amp; Lưu cấu hình ngay
+                </button>
+              `
+              : `
+                <button type="button" onclick="App.closeBannerDesignerModal()"
+                  class="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-black shadow-md transition active:scale-[0.99]">
+                  ✓ Xong &amp; Quay lại form tạo giải
+                </button>
+              `
+          }
+        </div>
+      </div>
+    `;
   },
 
   _renderLogoPickerHTML({

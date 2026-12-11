@@ -58,8 +58,14 @@ export const scorecardModalMixin = {
       `<span class="inline-flex items-center gap-2 flex-wrap">
         ${clubInfo?.logoUrl ? `<img src="${escapeHtml(clubInfo.logoUrl)}" alt="${escapeHtml(clubInfo.name)}" onerror="this.style.display='none'" class="h-8 w-auto max-w-[48px] object-contain club-logo-on-dark shrink-0" />` : ""}
         <span>${escapeHtml(golfer.name)}${golfer.vga ? ` (VGA: ${escapeHtml(golfer.vga)})` : ""}</span>
-        ${golfer.excluded ? `<span class="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black uppercase">OB • Không tính điểm giải</span>` : ""}
-        ${clubInfo ? `<span class="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[11px] font-bold">${escapeHtml(clubInfo.name)}</span>` : ""}
+        ${golfer.excluded ? `<span class="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black uppercase">${golfer.excludedByGuestPolicy ? "OB • Khách mời không tính điểm" : "OB • Không tính điểm giải"}</span>` : ""}
+        ${
+          settings?.guestConfig?.enabled && golfer.isGuest
+            ? `<span class="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-extrabold">🎫 Khách mời (KM)</span>`
+            : clubInfo
+              ? `<span class="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[11px] font-bold">${escapeHtml(clubInfo.name)}</span>`
+              : ""
+        }
       </span>`
     );
 

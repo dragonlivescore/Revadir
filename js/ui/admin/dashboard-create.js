@@ -17,11 +17,13 @@ import {
   MAX_SCORE_CAP_OPTIONS,
   COUNTBACK_RULE_OPTIONS,
   COUNTBACK_SHOTGUN_OPTIONS,
+  getDefaultGuestConfig,
   isStrokePlayFormat
 } from "../../engines/stroke-play-engine.js";
 import {
   DataService,
   sanitizeTournamentSlug,
+  sanitizeBannerThumbUrl,
   formatDateRangeVN
 } from "../../services/data-service.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
@@ -93,10 +95,22 @@ export const adminDashboardCreateMixin = {
         const fmtLabel = getFormatShortLabel(item.formatType);
         const dateText = item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate) || "Chưa đặt ngày thi đấu";
         const isPub = Boolean(item.isPublicOnPortal);
+        const coverUrl = sanitizeBannerThumbUrl(item.bannerThumbUrl, item.bannerUrl);
+        const coverHtml = coverUrl
+          ? `
+            <div class="relative h-28 sm:h-32 w-full overflow-hidden rounded-2xl bg-slate-900 border border-slate-200/80">
+              <img src="${escapeHtml(coverUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-lg opacity-45 pointer-events-none" />
+              <img src="${escapeHtml(coverUrl)}" alt="${escapeHtml(item.name)}" loading="lazy"
+                onerror="this.closest('.relative')?.remove()"
+                class="relative z-10 w-full h-full object-contain" />
+            </div>
+          `
+          : "";
 
         return `
           <article class="bg-white rounded-3xl border ${isPub ? "border-emerald-300 shadow-sm" : "border-slate-200 shadow-xs"} p-5 flex flex-col justify-between gap-4 transition hover:border-emerald-400">
             <div class="space-y-3">
+              ${coverHtml}
               <!-- Top badges + Public Switch -->
               <div class="flex items-start justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -194,6 +208,8 @@ export const adminDashboardCreateMixin = {
       formatType: "stroke_net",
       maxScoreCap: "double_par",
       preferLowerHdcOnTie: true,
+      preferLowerHdcOnTieDivision: true,
+      preferLowerHdcOnTieBestNet: true,
       countbackRule: "9_6_3_1",
       countbackShotgunMode: "course_card",
       autoLockEnabled: true,
@@ -218,6 +234,15 @@ export const adminDashboardCreateMixin = {
       teamBLogoUrl: "",
       tournamentLogoUrl: "",
       tournamentLogoUrls: [],
+      bannerUrl: "",
+      bannerThumbUrl: "",
+      bannerAspectRatio: 0,
+      bannerDisplayMode: "auto",
+      bannerMetaPosition: "corners",
+      bannerOverlaySize: "standard",
+      bannerHideDefaultHeader: true,
+      bannerTvInterlude: true,
+      guestConfig: getDefaultGuestConfig(),
       clubs: []
     };
   },
@@ -397,15 +422,26 @@ export const adminDashboardCreateMixin = {
 
           <div class="rounded-xl bg-white border border-emerald-200 p-3 space-y-2.5">
             <div class="text-xs font-black uppercase tracking-wide text-emerald-900">⚖️ Phân xử hòa (Tie-breaker)</div>
-            <label class="flex items-start gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-              <input type="checkbox" ${d.preferLowerHdcOnTie !== false ? "checked" : ""}
-                onchange="App.updateCreateDraftField('preferLowerHdcOnTie', this.checked, false)"
-                class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
-              <span>
-                Ưu tiên người có HDC thấp hơn thắng khi bằng điểm
-                <span class="block text-[11px] font-normal text-slate-500">Mặc định bật cho Net / System 36 / Stableford (không áp dụng khi xét Best Gross).</span>
-              </span>
-            </label>
+            <div class="space-y-2">
+              <label class="flex items-start gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" ${d.preferLowerHdcOnTieDivision !== false ? "checked" : ""}
+                  onchange="App.updateCreateDraftField('preferLowerHdcOnTieDivision', this.checked, false)"
+                  class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
+                <span>
+                  Ưu tiên HDC thấp hơn khi hòa điểm tại <strong>Các Bảng Đấu</strong> (Nhất / Nhì / Ba bảng)
+                  <span class="block text-[11px] font-normal text-slate-500">Bằng Net trong bảng xét người có HDC thấp hơn thắng trước; HDC bằng nhau mới xét Countback.</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" ${d.preferLowerHdcOnTieBestNet !== false ? "checked" : ""}
+                  onchange="App.updateCreateDraftField('preferLowerHdcOnTieBestNet', this.checked, false)"
+                  class="w-4 h-4 mt-0.5 rounded accent-indigo-600 shrink-0" />
+                <span>
+                  Ưu tiên HDC thấp hơn khi hòa điểm tại <strong>Giải Best Net / Best Points</strong> (Toàn giải)
+                  <span class="block text-[11px] font-normal text-slate-500">Bỏ tích nếu muốn hòa điểm Best Net thì xét Countback ngay (không so HDC trước). Không áp dụng cho Best Gross.</span>
+                </span>
+              </label>
+            </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label class="block text-[11px] font-bold text-slate-700 mb-1">Countback 9 hố sau</label>
@@ -452,6 +488,8 @@ export const adminDashboardCreateMixin = {
               </select>
             </div>
           </div>
+
+          ${this._renderGuestConfigHTML("createTournamentDraft", d)}
 
           ${this._renderClubsConfigHTML("createTournamentDraft", d.clubs || [])}
         </div>
@@ -666,6 +704,18 @@ export const adminDashboardCreateMixin = {
               ${formatOptionsHtml}
             </select>
           </div>
+
+          <!-- Banner Giải Đấu (mở Modal Thiết Kế riêng gọn gàng) -->
+          ${this._renderBannerCompactCardHTML({
+            draftKey: "createTournamentDraft",
+            bannerUrl: d.bannerUrl || "",
+            bannerAspectRatio: d.bannerAspectRatio || 0,
+            bannerDisplayMode: d.bannerDisplayMode || "auto",
+            bannerMetaPosition: d.bannerMetaPosition || "corners",
+            bannerOverlaySize: d.bannerOverlaySize || "standard",
+            bannerHideDefaultHeader: d.bannerHideDefaultHeader !== false,
+            bannerTvInterlude: d.bannerTvInterlude !== false
+          })}
 
           <!-- Logo Giải / CLB Tổ Chức (tối đa 4 logo) -->
           ${this._renderTournamentLogosPickerHTML({

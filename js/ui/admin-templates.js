@@ -740,6 +740,27 @@ export const ADMIN_MODALS_HTML = `
       <div id="create-tournament-modal-body" class="p-4 sm:p-6 overflow-y-auto"></div>
     </div>
   </div>
+
+  <!-- ======================================================================
+       MODAL 6: STUDIO THIẾT KẾ BANNER GIẢI ĐẤU (RIÊNG BIỆT, GỌN GÀNG)
+       ====================================================================== -->
+  <div id="modal-banner-designer" class="hidden fixed inset-0 z-[55] bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeBannerDesignerModal()">
+    <div class="modal-panel w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[94vh] flex flex-col">
+      <div class="bg-[#051814] px-5 sm:px-6 py-4 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-lg shrink-0">
+            🎨
+          </div>
+          <div class="min-w-0">
+            <span class="text-[10px] font-black uppercase tracking-wider text-emerald-300">DRAGON GOLF LINKS • BANNER STUDIO</span>
+            <h3 class="text-base sm:text-lg font-black mt-0.5 truncate">Thiết kế Banner Giải Đấu</h3>
+          </div>
+        </div>
+        <button type="button" onclick="App.closeBannerDesignerModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition" aria-label="Đóng thiết kế banner">✕</button>
+      </div>
+      <div id="banner-designer-modal-body" class="p-4 sm:p-6 overflow-y-auto bg-slate-50/60"></div>
+    </div>
+  </div>
 `;
 
 export const SCORE_ENTRY_VIEW_INNER_HTML = `

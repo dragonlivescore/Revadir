@@ -24,6 +24,7 @@ import { getCourseData, normalizeCourseComboId } from "../../config/courses.js";
 import {
   AUTO_SYS36_HDC_SENTINEL,
   isAutoSys36Hdc,
+  isPlayerEffectivelyExcluded,
   normalizeSearchKey,
   normalizeTeamDivisionCode
 } from "../../engines/stroke-play/config.js";
@@ -479,7 +480,7 @@ export function computeFlightProgress(flight, settings = {}) {
   const comboId = normalizeCourseComboId(flight?.courseCombo || settings?.courseCombo || "AB");
   const course = getCourseData(comboId);
   const players = Array.isArray(flight?.players) ? flight.players : [];
-  const activePlayers = players.filter((p) => !p.excluded);
+  const activePlayers = players.filter((p) => !isPlayerEffectivelyExcluded(p, settings));
   const targetPlayers = activePlayers.length > 0 ? activePlayers : players;
   const totalCells = targetPlayers.length * 18;
   let filledCells = 0;
@@ -634,7 +635,7 @@ export function searchFlightsAndGolfers(flights = [], query = "", opts = {}) {
           name: p.name,
           vga: p.vga || "",
           club: p.club || "",
-          excluded: Boolean(p.excluded === true),
+          excluded: isPlayerEffectivelyExcluded(p, settings),
           filledHoles: filled,
           missingHoles: 18 - filled,
           rank

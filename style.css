@@ -540,31 +540,102 @@ body.tv-mode #hero-matchplay > div {
   padding: calc(10px * var(--tv-scale)) calc(28px * var(--tv-scale)) !important;
 }
 
-/* Ẩn phần tiêu đề/logo lặp lại trong hero vì đã đưa lên #tv-header */
-body.tv-mode #hero-strokeplay-inner > div:first-child,
+/* Khung Banner giải đấu (Ambient Blur + Foreground sắc nét không cắt chữ) */
+.hero-banner-blur-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.12);
+  filter: blur(22px) brightness(0.55) saturate(1.15);
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Chế độ Banner lớn phủ thẻ Dẫn đầu ở đáy & nhãn thông tin góc trên */
+.hero-corner-badges > span {
+  background-color: rgba(4, 15, 28, 0.72) !important;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+@media (min-width: 768px) {
+  .hero-banner-overlay-stage .hero-stroke-spotlight-grid > div {
+    background-color: rgba(4, 16, 26, 0.74) !important;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  }
+}
+
+@media (min-width: 1024px) {
+  #lb-match-hero-main.hero-match-split-grid #lb-confirmed-a,
+  #lb-match-hero-main.hero-match-split-grid #lb-confirmed-b {
+    font-size: 2.5rem;
+  }
+  #lb-match-hero-main.hero-match-split-grid #lb-team-a-name,
+  #lb-match-hero-main.hero-match-split-grid #lb-team-b-name {
+    font-size: 1.125rem;
+  }
+  #lb-match-hero-main.hero-match-split-grid #lb-team-a-logo-wrap,
+  #lb-match-hero-main.hero-match-split-grid #lb-team-b-logo-wrap {
+    width: 3.5rem;
+    height: 3.5rem;
+  }
+}
+
+@media (min-width: 1280px) {
+  #lb-match-hero-main.hero-match-split-grid #lb-confirmed-a,
+  #lb-match-hero-main.hero-match-split-grid #lb-confirmed-b {
+    font-size: 3rem;
+  }
+  #lb-match-hero-main.hero-match-split-grid #lb-team-a-name,
+  #lb-match-hero-main.hero-match-split-grid #lb-team-b-name {
+    font-size: 1.35rem;
+  }
+}
+
+/* Ẩn phần tiêu đề/logo/banner lặp lại trong hero vì đã đưa lên #tv-header & slide interlude */
+body.tv-mode #hero-strokeplay-inner .hero-stroke-header,
+body.tv-mode #hero-strokeplay-inner .hero-banner-wrap,
+body.tv-mode #hero-strokeplay-inner .hero-banner-meta-strip,
+body.tv-mode #hero-strokeplay-inner .hero-banner-overlay-media,
+body.tv-mode #hero-strokeplay-inner .hero-banner-overlay-scrim,
+body.tv-mode #hero-strokeplay-inner .hero-banner-corner-overlay,
 body.tv-mode #lb-match-hero-grid,
+body.tv-mode #lb-match-banner-col,
+body.tv-mode #lb-match-banner-meta,
 body.tv-mode #lb-ntp-note {
   display: none !important;
 }
 
-body.tv-mode #hero-strokeplay-inner > div:nth-child(2) {
+body.tv-mode .hero-stroke-split-grid,
+body.tv-mode .hero-stroke-right-col,
+body.tv-mode .hero-match-split-grid,
+body.tv-mode .hero-banner-overlay-stage,
+body.tv-mode .hero-banner-overlay-bottom,
+body.tv-mode #lb-match-scoreboard-col {
+  display: contents !important;
+}
+
+body.tv-mode #hero-strokeplay-inner .hero-stroke-spotlight-grid {
   display: grid !important;
   grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   gap: calc(12px * var(--tv-scale)) !important;
 }
 
-body.tv-mode #hero-strokeplay-inner > div:nth-child(2) > div {
+body.tv-mode #hero-strokeplay-inner .hero-stroke-spotlight-grid > div {
   padding: calc(10px * var(--tv-scale)) calc(14px * var(--tv-scale)) !important;
   border-radius: calc(14px * var(--tv-scale)) !important;
 }
 
-body.tv-mode #hero-strokeplay-inner > div:nth-child(2) *,
-body.tv-mode #hero-strokeplay-inner > div:nth-child(3) * {
+body.tv-mode #hero-strokeplay-inner .hero-stroke-spotlight-grid *,
+body.tv-mode #hero-strokeplay-inner .hero-stroke-stats-bar * {
   font-size: calc(19px * var(--tv-scale)) !important;
   line-height: 1.2 !important;
 }
 
-body.tv-mode #hero-strokeplay-inner > div:nth-child(3) {
+body.tv-mode #hero-strokeplay-inner .hero-stroke-stats-bar {
   margin-top: calc(8px * var(--tv-scale)) !important;
   padding: calc(6px * var(--tv-scale)) calc(14px * var(--tv-scale)) !important;
 }
@@ -1128,6 +1199,149 @@ body.tv-mode .tv-sponsor-title {
   margin: calc(12px * var(--tv-scale)) 0 calc(24px * var(--tv-scale));
 }
 
+/* TV Mode Full-Screen Banner Interlude Slide */
+@keyframes tvBannerFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tvBannerProgress {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+body.tv-mode #tv-banner-overlay:not(.hidden) {
+  position: fixed;
+  inset: 0;
+  z-index: 76;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  background: #040a14;
+  overflow: hidden;
+  cursor: pointer;
+  animation: tvBannerFadeIn 0.35s ease-out;
+}
+
+body.tv-mode .tv-banner-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.14);
+  filter: blur(32px) brightness(0.42) saturate(1.2);
+  pointer-events: none;
+}
+
+body.tv-mode .tv-banner-stage {
+  position: relative;
+  z-index: 2;
+  width: 94vw;
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(18px * var(--tv-scale));
+}
+
+body.tv-mode .tv-banner-frame {
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.tv-mode .tv-banner-fg {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: calc(22px * var(--tv-scale));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.72);
+}
+
+body.tv-mode .tv-banner-caption {
+  width: min(100%, 1180px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(10px * var(--tv-scale)) calc(20px * var(--tv-scale));
+  padding: calc(12px * var(--tv-scale)) calc(22px * var(--tv-scale));
+  border-radius: calc(18px * var(--tv-scale));
+  background: rgba(6, 15, 28, 0.82);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  backdrop-filter: blur(12px);
+}
+
+body.tv-mode .tv-banner-caption-left {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(10px * var(--tv-scale));
+}
+
+body.tv-mode .tv-banner-dragon-icon {
+  width: calc(34px * var(--tv-scale));
+  height: calc(34px * var(--tv-scale));
+  border-radius: calc(8px * var(--tv-scale));
+  background: #ffffff;
+  padding: 2px;
+  object-fit: contain;
+}
+
+body.tv-mode .tv-banner-live-dot {
+  width: calc(10px * var(--tv-scale));
+  height: calc(10px * var(--tv-scale));
+  border-radius: 9999px;
+  background: #34d399;
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.9);
+}
+
+body.tv-mode .tv-banner-brand {
+  font-size: calc(18px * var(--tv-scale)) !important;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  color: #6ee7b7;
+}
+
+body.tv-mode .tv-banner-title {
+  font-size: calc(22px * var(--tv-scale)) !important;
+  font-weight: 900;
+  color: #ffffff;
+  max-width: 52%;
+}
+
+body.tv-mode .tv-banner-progress-track {
+  flex: 1 0 100%;
+  height: calc(4px * var(--tv-scale));
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.15);
+  overflow: hidden;
+}
+
+body.tv-mode #tv-banner-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #34d399, #fbbf24);
+}
+
 @media (prefers-reduced-motion: reduce) {
   body.tv-mode *,
   body.tv-mode #tv-page-progress-bar,
@@ -1466,4 +1680,50 @@ body.caddie-landscape-open #toast {
   font-weight: 900;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+/* Chế độ Nhập riêng từng Golfer — 2 khối OUT/IN kèm Gross + Over vừa khít màn 360px */
+.caddie-sp-grid-out {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 28px repeat(9, minmax(0, 1fr)) 40px;
+}
+
+.caddie-sp-grid-in {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 28px repeat(9, minmax(0, 1fr)) 36px 42px;
+}
+
+.caddie-sp-score-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1;
+  border-width: 1.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.caddie-sp-score-box.caddie-sym-eagle {
+  outline: 1.5px solid #ea580c;
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+.caddie-sp-score-box.caddie-sym-double {
+  outline: 1.5px solid #0f172a;
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+@media (min-width: 390px) {
+  .caddie-sp-score-box {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+  }
 }

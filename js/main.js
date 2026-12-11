@@ -16,6 +16,13 @@ import {
   DataService,
   MAX_TOURNAMENT_LOGOS,
   sanitizeLogoUrl,
+  sanitizeBannerUrl,
+  sanitizeBannerThumbUrl,
+  normalizeBannerDisplayMode,
+  normalizeBannerMetaPosition,
+  normalizeBannerOverlaySize,
+  normalizeBannerAspectRatio,
+  resolveEffectiveBannerLayout,
   normalizeTournamentLogoUrls,
   normalizeClubsList,
   sanitizeClubName
@@ -47,12 +54,21 @@ function extractLogoSettingsFromDraft(draft) {
     draft.tournamentLogoUrls,
     draft.tournamentLogoUrl
   );
+  const bannerUrl = sanitizeBannerUrl(draft.bannerUrl);
   return {
     tournamentLogoUrls,
     tournamentLogoUrl: tournamentLogoUrls[0] || "",
     teamALogoUrl: sanitizeLogoUrl(draft.teamALogoUrl),
     teamBLogoUrl: sanitizeLogoUrl(draft.teamBLogoUrl),
-    clubs: normalizeClubsList(draft.clubs)
+    clubs: normalizeClubsList(draft.clubs),
+    bannerUrl,
+    bannerThumbUrl: bannerUrl ? sanitizeBannerThumbUrl(draft.bannerThumbUrl, bannerUrl) : "",
+    bannerAspectRatio: bannerUrl ? normalizeBannerAspectRatio(draft.bannerAspectRatio) : 0,
+    bannerDisplayMode: normalizeBannerDisplayMode(draft.bannerDisplayMode),
+    bannerMetaPosition: normalizeBannerMetaPosition(draft.bannerMetaPosition),
+    bannerOverlaySize: normalizeBannerOverlaySize(draft.bannerOverlaySize),
+    bannerHideDefaultHeader: draft.bannerHideDefaultHeader !== false,
+    bannerTvInterlude: draft.bannerTvInterlude !== false
   };
 }
 
@@ -66,6 +82,14 @@ function settingsMatchesLogoPatch(settings, patch) {
   if (sanitizeLogoUrl(settings.tournamentLogoUrl) !== patch.tournamentLogoUrl) return false;
   if (sanitizeLogoUrl(settings.teamALogoUrl) !== patch.teamALogoUrl) return false;
   if (sanitizeLogoUrl(settings.teamBLogoUrl) !== patch.teamBLogoUrl) return false;
+  if (sanitizeBannerUrl(settings.bannerUrl) !== patch.bannerUrl) return false;
+  if (sanitizeBannerThumbUrl(settings.bannerThumbUrl, settings.bannerUrl) !== patch.bannerThumbUrl) return false;
+  if (normalizeBannerAspectRatio(settings.bannerAspectRatio) !== patch.bannerAspectRatio) return false;
+  if (normalizeBannerDisplayMode(settings.bannerDisplayMode) !== patch.bannerDisplayMode) return false;
+  if (normalizeBannerMetaPosition(settings.bannerMetaPosition) !== patch.bannerMetaPosition) return false;
+  if (normalizeBannerOverlaySize(settings.bannerOverlaySize) !== patch.bannerOverlaySize) return false;
+  if ((settings.bannerHideDefaultHeader !== false) !== patch.bannerHideDefaultHeader) return false;
+  if ((settings.bannerTvInterlude !== false) !== patch.bannerTvInterlude) return false;
   return JSON.stringify(normalizeClubsList(settings.clubs)) === JSON.stringify(patch.clubs);
 }
 
@@ -128,6 +152,10 @@ export const App = {
     caddieHolePickerOpen: false,
     caddieTenPlusOpen: false,
     caddieForceEntry: false,
+    caddieClaimedPlayerIds: [],
+    caddiePlayerPickerOpen: false,
+    caddieSingleSubView: "entry",
+    caddieStartHolePickerOpen: false,
 
     // Trạng thái Modal Scorecard & Engine
     openScorecardType: null, // 'match' | 'golfer' | null
@@ -155,6 +183,7 @@ export const App = {
     showAdminPins: false,
     openAdminAccordion: "setup",
     setupDraft: null,
+    bannerDesignerDraftKey: null,
     flightFormDraft: null,
     swapGolfersModal: null,
     adminTeamRosterExpanded: true,
@@ -265,6 +294,10 @@ export const App = {
         return;
       }
       if (e.key === "Escape") {
+        if (this.state.bannerDesignerDraftKey) {
+          this.closeBannerDesignerModal();
+          return;
+        }
         this.closePinModal();
         this.closeScorecardModal();
         this.closeEngineModal();
@@ -372,6 +405,9 @@ App._rerenderLogoDraft = async function (draftKey) {
     AdminUI.renderTournamentSetupPanel(this);
   } else if (draftKey === "createTournamentDraft") {
     AdminUI.renderCreateTournamentModal(this);
+  }
+  if (this.state.bannerDesignerDraftKey === draftKey) {
+    AdminUI.renderBannerDesignerModal(this);
   }
 };
 
@@ -578,6 +614,148 @@ App.clearDraftLogo = async function (draftKey, field, clubIdx = null) {
     draft[field] = "";
   }
   await this._rerenderLogoDraft(draftKey);
+};
+
+// ============================================================================
+// XỬ LÝ BANNER GIẢI ĐẤU (TẢI ẢNH NÉN WEBP, DÁN URL, ĐO TỶ LỆ & TÙY CHỌN HIỂN THỊ)
+// ============================================================================
+App.openBannerDesignerModal = async function (draftKey = "setupDraft") {
+  const { AdminUI } = await import("./ui/admin-ui.js");
+  if (draftKey === "setupDraft" && !this.state.setupDraft) {
+    AdminUI.initSetupDraftFromCurrent(this);
+  } else if (draftKey === "createTournamentDraft" && !this.state.createTournamentDraft) {
+    AdminUI.initCreateTournamentDraft(this);
+  }
+  this.state.bannerDesignerDraftKey = draftKey;
+  AdminUI.renderBannerDesignerModal(this);
+  const modal = document.getElementById("modal-banner-designer");
+  if (modal) modal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+};
+
+App.closeBannerDesignerModal = function () {
+  this.state.bannerDesignerDraftKey = null;
+  const modal = document.getElementById("modal-banner-designer");
+  if (modal) modal.classList.add("hidden");
+  const createModalOpen = !document.getElementById("modal-create-tournament")?.classList.contains("hidden");
+  if (!createModalOpen && !this.state.openScorecardId && !this.state.engineModalOpen) {
+    document.body.style.overflow = "";
+  }
+};
+
+App.saveBannerDesignerAndApply = async function () {
+  const draftKey = this.state.bannerDesignerDraftKey;
+  this.closeBannerDesignerModal();
+  if (draftKey === "setupDraft" && typeof this.saveSetupToCurrentTournament === "function") {
+    await this.saveSetupToCurrentTournament();
+  }
+};
+
+App.handleDraftBannerFileChange = async function (draftKey, inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+
+  try {
+    const { AdminUI } = await import("./ui/admin-ui.js");
+    const res = await AdminUI.compressBannerFileToDataUrls(file);
+    draft.bannerUrl = res.bannerUrl;
+    draft.bannerThumbUrl = res.bannerThumbUrl;
+    draft.bannerAspectRatio = res.aspectRatio;
+    if (!draft.bannerDisplayMode) draft.bannerDisplayMode = "auto";
+    if (!draft.bannerMetaPosition) draft.bannerMetaPosition = "corners";
+    if (!draft.bannerOverlaySize) draft.bannerOverlaySize = "standard";
+    if (draft.bannerHideDefaultHeader === undefined) draft.bannerHideDefaultHeader = true;
+    if (draft.bannerTvInterlude === undefined) draft.bannerTvInterlude = true;
+    await this._rerenderLogoDraft(draftKey);
+    if (typeof this.showToast === "function") {
+      const eff = resolveEffectiveBannerLayout(draft.bannerDisplayMode, res.aspectRatio);
+      const layoutText =
+        eff === "overlay"
+          ? "Banner lớn phủ thẻ"
+          : eff === "full"
+            ? "Toàn chiều rộng"
+            : "2 cột trên PC";
+      this.showToast(`✅ Đã nén Banner (${res.width}×${res.height}px • ~${res.approxKb}KB • ${layoutText})!`);
+    }
+  } catch (err) {
+    if (typeof this.showToast === "function") {
+      this.showToast(err?.message || "Không thể xử lý ảnh banner.");
+    }
+  } finally {
+    if (inputEl) inputEl.value = "";
+  }
+};
+
+App.updateDraftBannerUrl = async function (draftKey, value, previewId = "") {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+  const trimmed = String(value == null ? "" : value).trim();
+  const safeUrl = sanitizeBannerUrl(trimmed);
+  draft.bannerUrl = trimmed;
+  draft.bannerThumbUrl = safeUrl && !safeUrl.startsWith("data:image/") ? safeUrl : "";
+  if (!safeUrl) {
+    draft.bannerAspectRatio = 0;
+  }
+
+  if (previewId === "banner-designer-preview") {
+    const box = document.getElementById("banner-designer-preview");
+    const clearBtn = document.getElementById("banner-designer-preview-clear");
+    const badgeEl = document.getElementById("banner-designer-preview-badge");
+    if (box) {
+      const { AdminUI } = await import("./ui/admin-ui.js");
+      box.innerHTML = AdminUI._renderBannerLivePreviewHTML({ ...draft, __draftKey: draftKey });
+    }
+    if (clearBtn) clearBtn.classList.toggle("hidden", !safeUrl);
+    if (badgeEl) badgeEl.classList.toggle("hidden", !safeUrl.startsWith("data:image/"));
+    // Cập nhật thẻ tóm tắt bên dưới không phá focus của ô input URL trong modal
+    const { AdminUI } = await import("./ui/admin-ui.js");
+    if (draftKey === "setupDraft") AdminUI.renderTournamentSetupPanel(this);
+    else if (draftKey === "createTournamentDraft") AdminUI.renderCreateTournamentModal(this);
+  }
+};
+
+App.onDraftBannerPreviewLoad = function (draftKey, imgEl, previewId = "") {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft || !imgEl) return;
+  const w = imgEl.naturalWidth || 0;
+  const h = imgEl.naturalHeight || 0;
+  if (w > 0 && h > 0) {
+    const ratio = normalizeBannerAspectRatio(w / h);
+    draft.bannerAspectRatio = ratio;
+    const ratioEl = previewId ? document.getElementById(`${previewId}-ratio`) : null;
+    if (ratioEl) {
+      ratioEl.classList.remove("hidden");
+      ratioEl.textContent = `Tỷ lệ ${ratio.toFixed(2)}:1`;
+    }
+  }
+};
+
+App.clearDraftBanner = async function (draftKey) {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+  draft.bannerUrl = "";
+  draft.bannerThumbUrl = "";
+  draft.bannerAspectRatio = 0;
+  await this._rerenderLogoDraft(draftKey);
+};
+
+App.updateDraftBannerOption = async function (draftKey, key, value, rerender = false) {
+  const draft = this._getLogoDraftByKey(draftKey);
+  if (!draft) return;
+  if (key === "bannerDisplayMode") {
+    draft.bannerDisplayMode = normalizeBannerDisplayMode(value);
+  } else if (key === "bannerMetaPosition") {
+    draft.bannerMetaPosition = normalizeBannerMetaPosition(value);
+  } else if (key === "bannerOverlaySize") {
+    draft.bannerOverlaySize = normalizeBannerOverlaySize(value);
+  } else if (key === "bannerHideDefaultHeader" || key === "bannerTvInterlude") {
+    draft[key] = Boolean(value);
+  }
+  if (rerender) {
+    await this._rerenderLogoDraft(draftKey);
+  }
 };
 
 App.addDraftClub = async function (draftKey) {

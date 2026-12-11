@@ -1,0 +1,398 @@
+/// <reference path="../pb_data/types.d.ts" />
+/**
+ * ============================================================================
+ * Dragon Golf Links — Transactional Scoring & Lock Hooks (PocketBase v0.40.6)
+ * ============================================================================
+ * Các route ghi nguyên tử (mọi thao tác chạy trong `$app.runInTransaction`):
+ *   - POST /api/dgl/flight-hole  (gộp điểm từng hố cho flight, không ghi đè hố khác)
+ *   - POST /api/dgl/match-hole   (gộp kết quả từng hố cho match)
+ *   - POST /api/dgl/start-hole   (cập nhật hố xuất phát)
+ *   - POST /api/dgl/lock         (khóa/mở khóa phiếu điểm đúng quyền Caddie/Admin)
+ */
+
+routerAdd(
+  "POST",
+  "/api/dgl/flight-hole",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+
+    const slug = lib.sanitizeSlug(body.slug);
+    const flightId = String(body.flightId || "").trim();
+    const holeNum = lib.clampHoleNumber(body.holeKey != null ? body.holeKey : body.holeNumber);
+    const patchMap = body.playerStrokeMap && typeof body.playerStrokeMap === "object" ? body.playerStrokeMap : null;
+
+    if (!slug || !flightId || holeNum === null || !patchMap) {
+      throw lib.fail(400, "VALIDATION", "Thiếu tham số slug, flightId, holeKey hoặc playerStrokeMap.");
+    }
+
+    const holeKey = String(holeNum);
+    const nowMs = Date.now();
+    const opId = body.opId ? String(body.opId) : "";
+    let resultPayload = null;
+
+    $app.runInTransaction((txApp) => {
+      const tournament = lib.findTournamentBySlug(txApp, slug);
+      if (!tournament) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      const flight = lib.findEntityRecord(txApp, "flight", tournament.id, flightId);
+      if (!flight) {
+        throw lib.fail(404, "ENTITY_NOT_FOUND", "Không tìm thấy Flight.");
+      }
+
+      const settings = lib.readJsonField(tournament, "settings", {});
+      lib.assertScoringAllowed({
+        settings: settings,
+        entityRecord: flight,
+        entityType: "flight",
+        entityId: flightId,
+        actor: actor,
+        nowMs: nowMs
+      });
+
+      if (lib.checkAndRecordOpId(txApp, slug, opId, "flight", flightId, nowMs)) {
+        resultPayload = {
+          ok: true,
+          deduplicated: true,
+          pbId: flight.id,
+          flightId: flightId,
+          rev: flight.getInt("rev"),
+          updatedAt: Number(flight.getFloat("updatedAt")) || nowMs,
+          scores: lib.readJsonField(flight, "scores", {}),
+          startHole: flight.getInt("startHole"),
+          finishedAt: Number(flight.getFloat("finishedAt")) || null
+        };
+        return;
+      }
+
+      // Gộp nguyên tử từng golfer cho holeKey — giữ nguyên các hố & golfer khác
+      const scores = lib.readJsonField(flight, "scores", {});
+      const keys = Object.keys(patchMap);
+      for (let i = 0; i < keys.length; i++) {
+        const pid = String(keys[i] || "").trim();
+        if (!pid) continue;
+        const rawVal = patchMap[pid];
+        if (rawVal === null || rawVal === undefined || rawVal === "") {
+          if (scores[pid] && typeof scores[pid] === "object") {
+            delete scores[pid][holeKey];
+            if (Object.keys(scores[pid]).length === 0) {
+              delete scores[pid];
+            }
+          }
+        } else {
+          const strokes = parseInt(String(rawVal), 10);
+          if (isNaN(strokes) || strokes < 1 || strokes > 20) {
+            throw lib.fail(400, "VALIDATION", `Số gậy không hợp lệ cho ${pid} tại hố ${holeKey}.`);
+          }
+          if (!scores[pid] || typeof scores[pid] !== "object") {
+            scores[pid] = {};
+          }
+          scores[pid][holeKey] = strokes;
+        }
+      }
+
+      flight.set("scores", scores);
+
+      if (body.autoStartHole !== null && body.autoStartHole !== undefined) {
+        const autoHole = lib.clampHoleNumber(body.autoStartHole);
+        if (autoHole !== null && !flight.getBool("startHoleExplicit")) {
+          flight.set("startHole", autoHole);
+        }
+      }
+
+      if (Object.prototype.hasOwnProperty.call(body, "nextFinishedAt")) {
+        const fin = Number(body.nextFinishedAt);
+        flight.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+      }
+
+      const nextRev = (flight.getInt("rev") || 0) + 1;
+      flight.set("rev", nextRev);
+      flight.set("updatedAt", nowMs);
+      txApp.save(flight);
+
+      const finalFin = Number(flight.getFloat("finishedAt")) || 0;
+      resultPayload = {
+        ok: true,
+        deduplicated: false,
+        pbId: flight.id,
+        flightId: flightId,
+        rev: nextRev,
+        updatedAt: nowMs,
+        scores: scores,
+        startHole: flight.getInt("startHole"),
+        finishedAt: finalFin > 0 ? finalFin : null
+      };
+    });
+
+    return e.json(200, resultPayload);
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "POST",
+  "/api/dgl/match-hole",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+
+    const slug = lib.sanitizeSlug(body.slug);
+    const matchId = String(body.matchId || "").trim();
+    const holeNum = lib.clampHoleNumber(body.holeKey != null ? body.holeKey : body.holeNumber);
+
+    if (!slug || !matchId || holeNum === null) {
+      throw lib.fail(400, "VALIDATION", "Thiếu tham số slug, matchId hoặc holeKey.");
+    }
+
+    let cleanVal = null;
+    if (body.value !== null && body.value !== undefined && body.value !== "") {
+      const upper = String(body.value).trim().toUpperCase();
+      if (upper !== "A" && upper !== "B" && upper !== "H") {
+        throw lib.fail(400, "VALIDATION", "Kết quả hố đối kháng phải là A, B, H hoặc null.");
+      }
+      cleanVal = upper;
+    }
+
+    const holeKey = String(holeNum);
+    const nowMs = Date.now();
+    const opId = body.opId ? String(body.opId) : "";
+    let resultPayload = null;
+
+    $app.runInTransaction((txApp) => {
+      const tournament = lib.findTournamentBySlug(txApp, slug);
+      if (!tournament) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      const match = lib.findEntityRecord(txApp, "match", tournament.id, matchId);
+      if (!match) {
+        throw lib.fail(404, "ENTITY_NOT_FOUND", "Không tìm thấy trận đấu.");
+      }
+
+      const settings = lib.readJsonField(tournament, "settings", {});
+      lib.assertScoringAllowed({
+        settings: settings,
+        entityRecord: match,
+        entityType: "match",
+        entityId: matchId,
+        actor: actor,
+        nowMs: nowMs
+      });
+
+      if (lib.checkAndRecordOpId(txApp, slug, opId, "match", matchId, nowMs)) {
+        resultPayload = {
+          ok: true,
+          deduplicated: true,
+          pbId: match.id,
+          matchId: matchId,
+          rev: match.getInt("rev"),
+          updatedAt: Number(match.getFloat("updatedAt")) || nowMs,
+          holes: lib.readJsonField(match, "holes", {}),
+          startHole: match.getInt("startHole"),
+          finishedAt: Number(match.getFloat("finishedAt")) || null
+        };
+        return;
+      }
+
+      const holes = lib.readJsonField(match, "holes", {});
+      if (cleanVal === null) {
+        delete holes[holeKey];
+      } else {
+        holes[holeKey] = cleanVal;
+      }
+      match.set("holes", holes);
+
+      const nextStartRaw =
+        body.autoStartHole !== null && body.autoStartHole !== undefined
+          ? body.autoStartHole
+          : body.resetStartHole !== null && body.resetStartHole !== undefined
+            ? body.resetStartHole
+            : null;
+      if (nextStartRaw !== null) {
+        const nextStart = lib.clampHoleNumber(nextStartRaw);
+        if (nextStart !== null && !match.getBool("startHoleExplicit")) {
+          match.set("startHole", nextStart);
+        }
+      }
+
+      if (Object.prototype.hasOwnProperty.call(body, "nextFinishedAt")) {
+        const fin = Number(body.nextFinishedAt);
+        match.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+      }
+
+      const nextRev = (match.getInt("rev") || 0) + 1;
+      match.set("rev", nextRev);
+      match.set("updatedAt", nowMs);
+      txApp.save(match);
+
+      const finalFin = Number(match.getFloat("finishedAt")) || 0;
+      resultPayload = {
+        ok: true,
+        deduplicated: false,
+        pbId: match.id,
+        matchId: matchId,
+        rev: nextRev,
+        updatedAt: nowMs,
+        holes: holes,
+        startHole: match.getInt("startHole"),
+        finishedAt: finalFin > 0 ? finalFin : null
+      };
+    });
+
+    return e.json(200, resultPayload);
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "POST",
+  "/api/dgl/start-hole",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+
+    const slug = lib.sanitizeSlug(body.slug);
+    const entityType = body.entityType === "match" ? "match" : "flight";
+    const entityId = String(body.entityId || "").trim();
+    const startHole = lib.clampHoleNumber(body.startHole);
+
+    if (!slug || !entityId || startHole === null) {
+      throw lib.fail(400, "VALIDATION", "Thiếu slug, entityId hoặc startHole hợp lệ (1–27).");
+    }
+
+    const nowMs = Date.now();
+    const opId = body.opId ? String(body.opId) : "";
+    let resultPayload = null;
+
+    $app.runInTransaction((txApp) => {
+      const tournament = lib.findTournamentBySlug(txApp, slug);
+      if (!tournament) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      const entity = lib.findEntityRecord(txApp, entityType, tournament.id, entityId);
+      if (!entity) {
+        throw lib.fail(404, "ENTITY_NOT_FOUND", "Không tìm thấy Flight/Trận đấu.");
+      }
+
+      const settings = lib.readJsonField(tournament, "settings", {});
+      lib.assertScoringAllowed({
+        settings: settings,
+        entityRecord: entity,
+        entityType: entityType,
+        entityId: entityId,
+        actor: actor,
+        nowMs: nowMs
+      });
+
+      if (lib.checkAndRecordOpId(txApp, slug, opId, entityType, entityId, nowMs)) {
+        resultPayload = {
+          ok: true,
+          deduplicated: true,
+          pbId: entity.id,
+          entityId: entityId,
+          startHole: entity.getInt("startHole"),
+          startHoleExplicit: entity.getBool("startHoleExplicit"),
+          rev: entity.getInt("rev"),
+          updatedAt: Number(entity.getFloat("updatedAt")) || nowMs
+        };
+        return;
+      }
+
+      const nextRev = (entity.getInt("rev") || 0) + 1;
+      entity.set("startHole", startHole);
+      entity.set("startHoleExplicit", true);
+      entity.set("rev", nextRev);
+      entity.set("updatedAt", nowMs);
+      txApp.save(entity);
+
+      resultPayload = {
+        ok: true,
+        deduplicated: false,
+        pbId: entity.id,
+        entityId: entityId,
+        startHole: startHole,
+        startHoleExplicit: true,
+        rev: nextRev,
+        updatedAt: nowMs
+      };
+    });
+
+    return e.json(200, resultPayload);
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "POST",
+  "/api/dgl/lock",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+
+    const slug = lib.sanitizeSlug(body.slug);
+    const entityType = body.entityType === "match" ? "match" : "flight";
+    const entityId = String(body.entityId || "").trim();
+
+    if (!slug || !entityId) {
+      throw lib.fail(400, "VALIDATION", "Thiếu slug hoặc entityId.");
+    }
+
+    const hasLocked = Object.prototype.hasOwnProperty.call(body, "locked");
+    const hasOverride = Object.prototype.hasOwnProperty.call(body, "adminUnlockedOverride");
+    const hasFinishedAt = Object.prototype.hasOwnProperty.call(body, "finishedAt");
+    const nowMs = Date.now();
+    let resultPayload = null;
+
+    $app.runInTransaction((txApp) => {
+      const tournament = lib.findTournamentBySlug(txApp, slug);
+      if (!tournament) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      const entity = lib.findEntityRecord(txApp, entityType, tournament.id, entityId);
+      if (!entity) {
+        throw lib.fail(404, "ENTITY_NOT_FOUND", "Không tìm thấy Flight/Trận đấu.");
+      }
+
+      if (!actor.isAdmin) {
+        // Caddie chỉ được phép khóa chính phiếu điểm của mình (locked=true, adminUnlockedOverride=false)
+        if (!actor.isCaddie || actor.entityType !== entityType || actor.entityId !== entityId) {
+          throw lib.fail(403, "PERMISSION_DENIED", "Không có quyền khóa phiếu điểm này.");
+        }
+        if ((hasLocked && body.locked !== true) || (hasOverride && body.adminUnlockedOverride === true) || hasFinishedAt) {
+          throw lib.fail(403, "PERMISSION_DENIED", "Chỉ Ban Tổ Chức mới có quyền mở khóa hoặc đổi thời điểm hoàn thành.");
+        }
+      }
+
+      if (hasLocked) entity.set("locked", Boolean(body.locked));
+      if (hasOverride) entity.set("adminUnlockedOverride", Boolean(body.adminUnlockedOverride));
+      if (hasFinishedAt) {
+        const fin = Number(body.finishedAt);
+        entity.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+      }
+
+      const nextRev = (entity.getInt("rev") || 0) + 1;
+      entity.set("rev", nextRev);
+      entity.set("updatedAt", nowMs);
+      txApp.save(entity);
+
+      const finalFin = Number(entity.getFloat("finishedAt")) || 0;
+      resultPayload = {
+        ok: true,
+        pbId: entity.id,
+        entityId: entityId,
+        locked: entity.getBool("locked"),
+        adminUnlockedOverride: entity.getBool("adminUnlockedOverride"),
+        finishedAt: finalFin > 0 ? finalFin : null,
+        rev: nextRev,
+        updatedAt: nowMs
+      };
+    });
+
+    return e.json(200, resultPayload);
+  },
+  $apis.requireAuth()
+);

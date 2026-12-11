@@ -4,10 +4,13 @@
 
 const MAX_LOGO_URL_LENGTH = 260000;
 export const MAX_TOURNAMENT_LOGOS = 4;
+export const MAX_BANNER_URL_LENGTH = 360000;
+export const MAX_BANNER_THUMB_LENGTH = 60000;
+export const BANNER_WIDE_RATIO_THRESHOLD = 2.1;
 
-export function sanitizeLogoUrl(raw) {
+function sanitizeImageUrlWithLimit(raw, maxLen) {
   const s = String(raw == null ? "" : raw).trim();
-  if (!s || s.length > MAX_LOGO_URL_LENGTH) return "";
+  if (!s || s.length > maxLen) return "";
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) {
     return s.replace(/\s+/g, "");
   }
@@ -18,6 +21,57 @@ export function sanitizeLogoUrl(raw) {
     return s;
   }
   return "";
+}
+
+export function sanitizeLogoUrl(raw) {
+  return sanitizeImageUrlWithLimit(raw, MAX_LOGO_URL_LENGTH);
+}
+
+export function sanitizeBannerUrl(raw) {
+  return sanitizeImageUrlWithLimit(raw, MAX_BANNER_URL_LENGTH);
+}
+
+export function sanitizeBannerThumbUrl(raw, fallbackBannerUrl = "") {
+  const direct = sanitizeImageUrlWithLimit(raw, MAX_BANNER_THUMB_LENGTH);
+  if (direct) return direct;
+  const fallback = sanitizeBannerUrl(fallbackBannerUrl);
+  if (fallback && !/^data:image\//i.test(fallback)) {
+    return fallback;
+  }
+  return "";
+}
+
+export function normalizeBannerDisplayMode(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "split" || s === "full" || s === "overlay" || s === "auto") return s;
+  return "auto";
+}
+
+export function normalizeBannerMetaPosition(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "corners" || s === "top_left" || s === "top_right" || s === "bar") return s;
+  return "corners";
+}
+
+export function normalizeBannerOverlaySize(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "compact" || s === "standard" || s === "tall") return s;
+  return "standard";
+}
+
+export function normalizeBannerAspectRatio(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0.4 || n > 8.0) return 0;
+  return Math.round(n * 100) / 100;
+}
+
+export function resolveEffectiveBannerLayout(displayMode = "auto", aspectRatio = 0) {
+  const mode = normalizeBannerDisplayMode(displayMode);
+  if (mode === "overlay") return "overlay";
+  if (mode === "full") return "full";
+  if (mode === "split") return "split";
+  const ratio = normalizeBannerAspectRatio(aspectRatio);
+  return ratio > BANNER_WIDE_RATIO_THRESHOLD ? "full" : "split";
 }
 
 export function normalizeTournamentLogoUrls(rawList, legacySingleUrl = "") {
@@ -94,6 +148,59 @@ export function applyLogoFieldsToSettings(targetSettings, sourceSettings = null,
   targetSettings.clubs = normalizeClubsList(
     pendingPatch ? pendingPatch.clubs : src.clubs ?? targetSettings.clubs
   );
+  const rawBannerUrl = pendingPatch
+    ? pendingPatch.bannerUrl
+    : src.bannerUrl !== undefined
+      ? src.bannerUrl
+      : targetSettings.bannerUrl;
+  const cleanBannerUrl = sanitizeBannerUrl(rawBannerUrl);
+  targetSettings.bannerUrl = cleanBannerUrl;
+  const rawBannerThumb = pendingPatch
+    ? pendingPatch.bannerThumbUrl
+    : src.bannerThumbUrl !== undefined
+      ? src.bannerThumbUrl
+      : targetSettings.bannerThumbUrl;
+  targetSettings.bannerThumbUrl = cleanBannerUrl
+    ? sanitizeBannerThumbUrl(rawBannerThumb, cleanBannerUrl)
+    : "";
+  const rawBannerRatio = pendingPatch
+    ? pendingPatch.bannerAspectRatio
+    : src.bannerAspectRatio !== undefined
+      ? src.bannerAspectRatio
+      : targetSettings.bannerAspectRatio;
+  targetSettings.bannerAspectRatio = cleanBannerUrl
+    ? normalizeBannerAspectRatio(rawBannerRatio)
+    : 0;
+  const rawBannerMode = pendingPatch
+    ? pendingPatch.bannerDisplayMode
+    : src.bannerDisplayMode !== undefined
+      ? src.bannerDisplayMode
+      : targetSettings.bannerDisplayMode;
+  targetSettings.bannerDisplayMode = normalizeBannerDisplayMode(rawBannerMode);
+  const rawMetaPos = pendingPatch
+    ? pendingPatch.bannerMetaPosition
+    : src.bannerMetaPosition !== undefined
+      ? src.bannerMetaPosition
+      : targetSettings.bannerMetaPosition;
+  targetSettings.bannerMetaPosition = normalizeBannerMetaPosition(rawMetaPos);
+  const rawOverlaySize = pendingPatch
+    ? pendingPatch.bannerOverlaySize
+    : src.bannerOverlaySize !== undefined
+      ? src.bannerOverlaySize
+      : targetSettings.bannerOverlaySize;
+  targetSettings.bannerOverlaySize = normalizeBannerOverlaySize(rawOverlaySize);
+  const rawHideHeader = pendingPatch
+    ? pendingPatch.bannerHideDefaultHeader
+    : src.bannerHideDefaultHeader !== undefined
+      ? src.bannerHideDefaultHeader
+      : targetSettings.bannerHideDefaultHeader;
+  targetSettings.bannerHideDefaultHeader = rawHideHeader !== false;
+  const rawTvInterlude = pendingPatch
+    ? pendingPatch.bannerTvInterlude
+    : src.bannerTvInterlude !== undefined
+      ? src.bannerTvInterlude
+      : targetSettings.bannerTvInterlude;
+  targetSettings.bannerTvInterlude = rawTvInterlude !== false;
   return targetSettings;
 }
 
@@ -330,12 +437,25 @@ export const brandingMixin = {
       logoPatch.tournamentLogoUrls,
       logoPatch.tournamentLogoUrl
     );
+    const cleanBannerUrl = sanitizeBannerUrl(logoPatch.bannerUrl);
     const cleanPatch = {
       tournamentLogoUrls: normalizedLogos,
       tournamentLogoUrl: normalizedLogos[0] || "",
       teamALogoUrl: sanitizeLogoUrl(logoPatch.teamALogoUrl),
       teamBLogoUrl: sanitizeLogoUrl(logoPatch.teamBLogoUrl),
-      clubs: normalizeClubsList(logoPatch.clubs)
+      clubs: normalizeClubsList(logoPatch.clubs),
+      bannerUrl: cleanBannerUrl,
+      bannerThumbUrl: cleanBannerUrl
+        ? sanitizeBannerThumbUrl(logoPatch.bannerThumbUrl, cleanBannerUrl)
+        : "",
+      bannerAspectRatio: cleanBannerUrl
+        ? normalizeBannerAspectRatio(logoPatch.bannerAspectRatio)
+        : 0,
+      bannerDisplayMode: normalizeBannerDisplayMode(logoPatch.bannerDisplayMode),
+      bannerMetaPosition: normalizeBannerMetaPosition(logoPatch.bannerMetaPosition),
+      bannerOverlaySize: normalizeBannerOverlaySize(logoPatch.bannerOverlaySize),
+      bannerHideDefaultHeader: logoPatch.bannerHideDefaultHeader !== false,
+      bannerTvInterlude: logoPatch.bannerTvInterlude !== false
     };
     applyLogoFieldsToSettings(this._currentData.settings, cleanPatch, cleanPatch);
 

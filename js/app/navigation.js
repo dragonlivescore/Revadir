@@ -4,7 +4,14 @@
 
 import { MatchPlayEngine } from "../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat } from "../engines/stroke-play-engine.js";
-import { DataService, sanitizeTournamentSlug, formatDateRangeVN } from "../services/data-service.js";
+import {
+  DataService,
+  sanitizeTournamentSlug,
+  sanitizeBannerThumbUrl,
+  normalizeBannerAspectRatio,
+  resolveEffectiveBannerLayout,
+  formatDateRangeVN
+} from "../services/data-service.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { CaddieUI } from "../ui/caddie-ui.js";
 import { syncCaddieUiFlagFromUrl } from "../ui/caddie/ui-flag.js";
@@ -394,41 +401,72 @@ export const navigationMixin = {
         const safeSlug = escapeJsStr(item.slug);
         const combos = (item.activeCourseCombos || [item.courseCombo || "AB"]).map((c) => `Sân ${c}`).join(" + ");
         const fmtBadge = getFormatShortBadge(item.formatType);
-        return `
-          <article onclick="App.openTournamentSlug('${safeSlug}')" class="cursor-pointer group bg-white rounded-2xl border border-slate-200 hover:border-emerald-500 shadow-xs hover:shadow-lg transition p-5 flex flex-col justify-between gap-4">
-            <div class="space-y-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span>
-                  <span>${escapeHtml(fmtBadge)}</span>
-                </span>
-                <span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-black">
-                  ⛳ ${escapeHtml(combos)}
-                </span>
-              </div>
-              <div>
-                <h3 class="text-base sm:text-lg font-black text-slate-900 group-hover:text-emerald-800 transition leading-snug">
-                  ${escapeHtml(item.name)}
-                </h3>
-                ${
-                  item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate)
-                    ? `<div class="text-[11px] font-bold text-emerald-700 mt-1">📅 ${escapeHtml(item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate))}</div>`
-                    : ""
-                }
-                <p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHtml(item.subtitle || "Dragon Golf Links")}</p>
-              </div>
+        const coverUrl = sanitizeBannerThumbUrl(item.bannerThumbUrl, item.bannerUrl);
+        const coverHtml = coverUrl
+          ? `
+            <div class="relative aspect-[16/9] w-full overflow-hidden bg-slate-900 border-b border-slate-200/80">
+              <img src="${escapeHtml(coverUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-lg opacity-45 pointer-events-none" />
+              <img src="${escapeHtml(coverUrl)}" alt="${escapeHtml(item.name)}" loading="lazy"
+                onerror="this.closest('.relative')?.remove()"
+                class="relative z-10 w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]" />
             </div>
+          `
+          : "";
+        return `
+          <article onclick="App.openTournamentSlug('${safeSlug}')" class="cursor-pointer group bg-white rounded-2xl border border-slate-200 hover:border-emerald-500 shadow-xs hover:shadow-lg transition overflow-hidden flex flex-col justify-between">
+            ${coverHtml}
+            <div class="p-5 flex-1 flex flex-col justify-between gap-4">
+              <div class="space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span>
+                    <span>${escapeHtml(fmtBadge)}</span>
+                  </span>
+                  <span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-black">
+                    ⛳ ${escapeHtml(combos)}
+                  </span>
+                </div>
+                <div>
+                  <h3 class="text-base sm:text-lg font-black text-slate-900 group-hover:text-emerald-800 transition leading-snug">
+                    ${escapeHtml(item.name)}
+                  </h3>
+                  ${
+                    item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate)
+                      ? `<div class="text-[11px] font-bold text-emerald-700 mt-1">📅 ${escapeHtml(item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate))}</div>`
+                      : ""
+                  }
+                  <p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHtml(item.subtitle || "Dragon Golf Links")}</p>
+                </div>
+              </div>
 
-            <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-              <span class="font-mono font-bold text-slate-400 truncate">/${escapeHtml(item.slug)}</span>
-              <span class="font-extrabold text-emerald-700 group-hover:translate-x-0.5 transition shrink-0">
-                Xem Live Score →
-              </span>
+              <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                <span class="font-mono font-bold text-slate-400 truncate">/${escapeHtml(item.slug)}</span>
+                <span class="font-extrabold text-emerald-700 group-hover:translate-x-0.5 transition shrink-0">
+                  Xem Live Score →
+                </span>
+              </div>
             </div>
           </article>
         `;
       })
       .join("");
+  },
+
+  onHeroBannerImageLoad(imgEl) {
+    const s = this.state.tournament?.settings;
+    if (!s || !imgEl) return;
+    const w = imgEl.naturalWidth || 0;
+    const h = imgEl.naturalHeight || 0;
+    if (w <= 0 || h <= 0) return;
+    if (Number(s.bannerAspectRatio) > 0) return;
+    const ratio = normalizeBannerAspectRatio(w / h);
+    if (!ratio || s._detectedBannerAspectRatio === ratio) return;
+    const prevLayout = resolveEffectiveBannerLayout(s.bannerDisplayMode, s._detectedBannerAspectRatio || 0);
+    s._detectedBannerAspectRatio = ratio;
+    const nextLayout = resolveEffectiveBannerLayout(s.bannerDisplayMode, ratio);
+    if (nextLayout !== prevLayout && this.state.view === "leaderboard" && this.state.evaluation) {
+      LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+    }
   },
 
   handleConnectionUpdate(conn) {
@@ -716,6 +754,10 @@ export const navigationMixin = {
       this.state.caddieHolePickerOpen = false;
       this.state.caddieTenPlusOpen = false;
       this.state.caddieForceEntry = false;
+      this.state.caddieClaimedPlayerIds = [];
+      this.state.caddiePlayerPickerOpen = false;
+      this.state.caddieSingleSubView = "entry";
+      this.state.caddieStartHolePickerOpen = false;
     }
     if (this.state.view === "score-entry" && viewName !== "score-entry" && this.state.scoreEntry) {
       this.state.scoreEntry.open = false;

@@ -230,10 +230,11 @@ export const PocketGuard = {
     }, delayMs);
   },
 
-  engage() {
+  engage(opts = {}) {
     if (!this._initialized) return;
     if (this._app && this._app.state?.view !== "caddie") return;
-    if (this._disabledForFinished || isActiveEntityFinished(this._app)) {
+    const isManual = Boolean(opts && opts.manual);
+    if (!isManual && (this._disabledForFinished || isActiveEntityFinished(this._app))) {
       if (this._engaged) this.release();
       return;
     }

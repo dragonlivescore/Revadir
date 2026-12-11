@@ -19,7 +19,9 @@ import {
   StrokePlayEngine,
   TOURNAMENT_FORMATS,
   isStrokePlayFormat,
-  resolvePreferLowerHdcOnTie
+  resolvePreferLowerHdcOnTie,
+  normalizeGuestConfig,
+  canGolferWinPrize
 } from "../../engines/stroke-play-engine.js";
 import { getResultStatusMeta, normalizeResultStatus } from "../audit-service.js";
 import { sanitizeClubName, sanitizeLogoUrl, normalizeTournamentLogoUrls } from "../data/branding.js";
@@ -141,10 +143,13 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
   if (winner.played !== runnerUp.played) return "";
 
   const formatType = settings.formatType || "stroke_net";
+  const isStablefordRank =
+    rankingMode === "stableford" || rankingMode === "best_stableford" || formatType === "stroke_stableford";
+  const isBestNetScope = rankingMode === "raw_net" || rankingMode === "best_stableford";
   let isTiedOnPrimary = false;
   if (rankingMode === "gross") {
     isTiedOnPrimary = winner.grossToPar === runnerUp.grossToPar;
-  } else if (rankingMode === "stableford" || formatType === "stroke_stableford") {
+  } else if (isStablefordRank) {
     isTiedOnPrimary = winner.stablefordTotal === runnerUp.stablefordTotal;
   } else if (rankingMode === "raw_net") {
     isTiedOnPrimary = (winner.rawNetToPar ?? winner.officialNetToPar) === (runnerUp.rawNetToPar ?? runnerUp.officialNetToPar);
@@ -154,7 +159,9 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
   if (!isTiedOnPrimary) return "";
 
   const runnerName = String(runnerUp.name || "").trim();
-  const preferLowerHdc = rankingMode !== "gross" && resolvePreferLowerHdcOnTie(settings);
+  const preferLowerHdc =
+    rankingMode !== "gross" &&
+    resolvePreferLowerHdcOnTie(settings, isBestNetScope ? "best_net" : "division");
   if (preferLowerHdc && winner.numericHdc !== runnerUp.numericHdc) {
     return `(thắng do HDC thấp hơn: ${winner.effectiveHdc} so với ${runnerUp.effectiveHdc} của ${runnerName})`;
   }
@@ -171,7 +178,7 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     const valB = StrokePlayEngine._getCountbackSliceMetric(runnerUp, sliceB, rankingMode, formatType);
     if (Math.abs(valA - valB) <= 1e-6) return "";
 
-    const isGrossCountback = rankingMode !== "stableford" && formatType !== "stroke_stableford";
+    const isGrossCountback = !isStablefordRank;
     if (isGrossCountback && sameCombo) {
       const strokesA = sumRawStrokesOnSlice(winner, sliceA);
       const strokesB = sumRawStrokesOnSlice(runnerUp, sliceB);
@@ -333,15 +340,22 @@ function buildDivisionHeaderTitle(div) {
 
 function buildStrokeMainPrizes(ev, settings, formatType) {
   const prizeConfig = ev.prizeConfig || {};
+  const guestConfig = normalizeGuestConfig(ev.guestConfig || settings?.guestConfig);
   const grandPrizes = [];
 
   if (prizeConfig.enableBestGross) {
     const winner = ev.grossLeaderboard.find((g) => g.prizeBadge?.code === "BEST_GROSS") || null;
-    const runnerUp = winner
-      ? ev.grossLeaderboard.find(
-          (g) => g.id !== winner.id && g.played > 0 && g.prizeBadge?.code !== "BEST_GROSS"
-        ) || null
-      : null;
+    const winnerIdx = winner ? ev.grossLeaderboard.findIndex((g) => g.id === winner.id) : -1;
+    const runnerUp =
+      winnerIdx >= 0
+        ? ev.grossLeaderboard
+            .slice(winnerIdx + 1)
+            .find(
+              (g) =>
+                g.played > 0 &&
+                canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
+            ) || null
+        : null;
     grandPrizes.push({
       prizeCode: "BEST_GROSS",
       awardLabel: "BEST GROSS",
@@ -354,13 +368,20 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
   }
 
   if (prizeConfig.enableBestNet) {
-    const bestNetModeKey = formatType === "stroke_stableford" ? "stableford" : "raw_net";
+    const bestNetModeKey = formatType === "stroke_stableford" ? "best_stableford" : "raw_net";
     const winner = ev.netLeaderboard.find((g) => g.prizeBadge?.code === "BEST_NET") || null;
-    const runnerUp = winner
-      ? ev.netLeaderboard.find(
-          (g) => g.id !== winner.id && g.played > 0 && g.prizeBadge?.code !== "BEST_NET"
-        ) || null
-      : null;
+    const winnerIdx = winner ? ev.netLeaderboard.findIndex((g) => g.id === winner.id) : -1;
+    const runnerUp =
+      winnerIdx >= 0
+        ? ev.netLeaderboard
+            .slice(winnerIdx + 1)
+            .find(
+              (g) =>
+                g.played > 0 &&
+                g.prizeBadge?.code !== "BEST_GROSS" &&
+                canGolferWinPrize(g, { type: "best_net" }, guestConfig)
+            ) || null
+        : null;
     const bestNetVal = winner ? (winner.rawNet ?? winner.officialNet) : null;
     grandPrizes.push({
       prizeCode: "BEST_NET",
@@ -400,7 +421,15 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
       const winnerIdx = winner ? divList.findIndex((g) => g.id === winner.id) : -1;
       const nextSameDiv =
         winnerIdx >= 0
-          ? divList.slice(winnerIdx + 1).find((g) => g.played > 0) || null
+          ? divList
+              .slice(winnerIdx + 1)
+              .find(
+                (g) =>
+                  g.played > 0 &&
+                  g.prizeBadge?.code !== "BEST_GROSS" &&
+                  g.prizeBadge?.code !== "BEST_NET" &&
+                  canGolferWinPrize(g, { type: "division", slot: slotNum, divisionId: div.id }, guestConfig)
+              ) || null
           : null;
       const tieBreakNote = winner
         ? buildTieBreakExplanation(winner, nextSameDiv, netModeKey, settings)

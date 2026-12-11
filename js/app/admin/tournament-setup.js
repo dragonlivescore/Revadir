@@ -15,10 +15,11 @@ import {
   StrokePlayEngine,
   isStrokePlayFormat,
   getDefaultTeamDivisions,
+  normalizeGuestConfig,
   normalizeSearchKey,
   normalizeTeamCompetitionConfig
 } from "../../engines/stroke-play-engine.js";
-import { DataService } from "../../services/data-service.js";
+import { DataService, sanitizeBannerThumbUrl } from "../../services/data-service.js";
 import { getAdminUI } from "../helpers.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -198,6 +199,41 @@ export const adminTournamentSetupMixin = {
     } else {
       this.state.setupDraft.prizeConfig[field] = Boolean(val);
     }
+    getAdminUI()?.renderTournamentSetupPanel(this);
+  },
+
+  _ensureSetupGuestConfig() {
+    if (!this.state.setupDraft) getAdminUI()?.initSetupDraftFromCurrent(this);
+    if (!this.state.setupDraft.guestConfig) {
+      this.state.setupDraft.guestConfig = normalizeGuestConfig(
+        this.state.tournament?.settings?.guestConfig
+      );
+    }
+    return this.state.setupDraft.guestConfig;
+  },
+
+  updateSetupGuestConfig(field, value) {
+    const gc = this._ensureSetupGuestConfig();
+    if (field === "mode") {
+      gc.mode = value === "exclude_all" ? "exclude_all" : "limited_prizes";
+    } else {
+      gc[field] = Boolean(value);
+    }
+    getAdminUI()?.renderTournamentSetupPanel(this);
+  },
+
+  toggleSetupGuestDivision(divId) {
+    const gc = this._ensureSetupGuestConfig();
+    const clean = String(divId || "").trim();
+    if (!clean) {
+      gc.allowedDivisionIds = [];
+    } else {
+      const cur = Array.isArray(gc.allowedDivisionIds) ? gc.allowedDivisionIds : [];
+      gc.allowedDivisionIds = cur.includes(clean)
+        ? cur.filter((id) => id !== clean)
+        : [...cur, clean];
+    }
+    getAdminUI()?.renderTournamentSetupPanel(this);
   },
 
   _ensureSetupTeamConfig() {
@@ -392,6 +428,15 @@ export const adminTournamentSetupMixin = {
       }
     }
 
+    const normalizedDivisions = StrokePlayEngine.normalizeDivisions(d.divisions);
+    const validDivIds = new Set(normalizedDivisions.map((dv) => dv.id));
+    const normalizedGuestCfg = normalizeGuestConfig(d.guestConfig);
+    normalizedGuestCfg.allowedDivisionIds = normalizedGuestCfg.allowedDivisionIds.filter((id) =>
+      validDivIds.has(id)
+    );
+    const preferLowHdcDiv = d.preferLowerHdcOnTieDivision !== false;
+    const preferLowHdcBestNet = d.preferLowerHdcOnTieBestNet !== false;
+
     const nextSettings = {
       ...this.state.tournament.settings,
       name: String(d.name || "").trim() || "GIẢI GOLF LIVE SCORE",
@@ -404,19 +449,25 @@ export const adminTournamentSetupMixin = {
       day3CourseCombo: normalizeCourseComboId(d.day3CourseCombo || "CA"),
       formatType: d.formatType,
       maxScoreCap: d.maxScoreCap,
-      preferLowerHdcOnTie: d.preferLowerHdcOnTie !== false,
+      preferLowerHdcOnTie: preferLowHdcDiv,
+      preferLowerHdcOnTieDivision: preferLowHdcDiv,
+      preferLowerHdcOnTieBestNet: preferLowHdcBestNet,
       countbackRule: d.countbackRule || "9_6_3_1",
       countbackShotgunMode: d.countbackShotgunMode || "course_card",
+      caddieScoringMode: d.caddieScoringMode === "single_player" ? "single_player" : "flight",
       autoLockEnabled: d.autoLockEnabled !== false,
       autoLockDelaySeconds: cleanAutoLockSec,
       sys36MaxHdc: Math.max(0, Number(d.sys36MaxHdc) || 36),
-      divisions: StrokePlayEngine.normalizeDivisions(d.divisions),
+      divisions: normalizedDivisions,
       prizeConfig: {
         ...d.prizeConfig,
-        preferLowerHdcOnTie: d.preferLowerHdcOnTie !== false,
+        preferLowerHdcOnTie: preferLowHdcDiv,
+        preferLowerHdcOnTieDivision: preferLowHdcDiv,
+        preferLowerHdcOnTieBestNet: preferLowHdcBestNet,
         autoLockEnabled: d.autoLockEnabled !== false,
         autoLockDelaySeconds: cleanAutoLockSec
       },
+      guestConfig: normalizedGuestCfg,
       teamCompetition: normalizedTeamCfg,
       matchHandicapRule: d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule,
       multiDayMatchPlay,
@@ -451,12 +502,17 @@ export const adminTournamentSetupMixin = {
     }
 
     if (this.state.currentSlug) {
+      const savedSettings = this.state.tournament?.settings || nextSettings;
       DataService.upsertTournamentIndexEntry(this.state.currentSlug, {
         name: nextSettings.name,
         subtitle: nextSettings.subtitle,
         formatType: nextSettings.formatType,
         courseCombo: nextSettings.courseCombo,
-        activeCourseCombos: nextSettings.activeCourseCombos
+        activeCourseCombos: nextSettings.activeCourseCombos,
+        bannerThumbUrl: sanitizeBannerThumbUrl(
+          d.bannerUrl ? d.bannerThumbUrl ?? savedSettings.bannerThumbUrl : "",
+          d.bannerUrl || ""
+        )
       })
         .then((updated) => {
           this.state.tournamentsIndex = updated;
@@ -499,14 +555,20 @@ export const adminTournamentSetupMixin = {
       courseCombo: activeCombos[0],
       activeCourseCombos: activeCombos,
       subtitle: String(d.subtitle || "").trim() || defaultCourseSubtitle,
-      preferLowerHdcOnTie: d.preferLowerHdcOnTie !== false,
+      preferLowerHdcOnTie: d.preferLowerHdcOnTieDivision !== false,
+      preferLowerHdcOnTieDivision: d.preferLowerHdcOnTieDivision !== false,
+      preferLowerHdcOnTieBestNet: d.preferLowerHdcOnTieBestNet !== false,
       countbackRule: d.countbackRule || "9_6_3_1",
       countbackShotgunMode: d.countbackShotgunMode || "course_card",
+      caddieScoringMode: d.caddieScoringMode === "single_player" ? "single_player" : "flight",
       autoLockEnabled: d.autoLockEnabled !== false,
       autoLockDelaySeconds: cleanAutoLockSec,
+      guestConfig: normalizeGuestConfig(d.guestConfig),
       prizeConfig: {
         ...(d.prizeConfig || {}),
-        preferLowerHdcOnTie: d.preferLowerHdcOnTie !== false,
+        preferLowerHdcOnTie: d.preferLowerHdcOnTieDivision !== false,
+        preferLowerHdcOnTieDivision: d.preferLowerHdcOnTieDivision !== false,
+        preferLowerHdcOnTieBestNet: d.preferLowerHdcOnTieBestNet !== false,
         autoLockEnabled: d.autoLockEnabled !== false,
         autoLockDelaySeconds: cleanAutoLockSec
       }

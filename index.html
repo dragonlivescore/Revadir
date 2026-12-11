@@ -614,9 +614,30 @@
     </div>
   </div>
 
+  <div id="tv-banner-overlay" class="hidden" onclick="App.dismissTvBannerInterlude()" role="dialog" aria-label="Banner giải đấu">
+    <img id="tv-banner-overlay-bg" src="" alt="" aria-hidden="true" class="tv-banner-bg" />
+    <div class="tv-banner-stage">
+      <div class="tv-banner-frame">
+        <img id="tv-banner-overlay-img" src="" alt="Banner Giải Đấu" class="tv-banner-fg" />
+      </div>
+      <div class="tv-banner-caption">
+        <div class="tv-banner-caption-left">
+          <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="tv-banner-dragon-icon" />
+          <span class="tv-banner-live-dot"></span>
+          <span class="tv-banner-brand">DRAGON GOLF LINKS • OFFICIAL LIVE SCORE</span>
+        </div>
+        <div id="tv-banner-overlay-title" class="tv-banner-title truncate"></div>
+        <div class="tv-banner-progress-track"><div id="tv-banner-progress-bar"></div></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-2xl bg-slate-900 text-white text-xs sm:text-sm font-bold shadow-2xl border border-white/10 max-w-[92vw] text-center toast-animate">
-    <span id="toast-message">Đã lưu!</span>
+    <div class="inline-flex items-center justify-center gap-2.5 flex-wrap">
+      <span id="toast-message">Đã lưu!</span>
+      <button type="button" id="toast-action" class="hidden px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 active:scale-95 text-white text-xs font-black whitespace-nowrap transition touch-manipulation"></button>
+    </div>
   </div>
 
   <!-- Footer: Dragon Golf Links Identity & Corner Credit -->

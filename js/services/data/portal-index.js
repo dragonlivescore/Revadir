@@ -6,6 +6,7 @@
 import { normalizeCourseComboId, normalizeActiveCourseCombos } from "../../config/courses.js";
 import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { createLogger } from "../../utils/logger.js";
+import { sanitizeBannerThumbUrl } from "./branding.js";
 import {
   FIRESTORE_COLLECTION,
   FIRESTORE_BACKUP_COLLECTION,
@@ -49,6 +50,7 @@ export const portalIndexMixin = {
       formatType: String(raw.formatType || "stroke_net").trim(),
       courseCombo: primaryCombo,
       activeCourseCombos: normalizeActiveCourseCombos(raw.activeCourseCombos, primaryCombo),
+      bannerThumbUrl: sanitizeBannerThumbUrl(raw.bannerThumbUrl, raw.bannerUrl),
       isPublicOnPortal: Boolean(raw.isPublicOnPortal === true),
       status: String(raw.status || "active").trim(),
       createdAt: Number(raw.createdAt) || Date.now(),
@@ -109,6 +111,13 @@ export const portalIndexMixin = {
     const updatedAt = Number(rawData.updatedAt) || Number(existingEntry?.updatedAt) || this.nowServer();
     const createdAt = Number(existingEntry?.createdAt) || updatedAt;
 
+    const hasBannerField =
+      Object.prototype.hasOwnProperty.call(s, "bannerUrl") ||
+      Object.prototype.hasOwnProperty.call(s, "bannerThumbUrl");
+    const bannerThumbUrl = hasBannerField
+      ? sanitizeBannerThumbUrl(s.bannerThumbUrl, s.bannerUrl)
+      : sanitizeBannerThumbUrl(existingEntry?.bannerThumbUrl);
+
     return this._normalizeIndexEntry({
       slug: cleanSlug,
       name: String(s.name || existingEntry?.name || cleanSlug).trim(),
@@ -119,6 +128,7 @@ export const portalIndexMixin = {
       formatType: String(s.formatType || existingEntry?.formatType || "stroke_net").trim(),
       courseCombo: primaryCombo,
       activeCourseCombos,
+      bannerThumbUrl,
       isPublicOnPortal: Boolean(existingEntry?.isPublicOnPortal === true),
       status: String(existingEntry?.status || "active").trim(),
       createdAt,
@@ -626,6 +636,7 @@ export const portalIndexMixin = {
       formatType: s.formatType || "stroke_net",
       courseCombo: s.courseCombo || "AB",
       activeCourseCombos: normalizeActiveCourseCombos(s.activeCourseCombos, s.courseCombo),
+      bannerThumbUrl: sanitizeBannerThumbUrl(indexMeta.bannerThumbUrl ?? s.bannerThumbUrl, s.bannerUrl),
       isPublicOnPortal: Boolean(indexMeta.isPublicOnPortal === true),
       status: "active",
       createdAt: now,

@@ -4,7 +4,15 @@
 
 import { getCourseData } from "../../config/courses.js";
 import { MatchPlayEngine } from "../../engines/match-play-engine.js";
-import { DataService, sanitizeLogoUrl, normalizeTournamentLogoUrls } from "../../services/data-service.js";
+import {
+  DataService,
+  sanitizeLogoUrl,
+  sanitizeBannerUrl,
+  normalizeBannerMetaPosition,
+  normalizeBannerOverlaySize,
+  resolveEffectiveBannerLayout,
+  normalizeTournamentLogoUrls
+} from "../../services/data-service.js";
 import { getResultStatusMeta, normalizeResultStatus } from "../../services/audit-service.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import { LEADERBOARD_MATCHPLAY_INNER_HTML } from "../matchplay-templates.js";
@@ -12,6 +20,10 @@ import {
   DEFAULT_RIGHT_CREST_HTML,
   HERO_MATCHPLAY_TEMPLATE_HTML,
   renderTournamentLogosStripHTML,
+  renderTournamentBannerFrameHTML,
+  renderBannerCornerOverlayHTML,
+  getBannerOverlayHeightClasses,
+  renderBannerVenueMetaStripHTML,
   setElText,
   setElHtml,
   toggleElHidden,
@@ -94,13 +106,163 @@ export const matchViewMixin = {
     const rightCrestEl = document.getElementById("lb-right-crest");
     const mobileTourLogoEl = document.getElementById("lb-mobile-tournament-logo");
 
+    // Banner giải đấu (Banner lớn phủ thẻ đáy / 2 cột trên PC / Toàn chiều rộng)
+    const bannerUrl = sanitizeBannerUrl(settings.bannerUrl);
+    const hasBanner = Boolean(bannerUrl);
+    const hideDefaultHeader = hasBanner && settings.bannerHideDefaultHeader !== false;
+    const detectedRatio = Number(settings.bannerAspectRatio) || Number(settings._detectedBannerAspectRatio) || 0;
+    const effectiveBannerLayout = hasBanner
+      ? resolveEffectiveBannerLayout(settings.bannerDisplayMode, detectedRatio)
+      : "none";
+    const bannerMetaPosition = normalizeBannerMetaPosition(settings.bannerMetaPosition);
+    const bannerOverlaySize = normalizeBannerOverlaySize(settings.bannerOverlaySize);
+    const useOverlayBanner = Boolean(hasBanner && hideDefaultHeader && effectiveBannerLayout === "overlay");
+    const useSplitBanner = Boolean(hasBanner && hideDefaultHeader && effectiveBannerLayout === "split");
+
+    const matchMainEl = document.getElementById("lb-match-hero-main");
+    const matchBannerColEl = document.getElementById("lb-match-banner-col");
+    const matchScoreboardColEl = document.getElementById("lb-match-scoreboard-col");
+    const matchBannerMetaEl = document.getElementById("lb-match-banner-meta");
+    const matchScoreboardCardEl = document.getElementById("lb-match-scoreboard-card");
+
+    const resultStatus = normalizeResultStatus(settings.resultStatus, "LIVE");
+    const statusBadge =
+      resultStatus !== "LIVE"
+        ? `<span class="px-2.5 py-0.5 rounded-full border text-[11px] font-black ${getResultStatusMeta(resultStatus).badgeCls}">${escapeHtml(getResultStatusMeta(resultStatus).badgeText)}</span>`
+        : "";
+    const coursesPill = `<span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">⛳ ${escapeHtml(ev.usedCourseCombos.map((c) => `Sân ${c}`).join(" + "))}</span>`;
+    const formatPill = `<span class="px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-400/30">⚔️ Đối Kháng${hasMultiDay ? ` • ${daysCount} Ngày` : ""}</span>`;
+    const matchBadgesNoStatus = `${coursesPill}${formatPill}`;
+    const matchBadgesAll = `${matchBadgesNoStatus}${statusBadge}`;
+
     if (heroGridEl) {
-      patchClassIfChanged(
-        heroGridEl,
-        hasWideMultiLogos
-          ? "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.15fr)_minmax(0,1fr)] items-center gap-y-3 lg:gap-x-4 mb-5"
-          : "grid grid-cols-1 sm:grid-cols-12 items-center gap-y-3 sm:gap-x-4 mb-5"
-      );
+      if (hideDefaultHeader) {
+        patchClassIfChanged(heroGridEl, "hidden");
+      } else {
+        patchClassIfChanged(
+          heroGridEl,
+          hasWideMultiLogos
+            ? "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.15fr)_minmax(0,1fr)] items-center gap-y-3 lg:gap-x-4 mb-5"
+            : "grid grid-cols-1 sm:grid-cols-12 items-center gap-y-3 sm:gap-x-4 mb-5"
+        );
+      }
+    }
+    if (matchMainEl) {
+      if (useOverlayBanner) {
+        const overlayHeightCls = getBannerOverlayHeightClasses(bannerOverlaySize);
+        patchClassIfChanged(
+          matchMainEl,
+          `hero-banner-overlay-stage hero-match-overlay-stage relative rounded-2xl sm:rounded-3xl md:overflow-hidden md:border md:border-white/20 md:shadow-2xl md:bg-slate-950 md:flex md:flex-col md:justify-end ${overlayHeightCls}`
+        );
+      } else if (useSplitBanner) {
+        patchClassIfChanged(
+          matchMainEl,
+          "hero-match-split-grid grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-4 items-stretch"
+        );
+      } else {
+        patchClassIfChanged(matchMainEl, "space-y-3.5");
+      }
+    }
+    if (matchBannerColEl) {
+      if (useOverlayBanner) {
+        const cornerOverlayHtml = renderBannerCornerOverlayHTML({
+          metaPosition: bannerMetaPosition,
+          badgesHtml: matchBadgesNoStatus,
+          statusBadgeHtml: statusBadge
+        });
+        patchClassIfChanged(
+          matchBannerColEl,
+          "hero-banner-wrap hero-banner-overlay-media relative w-full aspect-[16/9] md:aspect-auto md:absolute md:inset-0 md:h-full rounded-2xl md:rounded-none overflow-hidden border border-white/20 md:border-0 shadow-xl md:shadow-none bg-slate-950"
+        );
+        patchHtmlIfChanged(
+          matchBannerColEl,
+          `
+            <img src="${escapeHtml(bannerUrl)}" alt="" aria-hidden="true" class="hero-banner-blur-bg md:hidden" />
+            <img src="${escapeHtml(bannerUrl)}" alt="${escapeHtml(settings.name || "Banner Giải Đấu")}"
+              onload="window.App?.onHeroBannerImageLoad?.(this)"
+              onerror="this.closest('.hero-banner-overlay-media')?.classList.add('hidden')"
+              class="relative z-10 w-full h-full object-contain md:object-cover md:object-top block" />
+            <div class="hero-banner-overlay-scrim hidden md:block pointer-events-none absolute inset-x-0 bottom-0 h-[55%] bg-gradient-to-t from-slate-950/92 via-slate-950/55 to-transparent z-[12]"></div>
+            ${cornerOverlayHtml}
+          `
+        );
+      } else if (hasBanner) {
+        const useCornersOnFull = hideDefaultHeader && !useSplitBanner && bannerMetaPosition !== "bar";
+        const fullCornerOverlayHtml = useCornersOnFull
+          ? renderBannerCornerOverlayHTML({
+              metaPosition: bannerMetaPosition,
+              badgesHtml: matchBadgesNoStatus,
+              statusBadgeHtml: statusBadge
+            })
+          : "";
+        patchClassIfChanged(
+          matchBannerColEl,
+          useSplitBanner
+            ? "hero-banner-wrap lg:col-span-5 flex flex-col"
+            : "hero-banner-wrap block"
+        );
+        patchHtmlIfChanged(
+          matchBannerColEl,
+          renderTournamentBannerFrameHTML(
+            bannerUrl,
+            settings.name,
+            useSplitBanner ? "split" : "full",
+            fullCornerOverlayHtml
+          )
+        );
+      } else {
+        patchClassIfChanged(matchBannerColEl, "hidden hero-banner-wrap");
+        patchHtmlIfChanged(matchBannerColEl, "");
+      }
+    }
+    if (matchScoreboardColEl) {
+      if (useOverlayBanner) {
+        patchClassIfChanged(
+          matchScoreboardColEl,
+          "hero-banner-overlay-bottom relative z-20 mt-2.5 md:mt-auto md:px-4 md:pb-4 lg:px-5 lg:pb-5 space-y-2.5 min-w-0"
+        );
+      } else if (useSplitBanner) {
+        patchClassIfChanged(
+          matchScoreboardColEl,
+          "lg:col-span-7 flex flex-col justify-between gap-2.5 min-w-0"
+        );
+      } else {
+        patchClassIfChanged(matchScoreboardColEl, "space-y-3 min-w-0");
+      }
+    }
+    if (matchScoreboardCardEl) {
+      if (useOverlayBanner) {
+        patchClassIfChanged(
+          matchScoreboardCardEl,
+          "rounded-3xl bg-slate-950/75 backdrop-blur-md border border-white/20 p-4 sm:p-5 shadow-2xl space-y-3.5"
+        );
+      } else {
+        patchClassIfChanged(
+          matchScoreboardCardEl,
+          useSplitBanner
+            ? "rounded-3xl bg-black/35 backdrop-blur-md border border-white/15 p-4 sm:p-5 shadow-2xl space-y-3.5 flex-1 flex flex-col justify-between"
+            : "rounded-3xl bg-black/35 backdrop-blur-md border border-white/15 p-4 sm:p-5 shadow-2xl space-y-3.5"
+        );
+      }
+    }
+    if (matchBannerMetaEl) {
+      if (hideDefaultHeader) {
+        const useCornerMode = !useSplitBanner && bannerMetaPosition !== "bar";
+        patchClassIfChanged(
+          matchBannerMetaEl,
+          useCornerMode ? "hero-banner-meta-strip md:hidden block" : "hero-banner-meta-strip block"
+        );
+        patchHtmlIfChanged(
+          matchBannerMetaEl,
+          renderBannerVenueMetaStripHTML({
+            badgesHtml: matchBadgesAll,
+            compact: useSplitBanner || useOverlayBanner
+          })
+        );
+      } else {
+        patchClassIfChanged(matchBannerMetaEl, "hidden hero-banner-meta-strip");
+        patchHtmlIfChanged(matchBannerMetaEl, "");
+      }
     }
     if (leftColEl) {
       patchClassIfChanged(

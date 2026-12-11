@@ -29,7 +29,7 @@ export const strokeCountbackMixin = {
 
     if (countScored === 0) return Number.POSITIVE_INFINITY;
 
-    if (rankingMode === "stableford" || formatType === "stroke_stableford") {
+    if (rankingMode === "stableford" || rankingMode === "best_stableford" || formatType === "stroke_stableford") {
       return -sumStab;
     }
     return sumRawGross - sumPar;
@@ -75,8 +75,11 @@ export const strokeCountbackMixin = {
 
   rankGolfers(golfers, rankingMode, settings) {
     const formatType = settings.formatType || "stroke_net";
-    // Mặc định bật ưu tiên HDC thấp hơn khi bằng điểm ở các bảng Net / System 36 / Stableford (không áp dụng cho Best Gross)
-    const preferLowerHdc = rankingMode !== "gross" && resolvePreferLowerHdcOnTie(settings);
+    const isBestNetScope = rankingMode === "raw_net" || rankingMode === "best_stableford";
+    // Phân tách ưu tiên HDC thấp hơn khi bằng điểm riêng giữa Giải Best Net và Các Bảng đấu (không áp dụng cho Best Gross)
+    const preferLowerHdc =
+      rankingMode !== "gross" &&
+      resolvePreferLowerHdcOnTie(settings, isBestNetScope ? "best_net" : "division");
     const list = [...golfers];
 
     list.sort((a, b) => {
@@ -95,7 +98,7 @@ export const strokeCountbackMixin = {
         return this.compareByCountback(a, b, "gross", settings);
       }
 
-      if (formatType === "stroke_stableford") {
+      if (formatType === "stroke_stableford" || rankingMode === "stableford" || rankingMode === "best_stableford") {
         if (a.stablefordTotal !== b.stablefordTotal) return b.stablefordTotal - a.stablefordTotal;
         if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
         if (a.played !== b.played) return b.played - a.played;

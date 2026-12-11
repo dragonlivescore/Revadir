@@ -584,7 +584,9 @@ export const excelExportMixin = {
       const toParCell =
         !isStableford && played > 0 && Number.isFinite(g.officialNetToPar) ? g.officialNetToPar : "";
       const statusText = g.excluded
-        ? "OB"
+        ? g.excludedByGuestPolicy
+          ? "OB (KM)"
+          : "OB"
         : g.isFinished
           ? "Hoàn thành"
           : played > 0

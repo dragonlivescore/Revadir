@@ -28,3 +28,13 @@ window.FIREBASE_CONFIG = {
  * Bạn có thể đổi tên này nếu muốn chạy song song nhiều giải trên cùng 1 project Firebase.
  */
 window.FIREBASE_TOURNAMENT_PATH = "dragon_livescore_tournament";
+
+/**
+ * Cấu hình động chọn Database Engine & máy chủ PocketBase (file này luôn được đặt `no-cache`).
+ * - Giữ `defaultEngine: "rtdb"` trong giai đoạn chạy thử PocketBase qua `?db=pocketbase`.
+ * - Khi VPS gặp sự cố, chỉ cần đổi lại `"rtdb"` tại đây và deploy lại (~1 phút).
+ */
+window.APP_CONFIG = {
+  defaultEngine: "rtdb",
+  pocketbaseUrl: "https://api.dragonlivescore.com"
+};
