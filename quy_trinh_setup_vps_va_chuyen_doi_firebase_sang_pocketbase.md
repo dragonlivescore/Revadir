@@ -328,8 +328,8 @@ chmod +x /opt/backups/backup-pb.sh
 - [ ] Dán khối lệnh mục 2.3, tạo superuser, kiểm tra mục 2.4
 - [ ] Trusted proxy `CF-Connecting-IP`, Rate limits (mục 2.5)
 - [ ] Upload `pocketbase/pb_migrations/` & `pocketbase/pb_hooks/` lên VPS (Bước A ✅ đã code xong & pass E2E)
-- [ ] Lấy RTDB Database secret → tạo `/opt/pocketbase/.env` (mục 4)
+- [x] Lấy RTDB Database secret → tạo `/opt/pocketbase/.env` (mục 4) — đã kích hoạt cron `dgl_mirror_rtdb` mỗi 5 phút
 - [ ] Tạo bucket R2 + bật Backups (mục 6.1)
-- [x] Giao Antigravity làm Bước B → C (đã nối toàn bộ frontend, `_worker.js`, `_headers`, `sw.js`, bảng `Alt+D`)
+- [x] Giao Antigravity làm Bước B → C → D (đã nối toàn bộ frontend, `_worker.js`, `_headers`, `sw.js`, bảng `Alt+D`, và viết sẵn `pocketbase/scripts/k6-load-test.js`)
 - [ ] Deploy `dist/`, chạy kiểm thử mục 7
 - [ ] Chạy thử 1–2 giải nội bộ với `?db=pocketbase` → Bước E đổi mặc định

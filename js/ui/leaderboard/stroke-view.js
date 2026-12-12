@@ -155,12 +155,21 @@ export const strokeViewMixin = {
     const heroEl = document.getElementById("hero-strokeplay-inner");
     if (heroEl) {
       const guestPolicyEnabled = Boolean(ev.guestConfig?.enabled);
-      const bestGrossLeader =
-        (ev.prizeConfig?.enableBestGross
-          ? ev.grossLeaderboard.find((g) => g.prizeBadge?.code === "BEST_GROSS")
-          : null) ||
-        ev.grossLeaderboard.find((g) => g.played > 0) ||
-        null;
+      const isStableford = settings.formatType === "stroke_stableford";
+      const showBestGrossCard = ev.prizeConfig?.enableBestGross !== false;
+      const showBestNetCard = Boolean(ev.prizeConfig?.enableBestNet);
+      const bestGrossLeader = showBestGrossCard
+        ? (ev.prizeConfig?.enableBestGross
+            ? ev.grossLeaderboard.find((g) => g.prizeBadge?.code === "BEST_GROSS")
+            : null) ||
+          ev.grossLeaderboard.find((g) => g.played > 0) ||
+          null
+        : null;
+      const bestNetLeader = showBestNetCard
+        ? (ev.netLeaderboard || []).find((g) => g.prizeBadge?.code === "BEST_NET") ||
+          (ev.netLeaderboard || []).find((g) => g.played > 0) ||
+          null
+        : null;
       const divisionLeaders = ev.divisions.map((div) => {
         const list = ev.divisionLeaderboards[div.id] || [];
         const leader =
@@ -173,20 +182,43 @@ export const strokeViewMixin = {
       });
 
       const spotlightCards = [
-        {
-          eyebrow: "🏆 DẪN ĐẦU BEST GROSS",
-          accent: "border-amber-400/50 bg-amber-500/15 text-amber-200",
-          golfer: bestGrossLeader,
-          metric: bestGrossLeader
-            ? `${bestGrossLeader.rawGrossTotal} (${bestGrossLeader.grossToParText})`
-            : "Chưa có điểm"
-        },
+        ...(showBestGrossCard
+          ? [
+              {
+                icon: "🏆",
+                shortLabel: "BEST GROSS",
+                accent: "border-amber-400/50 bg-amber-500/15 text-amber-200",
+                golfer: bestGrossLeader,
+                metric: bestGrossLeader
+                  ? `${bestGrossLeader.rawGrossTotal} (${bestGrossLeader.grossToParText})`
+                  : "Chưa có điểm"
+              }
+            ]
+          : []),
+        ...(showBestNetCard
+          ? [
+              {
+                icon: "👑",
+                shortLabel: isStableford ? "BEST POINTS" : "BEST NET",
+                accent: "border-sky-400/50 bg-sky-500/15 text-sky-200",
+                golfer: bestNetLeader,
+                metric: bestNetLeader
+                  ? isStableford
+                    ? `${bestNetLeader.stablefordTotal} điểm`
+                    : bestNetLeader.isFinished
+                      ? `Net ${bestNetLeader.rawNet} (${bestNetLeader.rawNetToParText || bestNetLeader.netToParText})`
+                      : `Net ${bestNetLeader.rawNetToParText || bestNetLeader.netToParText}`
+                  : "Chưa có điểm"
+              }
+            ]
+          : []),
         ...divisionLeaders.map(({ div, leader }) => ({
-          eyebrow: `🥇 DẪN ĐẦU ${formatDivisionDisplay(div.name).toUpperCase()}`,
+          icon: "🥇",
+          shortLabel: formatDivisionDisplay(div.name).toUpperCase(),
           accent: "border-emerald-400/35 bg-white/5 text-emerald-200",
           golfer: leader,
           metric: leader
-            ? settings.formatType === "stroke_stableford"
+            ? isStableford
               ? `${leader.stablefordTotal} điểm`
               : leader.isFinished
                 ? `Net ${leader.officialNet} (${leader.netToParText})`
@@ -242,7 +274,16 @@ export const strokeViewMixin = {
 
       const spotlightDesktopColsCls = useSplitBanner
         ? `sm:grid-cols-2 ${spotlightCards.length >= 5 ? "xl:grid-cols-3" : ""}`
-        : `sm:grid-cols-2 ${spotlightCards.length >= 5 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`;
+        : `sm:grid-cols-2 ${
+            spotlightCards.length >= 6
+              ? "lg:grid-cols-3 xl:grid-cols-6"
+              : spotlightCards.length === 5
+                ? "lg:grid-cols-5"
+                : spotlightCards.length === 3
+                  ? "lg:grid-cols-3"
+                  : "lg:grid-cols-4"
+          }`;
+      const tvSpotlightCols = Math.max(1, Math.min(spotlightCards.length, 6));
 
       const spotlightGridHtml = isTeamTabActive
         ? (() => {
@@ -278,28 +319,33 @@ export const strokeViewMixin = {
             `;
           })()
         : `
-          <div class="hero-stroke-spotlight-grid flex sm:grid ${spotlightDesktopColsCls} gap-2 sm:gap-3 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory -mx-3 px-3 sm:mx-0 sm:px-0">
+          <div class="hero-stroke-spotlight-grid grid grid-cols-2 ${spotlightDesktopColsCls} gap-1.5 sm:gap-3" style="--spotlight-cols: ${tvSpotlightCols}">
             ${spotlightCards
-              .map((card) => {
+              .map((card, idx) => {
+                const oddLastCls =
+                  spotlightCards.length % 2 === 1 && idx === spotlightCards.length - 1
+                    ? "col-span-2 sm:col-span-1"
+                    : "";
+                const eyebrowHtml = `${escapeHtml(card.icon)} <span class="hidden sm:inline">DẪN ĐẦU </span>${escapeHtml(card.shortLabel)}`;
                 if (!card.golfer) {
                   return `
-                    <div class="shrink-0 w-[72%] sm:w-auto snap-start min-w-0 rounded-2xl border border-white/10 bg-white/5 p-2.5 sm:p-3.5 backdrop-blur-md">
-                      <div class="text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider text-slate-300 truncate">${escapeHtml(card.eyebrow)}</div>
-                      <div class="text-xs sm:text-sm font-bold text-slate-400 mt-1.5">Chưa có điểm</div>
+                    <div class="${oddLastCls} min-w-0 rounded-xl sm:rounded-2xl border border-white/10 bg-white/5 px-2.5 py-1.5 sm:p-3.5 backdrop-blur-md">
+                      <div class="text-[9px] sm:text-[10px] leading-tight font-black uppercase tracking-wide text-slate-300 truncate">${eyebrowHtml}</div>
+                      <div class="text-[11px] sm:text-sm font-bold text-slate-400 mt-0.5 sm:mt-1.5">Chưa có điểm</div>
                     </div>
                   `;
                 }
                 const cardClub = resolveGolferClubInfo(card.golfer, clubMap);
                 return `
-                  <div onclick="App.openGolferScorecard('${escapeJsStr(card.golfer.id)}')" class="cursor-pointer shrink-0 w-[72%] sm:w-auto snap-start min-w-0 rounded-2xl border p-2.5 sm:p-3.5 backdrop-blur-md transition hover:brightness-110 ${card.accent}">
-                    <div class="text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider opacity-90 truncate">${escapeHtml(card.eyebrow)}</div>
-                    <div class="flex items-center gap-2 mt-1 min-w-0">
-                      ${renderClubLogoImgHTML(cardClub, "h-6 w-auto max-w-[36px]", { onDark: true })}
-                      <div class="text-xs sm:text-base font-black text-white truncate">${escapeHtml(card.golfer.name)}</div>
+                  <div onclick="App.openGolferScorecard('${escapeJsStr(card.golfer.id)}')" class="${oddLastCls} cursor-pointer min-w-0 rounded-xl sm:rounded-2xl border px-2.5 py-1.5 sm:p-3.5 backdrop-blur-md transition hover:brightness-110 ${card.accent}">
+                    <div class="text-[9px] sm:text-[10px] leading-tight font-black uppercase tracking-wide opacity-90 truncate">${eyebrowHtml}</div>
+                    <div class="flex items-center gap-1.5 sm:gap-2 mt-0.5 sm:mt-1 min-w-0">
+                      ${renderClubLogoImgHTML(cardClub, "h-4 sm:h-6 w-auto max-w-[24px] sm:max-w-[36px]", { onDark: true })}
+                      <div class="text-[11.5px] sm:text-base font-black text-white leading-tight truncate">${escapeHtml(card.golfer.name)}</div>
                     </div>
-                    <div class="flex items-center justify-between gap-1.5 mt-1 sm:mt-1.5 text-[11px] sm:text-xs">
+                    <div class="flex items-center justify-between gap-1 sm:gap-1.5 mt-0.5 sm:mt-1.5 text-[10.5px] sm:text-xs leading-tight">
                       <span class="font-black text-amber-300 tabular-nums truncate">${escapeHtml(card.metric)}</span>
-                      <span class="text-[10px] sm:text-[11px] text-slate-300 font-semibold shrink-0">${isMultiCourse ? `Sân ${escapeHtml(card.golfer.courseCombo)} • ` : ""}${escapeHtml(card.golfer.thruLabel)}</span>
+                      <span class="text-[9.5px] sm:text-[11px] text-slate-300 font-semibold shrink-0">${isMultiCourse ? `Sân ${escapeHtml(card.golfer.courseCombo)} • ` : ""}${escapeHtml(card.golfer.thruLabel)}</span>
                     </div>
                   </div>
                 `;
@@ -358,11 +404,11 @@ export const strokeViewMixin = {
       `;
 
       const statsBarHtml = `
-        <div class="hero-stroke-stats-bar mt-3.5 px-3.5 py-2.5 rounded-2xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
-          <div class="flex items-center gap-2 flex-wrap font-semibold">
-            <span class="px-2.5 py-0.5 rounded-lg bg-white/10 text-white font-bold">👥 ${ev.totalGolfers} Golfer (${ev.totalFlights} Flight)</span>
-            <span class="px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang đánh: ${ev.golfersLive}</span>
-            <span class="px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/25">Hoàn thành 18 hố: ${ev.golfersFinished}/${ev.totalGolfers}</span>
+        <div class="hero-stroke-stats-bar mt-2 sm:mt-3.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-slate-200">
+          <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap font-semibold">
+            <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-white/10 text-white font-bold">👥 ${ev.totalGolfers} Golfer (${ev.totalFlights} Flight)</span>
+            <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang đánh: ${ev.golfersLive}</span>
+            <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/25">Hoàn thành 18 hố: ${ev.golfersFinished}/${ev.totalGolfers}</span>
           </div>
         </div>
       `;

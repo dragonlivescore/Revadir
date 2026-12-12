@@ -10,6 +10,20 @@ Thư mục này chứa toàn bộ schema migration và server hooks (JSVM) tươ
 - `pb_hooks/dgl_scores.pb.js` — Ghi điểm/hố xuất phát/khóa nguyên tử trong transaction (`POST /api/dgl/flight-hole`, `/api/dgl/match-hole`, `/api/dgl/start-hole`, `/api/dgl/lock`).
 - `pb_hooks/dgl_public.pb.js` — `GET /api/dgl/public/{slug}` (cho Cloudflare `_worker.js`), `GET /api/dgl/portal-index`, `GET /api/dgl/stats`, `POST /api/dgl/admin/sync-tournament`.
 - `pb_hooks/dgl_mirror.pb.js` — Cron `*/5 * * * *` chép phần thay đổi sang Firebase RTDB (dự phòng ấm, 0 RTDB reads) + cron dọn `applied_ops` / `presence` cũ.
+- `scripts/k6-load-test.js` — Script k6 giả lập tải 300 khán giả (Edge Cache) + 40 Caddie ghi điểm liên tục.
+
+## Chạy đo tải với k6 (trên giải test)
+
+```powershell
+# Cài k6 (1 lần)
+winget install k6 --source winget
+
+# Test chỉ khán giả (300 người xem qua Edge Cache trong 2 phút)
+k6 run -e SLUG=giai-test -e SPECTATORS=300 -e DURATION=2m pocketbase/scripts/k6-load-test.js
+
+# Test đủ 300 khán giả + 40 caddie ghi điểm trong 15 phút
+k6 run -e SLUG=giai-test -e CADDIE_PINS="FL01:fl_01:p1,FL02:fl_02:p2" -e SPECTATORS=300 -e CADDIES=40 -e DURATION=15m pocketbase/scripts/k6-load-test.js
+```
 
 ## Upload lên VPS (PowerShell từ thư mục gốc repo)
 
