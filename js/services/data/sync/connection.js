@@ -4,7 +4,6 @@
 
 import {
   DEFAULT_PRIMARY_ENGINE,
-  FIRESTORE_COLLECTION,
   sanitizeTournamentSlug,
   hasValidTournamentPayload
 } from "../constants.js";
@@ -116,7 +115,6 @@ export const syncConnectionMixin = {
       this._rtdbPresenceExpiryTimer = null;
     }
     this.tournamentSlug = "";
-    this.docRef = null;
     this._clearRtdbRefs();
     this._releaseRtdbSocketIfIdle();
     this._currentData = null;
@@ -130,11 +128,9 @@ export const syncConnectionMixin = {
     this._flushingOfflineQueuePromise = null;
     this._completedOfflineOpIds = new Set();
     this._resetSnapshotWatermarks?.();
-    this._deltaCursorAt = 0;
     this._lastDeliveredSig = "";
     this._hasDeliveredOnce = false;
     this._notFoundEmitted = false;
-    this._lastFirestoreFetchAt = 0;
     this._lastRtdbRestFetchAt = 0;
     this._lastCaddieRestFetchAt = 0;
     this._fetchingCaddieRestPromise = null;
@@ -153,6 +149,7 @@ export const syncConnectionMixin = {
     this._lastPbFetchAt = 0;
     this._fetchingPbPromise = null;
     this.lastPocketBaseError = "";
+    this.lastRtdbError = "";
     this._lastRtdbPresenceRaw = null;
     this._lastSeenPresenceByEntity = {};
     this._failoverInFlight = false;
@@ -165,6 +162,7 @@ export const syncConnectionMixin = {
       wsCaddie: 0,
       wsAdmin: 0,
       restCaddie: 0,
+      sseClients: 0,
       peakTotal: 0,
       peakCaddie: 0,
       peakAdmin: 0,
@@ -175,10 +173,11 @@ export const syncConnectionMixin = {
       sessions: []
     };
     this.stats = {
-      firestoreReads: 0,
-      firestoreWrites: 0,
-      firestoreBytesRead: 0,
-      firestoreBytesWritten: 0,
+      pbHits: 0,
+      pbWrites: 0,
+      pbSseEvents: 0,
+      pbBytesRead: 0,
+      pbBytesWritten: 0,
       rtdbEvents: 0,
       rtdbWrites: 0,
       rtdbRestHits: 0,
@@ -192,7 +191,7 @@ export const syncConnectionMixin = {
       lastSyncAt: 0
     };
     this.standbyState = {
-      targetEngine: "firestore",
+      targetEngine: "rtdb",
       lastSyncedAt: 0,
       lastParityCheckAt: 0,
       verified: false,
@@ -221,22 +220,14 @@ export const syncConnectionMixin = {
       : DEFAULT_PRIMARY_ENGINE;
     this.deviceOverrideEngine = "";
     this.urlOverrideEngine = "";
-    this.firestoreSyncMode = "eco";
     this._lastControlUpdatedAt = 0;
 
     try {
       const raw = localStorage.getItem(this.getEngineGlobalCacheKey());
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (
-          parsed.activeEngine === "rtdb" ||
-          parsed.activeEngine === "firestore" ||
-          parsed.activeEngine === "pocketbase"
-        ) {
+        if (parsed.activeEngine === "rtdb" || parsed.activeEngine === "pocketbase") {
           this.globalEngine = parsed.activeEngine;
-        }
-        if (parsed.firestoreSyncMode === "eco" || parsed.firestoreSyncMode === "realtime") {
-          this.firestoreSyncMode = parsed.firestoreSyncMode;
         }
         this._lastControlUpdatedAt = Number(parsed.updatedAt) || 0;
       }
@@ -244,7 +235,7 @@ export const syncConnectionMixin = {
 
     try {
       const dev = localStorage.getItem(this.getEngineOverrideKey()) || "";
-      if (dev === "rtdb" || dev === "firestore" || dev === "pocketbase") {
+      if (dev === "rtdb" || dev === "pocketbase") {
         this.deviceOverrideEngine = dev;
       }
     } catch (e) {}
@@ -253,12 +244,7 @@ export const syncConnectionMixin = {
       const params = new URLSearchParams(window.location.search);
       const dbParam = (params.get("db") || "").trim().toLowerCase();
       if (dbParam === "rtdb" || dbParam === "realtime") this.urlOverrideEngine = "rtdb";
-      else if (dbParam === "firestore" || dbParam === "fs") this.urlOverrideEngine = "firestore";
       else if (dbParam === "pocketbase" || dbParam === "pb") this.urlOverrideEngine = "pocketbase";
-
-      const syncParam = (params.get("sync") || "").trim().toLowerCase();
-      if (syncParam === "realtime" || syncParam === "live") this.firestoreSyncMode = "realtime";
-      else if (syncParam === "eco" || syncParam === "save") this.firestoreSyncMode = "eco";
     } catch (e) {}
   },
 
@@ -268,7 +254,6 @@ export const syncConnectionMixin = {
         this.getEngineGlobalCacheKey(),
         JSON.stringify({
           activeEngine: this.globalEngine,
-          firestoreSyncMode: this.firestoreSyncMode,
           updatedAt: this._lastControlUpdatedAt || this.nowServer()
         })
       );
@@ -299,11 +284,8 @@ export const syncConnectionMixin = {
     this._bindLifecycleOptimizationEvents();
 
     if (this.ensureFirebaseReady()) {
-      if (this.db) {
-        this.docRef = this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug);
-      }
-      // CHỈ khởi tạo RTDB ref (và WebSocket SDK) cho Admin/BTC hoặc fallback WS;
-      // Khán giả & Caddie HTTP REST tuyệt đối không gọi rtdb.ref() để giữ 0 kết nối WebSocket!
+      // CHỈ khởi tạo RTDB ref (và WebSocket SDK) khi đang chạy RTDB ở chế độ Admin/BTC hoặc fallback WS;
+      // Khán giả, Caddie HTTP REST & PocketBase tuyệt đối không gọi rtdb.ref() để giữ 0 kết nối WebSocket!
       if (this._shouldUseRtdbWebSocket()) {
         this._ensureRtdbSocketOnline();
         this._ensureRtdbRefs();
@@ -323,7 +305,9 @@ export const syncConnectionMixin = {
       }
       if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) {
         this._loadAdminPinVaultIfUnlocked().catch(() => {});
-        this._startRtdbPresenceWatch();
+        if (this.getEffectiveEngine() === "rtdb") {
+          this._startRtdbPresenceWatch();
+        }
       }
 
       this._activateEngine(this.getEffectiveEngine());
@@ -389,7 +373,7 @@ export const syncConnectionMixin = {
         this._loadAdminPinVaultIfUnlocked().catch(() => {});
       }
 
-      if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) {
+      if (this.engine === "rtdb" && (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin)) {
         this._startRtdbPresenceWatch();
       } else {
         this._stopRtdbPresenceWatch();
@@ -417,8 +401,6 @@ export const syncConnectionMixin = {
         this._refreshRtdbTransport();
       } else if (this.engine === "pocketbase" && contextChanged) {
         this._refreshPocketBaseTransport?.();
-      } else if (this.engine === "firestore" && (prevView !== this.clientContext.view || prevTv !== this.clientContext.tvMode)) {
-        this._refreshFirestoreTransport();
       }
 
       if (!needsWs) {
@@ -428,7 +410,6 @@ export const syncConnectionMixin = {
   },
 
   _teardownActiveTransport() {
-    this._detachFirestoreListenersOnly();
     this._detachRtdbListenersOnly();
     this._detachPocketBaseListenersOnly?.();
     if (this._ecoPollTimer) {
@@ -439,10 +420,6 @@ export const syncConnectionMixin = {
       clearTimeout(this._caddieRestPollTimer);
       this._caddieRestPollTimer = null;
     }
-    if (this._hiddenDetachTimer) {
-      clearTimeout(this._hiddenDetachTimer);
-      this._hiddenDetachTimer = null;
-    }
     if (this._rtdbHiddenOfflineTimer) {
       clearTimeout(this._rtdbHiddenOfflineTimer);
       this._rtdbHiddenOfflineTimer = null;
@@ -451,19 +428,32 @@ export const syncConnectionMixin = {
   },
 
   _activateEngine(targetEngine) {
-    if (targetEngine !== "firestore" && targetEngine !== "rtdb" && targetEngine !== "pocketbase") return;
+    if (targetEngine !== "rtdb" && targetEngine !== "pocketbase") return;
     this._teardownActiveTransport();
     this.engine = targetEngine;
     this.mode = "firebase";
     this._ecoPausedByIdle = false;
+    if (this.standbyState) {
+      this.standbyState.targetEngine = targetEngine === "pocketbase" ? "rtdb" : "pocketbase";
+    }
 
     if (targetEngine === "pocketbase") {
+      this._stopRtdbPresenceWatch?.();
+      this._stopRtdbControlChannel?.();
       this._releaseRtdbSocketIfIdle();
       this._refreshPocketBaseTransport?.();
-    } else if (targetEngine === "rtdb") {
-      this._refreshRtdbTransport();
     } else {
-      this._refreshFirestoreTransport();
+      if (this._shouldUseRtdbWebSocket()) {
+        this._ensureRtdbSocketOnline();
+        this._ensureRtdbRefs();
+      }
+      if (this._shouldConnectRtdbControl()) {
+        this._startRtdbControlChannel();
+      }
+      if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) {
+        this._startRtdbPresenceWatch();
+      }
+      this._refreshRtdbTransport();
     }
   },
 
@@ -472,7 +462,7 @@ export const syncConnectionMixin = {
     if (!slugAtCheck) return;
 
     try {
-      if (checkedEngine === "firestore" && this.isRtdbConfigured()) {
+      if (checkedEngine === "pocketbase" && this.isRtdbConfigured()) {
         let val = null;
         if (this._isPublicRtdbViewer() || this._isCaddieRestMode() || !this.rtdbRef) {
           const baseUrl = this.getRtdbDatabaseUrl();
@@ -493,15 +483,24 @@ export const syncConnectionMixin = {
         }
         if (this.tournamentSlug !== slugAtCheck) return;
         if (hasValidTournamentPayload(val)) {
-          this.storageLayout = val.storageLayout || "legacy_v1";
+          this.storageLayout = val.storageLayout || "sharded_v2";
           const normalized = this.normalizeTournament(val);
           this.writeLocal(normalized);
           this._deliverData(normalized, true);
           return;
         }
-      } else if (checkedEngine === "rtdb" && this.docRef) {
-        const ok = await this.fetchFirestoreOnce(true);
-        if (ok && this._hasDeliveredOnce) return;
+      } else if (checkedEngine === "rtdb" && this.isPocketBaseConfigured()) {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.fetchPublicTournament(slugAtCheck).catch(() => null);
+        if (this.tournamentSlug !== slugAtCheck) return;
+        if (res?.ok && hasValidTournamentPayload(res.data)) {
+          this._recordPbEntityIdMap?.(res.data);
+          this.storageLayout = res.data.storageLayout || "sharded_v2";
+          const normalized = this.normalizeTournament(res.data);
+          this.writeLocal(normalized);
+          this._deliverData(normalized, true);
+          return;
+        }
       }
     } catch (e) {}
 
@@ -517,12 +516,11 @@ export const syncConnectionMixin = {
 
     this._lastControlUpdatedAt = hintAt;
     let changed = false;
-    if ((settings.preferredEngine === "rtdb" || settings.preferredEngine === "firestore") && settings.preferredEngine !== this.globalEngine) {
+    if (
+      (settings.preferredEngine === "pocketbase" || settings.preferredEngine === "rtdb") &&
+      settings.preferredEngine !== this.globalEngine
+    ) {
       this.globalEngine = settings.preferredEngine;
-      changed = true;
-    }
-    if ((settings.firestoreSyncMode === "eco" || settings.firestoreSyncMode === "realtime") && settings.firestoreSyncMode !== this.firestoreSyncMode) {
-      this.firestoreSyncMode = settings.firestoreSyncMode;
       changed = true;
     }
     if (changed) {
@@ -530,8 +528,6 @@ export const syncConnectionMixin = {
       const nextEffective = this.getEffectiveEngine();
       if (nextEffective !== this.engine) {
         this._activateEngine(nextEffective);
-      } else if (this.engine === "firestore") {
-        this._refreshFirestoreTransport();
       }
     }
   }

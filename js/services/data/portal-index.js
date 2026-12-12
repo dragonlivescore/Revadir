@@ -8,8 +8,6 @@ import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { createLogger } from "../../utils/logger.js";
 import { sanitizeBannerThumbUrl } from "./branding.js";
 import {
-  FIRESTORE_COLLECTION,
-  FIRESTORE_BACKUP_COLLECTION,
   SYSTEM_CONFIG_COLLECTION,
   TOURNAMENTS_INDEX_DOC_ID,
   LOCAL_INDEX_STORAGE_KEY,
@@ -191,28 +189,30 @@ export const portalIndexMixin = {
     }
   },
 
-  async _readFirestoreIndexDoc() {
-    if (!this.db) return { configured: false, ok: false, exists: false, list: [], updatedAt: 0, error: null };
+  async _readPocketBaseIndex() {
+    if (!this.isPocketBaseConfigured()) {
+      return { configured: false, ok: false, exists: false, list: [], updatedAt: 0, error: null };
+    }
     try {
-      const snap = await this.db.collection(SYSTEM_CONFIG_COLLECTION).doc(TOURNAMENTS_INDEX_DOC_ID).get();
-      this.stats.firestoreReads++;
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const res = await pbAdapter.fetchPortalIndex();
+      this.stats.pbHits = (this.stats.pbHits || 0) + 1;
       this._bumpStats();
-      if (!snap.exists) {
+      if (!res?.ok || !Array.isArray(res.tournaments)) {
         return { configured: true, ok: true, exists: false, list: [], updatedAt: 0, error: null };
       }
-      const data = snap.data();
-      const list = this._normalizeIndexList(data);
+      const list = this._normalizeIndexList(res.tournaments);
       return {
         configured: true,
         ok: true,
-        exists: true,
+        exists: list.length > 0,
         list,
-        updatedAt: extractRawIndexUpdatedAt(data, list),
+        updatedAt: extractRawIndexUpdatedAt(res, list),
         error: null
       };
     } catch (err) {
-      log.warn("Firestore system_config/tournaments_index read fallback", {
-        details: { code: err?.code || "", message: err?.message || "" }
+      log.warn("PocketBase portal-index read fallback", {
+        details: { code: err?.standardCode || err?.code || "", message: err?.message || "" }
       });
       return { configured: true, ok: false, exists: false, list: [], updatedAt: 0, error: err };
     }
@@ -235,7 +235,7 @@ export const portalIndexMixin = {
       const pAt = Number(primaryRes.updatedAt) || 0;
       const sAt = Number(secondaryRes.updatedAt) || 0;
 
-      // Bảo vệ trường hợp RTDB chỉ lưu `{ initialized: true }` (bị lược bỏ mảng rỗng) trong khi Firestore vẫn có dữ liệu mới hơn/bằng
+      // Bảo vệ trường hợp RTDB chỉ lưu `{ initialized: true }` (bị lược bỏ mảng rỗng) trong khi engine còn lại (PocketBase) vẫn có dữ liệu mới hơn/bằng
       if (pLen === 0 && sLen > 0 && sAt >= pAt) {
         return { anyReadOk, foundDoc: true, list: secondaryRes.list, updatedAt: sAt, error: null };
       }
@@ -295,14 +295,14 @@ export const portalIndexMixin = {
       };
     }
 
-    const preferRtdb = this.getEffectiveEngine() === "rtdb";
-    const [rtdbRes, fsRes] = await Promise.all([
-      this._readRtdbIndexNode({ useRest: false }),
-      this._readFirestoreIndexDoc()
+    const preferPb = this.getEffectiveEngine() === "pocketbase";
+    const [pbRes, rtdbRes] = await Promise.all([
+      this._readPocketBaseIndex(),
+      this._readRtdbIndexNode({ useRest: false })
     ]);
 
-    const primaryRes = preferRtdb ? rtdbRes : fsRes;
-    const secondaryRes = preferRtdb ? fsRes : rtdbRes;
+    const primaryRes = preferPb ? pbRes : rtdbRes;
+    const secondaryRes = preferPb ? rtdbRes : pbRes;
     const picked = this._pickBestIndexReadResult(primaryRes, secondaryRes, {
       mergeWhenBothHaveData: mergeRemoteSources
     });
@@ -322,6 +322,17 @@ export const portalIndexMixin = {
     this.ensureFirebaseReady();
 
     if (this.mode === "firebase") {
+      const checkPocketBase = async () => {
+        if (!this.isPocketBaseConfigured()) return false;
+        try {
+          const pbAdapter = await this._loadPocketBaseAdapter();
+          const res = await pbAdapter.fetchPublicTournament(cleanSlug);
+          return Boolean(res?.ok && hasValidTournamentPayload(res.data));
+        } catch (err) {
+          return false;
+        }
+      };
+
       const checkRtdb = async () => {
         if (!this.rtdb) return false;
         try {
@@ -334,23 +345,11 @@ export const portalIndexMixin = {
         }
       };
 
-      const checkFirestore = async () => {
-        if (!this.db) return false;
-        try {
-          const snap = await this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug).get();
-          this.stats.firestoreReads++;
-          this._bumpStats();
-          return Boolean(snap.exists && hasValidTournamentPayload(snap.data()));
-        } catch (err) {
-          return false;
-        }
-      };
-
       if (this.getEffectiveEngine() === "rtdb") {
         if (await checkRtdb()) return true;
-        return await checkFirestore();
+        return await checkPocketBase();
       }
-      if (await checkFirestore()) return true;
+      if (await checkPocketBase()) return true;
       return await checkRtdb();
     }
 
@@ -393,27 +392,13 @@ export const portalIndexMixin = {
     const isAdminViewer = Boolean(
       seedIctIfFirstTime || forceServer || this.authStatus.isSystemAdmin || this.clientContext.adminUnlocked
     );
+    const effectiveEngine = this.getEffectiveEngine();
 
-    if (this.getEffectiveEngine() === "pocketbase" && this.isPocketBaseConfigured()) {
-      try {
-        const pbAdapter = await this._loadPocketBaseAdapter();
-        const res = await pbAdapter.fetchPortalIndex();
-        if (res?.ok && Array.isArray(res.tournaments)) {
-          const list = this._normalizeIndexList(res.tournaments);
-          this.saveLocalIndex(list);
-          return list;
-        }
-      } catch (pbErr) {
-        log.warn("PocketBase portal-index fallback to Firebase/local", {
-          details: { error: pbErr?.message || String(pbErr) }
-        });
-      }
-    }
-
-    // Khán giả mở Trang chủ `/` trên Cloudflare Pages -> ưu tiên Edge Cache `/api/portal-index` (0 Firestore Read!)
+    // Khán giả mở Trang chủ `/` trên Cloudflare Pages -> ưu tiên Edge Cache `/api/portal-index`
     if (this.mode === "firebase" && !isAdminViewer && this._edgeApiSupported !== false) {
       try {
-        const resp = await fetch("/api/portal-index", { headers: { Accept: "application/json" } });
+        const edgeUrl = `/api/portal-index?engine=${encodeURIComponent(effectiveEngine === "rtdb" ? "rtdb" : "pocketbase")}`;
+        const resp = await fetch(edgeUrl, { headers: { Accept: "application/json" } });
         const ct = String(resp.headers.get("Content-Type") || "");
         if (resp.ok && ct.includes("application/json")) {
           this._edgeApiSupported = true;
@@ -436,7 +421,7 @@ export const portalIndexMixin = {
     let lastError = null;
 
     if (this.mode === "firebase") {
-      const preferRtdb = this.getEffectiveEngine() === "rtdb";
+      const preferPb = effectiveEngine === "pocketbase";
       const realAdapterIdle =
         typeof this.rtdb?.isSocketStarted === "function" &&
         !this.rtdb.isSocketStarted() &&
@@ -444,9 +429,9 @@ export const portalIndexMixin = {
         typeof fetch === "function";
       const useRtdbRest = !isAdminViewer || realAdapterIdle;
 
-      const primaryRes = preferRtdb
-        ? await this._readRtdbIndexNode({ useRest: useRtdbRest })
-        : await this._readFirestoreIndexDoc();
+      const primaryRes = preferPb
+        ? await this._readPocketBaseIndex()
+        : await this._readRtdbIndexNode({ useRest: useRtdbRest });
 
       let secondaryRes = { configured: false, ok: false, exists: false, list: [], updatedAt: 0, error: null };
       const needSecondary =
@@ -456,9 +441,9 @@ export const portalIndexMixin = {
         Boolean(forceServer);
 
       if (needSecondary) {
-        secondaryRes = preferRtdb
-          ? await this._readFirestoreIndexDoc()
-          : await this._readRtdbIndexNode({ useRest: useRtdbRest });
+        secondaryRes = preferPb
+          ? await this._readRtdbIndexNode({ useRest: useRtdbRest })
+          : await this._readPocketBaseIndex();
       }
 
       const picked = this._pickBestIndexReadResult(primaryRes, secondaryRes, {
@@ -469,9 +454,9 @@ export const portalIndexMixin = {
       list = picked.list;
       lastError = picked.error;
 
-      // Nếu đang ở chế độ Firebase mà cả RTDB và Firestore đều đọc lỗi -> KHÔNG BAO GIỜ tự seed ghi đè server!
+      // Nếu cả PocketBase và RTDB đều đọc lỗi -> KHÔNG BAO GIỜ tự seed ghi đè server!
       if (!anyReadOk && (seedIctIfFirstTime || forceServer)) {
-        throw lastError || new Error("Không thể tải danh sách giải đấu từ máy chủ Firebase.");
+        throw lastError || new Error("Không thể tải danh sách giải đấu từ máy chủ.");
       }
     } else {
       anyReadOk = true;
@@ -546,60 +531,18 @@ export const portalIndexMixin = {
       localStorage.setItem(LOCAL_INDEX_STORAGE_KEY, JSON.stringify(payload));
     } catch (e) {}
 
-    if (this.mode === "firebase") {
-      const preferRtdb = this.getEffectiveEngine() === "rtdb";
-      let wroteRtdb = false;
-      let wroteFirestore = false;
-
-      const writeRtdb = async () => {
-        if (!this.rtdb) return;
+    if (this.mode === "firebase" && this.rtdb) {
+      try {
         await this.rtdb
           .ref(`${this.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`)
           .set(payload);
         this.stats.rtdbWrites++;
         this._bumpStats();
-        wroteRtdb = true;
-      };
-
-      const writeFirestore = async () => {
-        if (!this.db) return;
-        await this.db.collection(SYSTEM_CONFIG_COLLECTION).doc(TOURNAMENTS_INDEX_DOC_ID).set(payload);
-        this.stats.firestoreWrites++;
-        this._bumpStats();
-        wroteFirestore = true;
-      };
-
-      if (preferRtdb) {
-        try {
-          await writeRtdb();
-        } catch (err) {
-          log.warn("RTDB saveTournamentsIndex failed", {
-            details: { code: err?.code || "", message: err?.message || "" }
-          });
-          if (!this.db) throw err;
-        }
-        try {
-          await writeFirestore();
-        } catch (err) {
-          log.warn("Standby Firestore saveTournamentsIndex warning", {
-            details: { code: err?.code || "", message: err?.message || "" }
-          });
-          if (!wroteRtdb) throw err;
-        }
-      } else {
-        try {
-          await writeFirestore();
-        } catch (err) {
-          log.warn("Firestore saveTournamentsIndex failed", {
-            details: { code: err?.code || "", message: err?.message || "" }
-          });
-          if (!this.rtdb) throw err;
-        }
-        try {
-          await writeRtdb();
-        } catch (err) {
-          if (!wroteFirestore) throw err;
-        }
+      } catch (err) {
+        log.warn("RTDB saveTournamentsIndex warning", {
+          details: { code: err?.code || "", message: err?.message || "" }
+        });
+        if (!this.isPocketBaseConfigured()) throw err;
       }
     }
 
@@ -634,7 +577,9 @@ export const portalIndexMixin = {
     } catch (e) {}
 
     if (this.mode === "firebase") {
-      await this._writeFullShardedTournamentRemote(cleanSlug, normalized);
+      await this._writeFullShardedTournamentRemote(cleanSlug, normalized, {
+        isPublicOnPortal: Boolean(indexMeta.isPublicOnPortal === true)
+      });
     }
 
     const existingList = authRead.list;
@@ -688,6 +633,19 @@ export const portalIndexMixin = {
       return null;
     }
 
+    const readPocketBase = async () => {
+      if (!this.isPocketBaseConfigured()) return null;
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.fetchPublicTournament(cleanSlug);
+        this.stats.pbHits = (this.stats.pbHits || 0) + 1;
+        this._bumpStats();
+        return res?.ok && hasValidTournamentPayload(res.data) ? res.data : null;
+      } catch (e) {
+        return null;
+      }
+    };
+
     const readRtdb = async () => {
       if (!this.rtdb) return null;
       try {
@@ -701,45 +659,11 @@ export const portalIndexMixin = {
       }
     };
 
-    const readFirestore = async () => {
-      if (!this.db) return null;
-      try {
-        const tRef = this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug);
-        const snap = await tRef.get();
-        this.stats.firestoreReads++;
-        this._bumpStats();
-        if (!snap.exists) return null;
-        const root = snap.data() || {};
-        if (!hasValidTournamentPayload(root)) return null;
-        if (root.storageLayout === "sharded_v2") {
-          const isStroke = isStrokePlayFormat(root.settings?.formatType);
-          const subName = isStroke ? "flights" : "matches";
-          try {
-            const subSnap = await tRef.collection(subName).get();
-            this.stats.firestoreReads += Math.max(1, subSnap.size);
-            this._bumpStats();
-            const map = {};
-            subSnap.forEach((d) => {
-              map[d.id] = { id: d.id, ...d.data() };
-            });
-            return {
-              ...root,
-              flights: isStroke ? map : {},
-              matches: isStroke ? {} : map
-            };
-          } catch (e) {}
-        }
-        return root;
-      } catch (e) {
-        return null;
-      }
-    };
-
     let raw = null;
     if (this.getEffectiveEngine() === "rtdb") {
-      raw = (await readRtdb()) || (await readFirestore());
+      raw = (await readRtdb()) || (await readPocketBase());
     } else {
-      raw = (await readFirestore()) || (await readRtdb());
+      raw = (await readPocketBase()) || (await readRtdb());
     }
 
     if (!raw) return null;
@@ -748,21 +672,7 @@ export const portalIndexMixin = {
     // Nếu Admin đang mở quyền, thử đọc thêm kho PIN bí mật của giải nguồn để giữ PIN khi nhân bản kèm danh sách
     if (this.authStatus.isSystemAdmin || this.clientContext.adminUnlocked) {
       try {
-        let vault = null;
-        if (this.rtdb) {
-          const vSnap = await this.rtdb.ref(`${this.rtdbPath}/private_pins/${cleanSlug}`).get().catch(() => null);
-          if (vSnap?.val()) vault = vSnap.val();
-        }
-        if (!vault && this.db) {
-          const vDoc = await this.db
-            .collection(FIRESTORE_COLLECTION)
-            .doc(cleanSlug)
-            .collection("private_pins")
-            .doc("vault")
-            .get()
-            .catch(() => null);
-          if (vDoc?.exists) vault = vDoc.data();
-        }
+        const vault = await this._readPrivateVaultRemote(cleanSlug);
         if (vault && typeof vault === "object") {
           if (vault.adminPin) normalized.settings.adminPin = String(vault.adminPin).trim();
           const flightPins = vault.flightPins && typeof vault.flightPins === "object" ? vault.flightPins : {};
@@ -908,6 +818,30 @@ export const portalIndexMixin = {
       });
     }
 
+    if (this.mode === "firebase" && this.isPocketBaseConfigured()) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        if (typeof pbAdapter.updateTournamentPortalMeta === "function") {
+          const entry = existingList.find((x) => x.slug === cleanSlug);
+          await pbAdapter.updateTournamentPortalMeta(cleanSlug, {
+            isPublicOnPortal: typeof patch.isPublicOnPortal === "boolean" ? patch.isPublicOnPortal : undefined,
+            meta: entry ? {
+              name: entry.name,
+              subtitle: entry.subtitle,
+              startDate: entry.startDate,
+              endDate: entry.endDate,
+              dateRangeText: entry.dateRangeText,
+              formatType: entry.formatType,
+              courseCombo: entry.courseCombo,
+              activeCourseCombos: entry.activeCourseCombos,
+              bannerThumbUrl: entry.bannerThumbUrl,
+              status: entry.status
+            } : undefined
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
     return await this.saveTournamentsIndex(existingList);
   },
 
@@ -931,30 +865,17 @@ export const portalIndexMixin = {
     }
 
     if (this.mode === "firebase") {
-      if (this.db) {
+      if (this.isPocketBaseConfigured()) {
         try {
-          const tRef = this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug);
-          const subCols = ["flights", "matches", "private_pins", "pin_claims", "caddie_sessions"];
-          const ops = [];
-          for (const sub of subCols) {
-            try {
-              const snap = await tRef.collection(sub).get();
-              snap.forEach((d) => ops.push({ type: "delete", ref: d.ref }));
-            } catch (e) {}
+          const pbAdapter = await this._loadPocketBaseAdapter();
+          if (typeof pbAdapter.deleteTournamentBySlug === "function") {
+            await pbAdapter.deleteTournamentBySlug(cleanSlug);
+            this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+            this._bumpStats();
           }
-          try {
-            const bkpSnap = await this.db
-              .collection(FIRESTORE_BACKUP_COLLECTION)
-              .where("tournamentSlug", "==", cleanSlug)
-              .limit(100)
-              .get();
-            bkpSnap.forEach((d) => ops.push({ type: "delete", ref: d.ref }));
-          } catch (e) {}
-          ops.push({ type: "delete", ref: tRef });
-          await this._commitFirestoreOpsInChunks(ops);
         } catch (err) {
-          log.warn("Firestore deleteTournamentCompletely warning", {
-            details: { slug: cleanSlug, code: err?.code || "", message: err?.message || "" }
+          log.warn("PocketBase deleteTournamentCompletely warning", {
+            details: { slug: cleanSlug, code: err?.standardCode || err?.code || "", message: err?.message || "" }
           });
         }
       }
@@ -990,14 +911,14 @@ export const portalIndexMixin = {
   },
 
   /**
-   * Quét các giải đấu thực tế đang tồn tại trên Firestore, RTDB, cache cục bộ hoặc danh sách slug nhập tay
-   * và tự động nạp lại vào `system_config/tournaments_index` mà không làm mất giải đang có.
+   * Quét các giải đấu thực tế đang tồn tại trên PocketBase, RTDB, cache cục bộ hoặc danh sách slug nhập tay
+   * và tự động nạp lại vào danh mục giải đấu mà không làm mất giải đang có.
    */
   async recoverMissingTournamentsFromServer({ manualSlugs = [] } = {}) {
     this._requireAdmin("quét và khôi phục danh sách giải đấu");
     this.ensureFirebaseReady();
 
-    const authRead = await this._readAuthoritativeTournamentsIndex({ mergeRemoteSources: true });
+    const authRead = await this._readAuthoritativeTournamentsIndex({ mergeRemoteSources: false });
     if (this.mode === "firebase" && !authRead.anyReadOk) {
       throw new Error("Không thể kết nối máy chủ để đọc danh sách giải đấu hiện tại.");
     }
@@ -1005,31 +926,41 @@ export const portalIndexMixin = {
     const existingList = [...authRead.list];
     const existingBySlug = new Map(existingList.map((it) => [it.slug, it]));
     const discovered = new Map();
-    const scannedSources = { firestore: 0, rtdb: 0, localCache: 0, manual: 0 };
+    const scannedSources = { pocketbase: 0, rtdb: 0, localCache: 0, manual: 0 };
 
     if (this.mode === "firebase") {
-      // 1. Quét collection `tournaments` trên Firestore (luôn được phép với `allow read: if true`)
-      if (this.db) {
+      // 1. Quét danh sách giải trên PocketBase (chính)
+      if (this.isPocketBaseConfigured()) {
         try {
-          const snap = await this.db.collection(FIRESTORE_COLLECTION).get();
-          this.stats.firestoreReads += Math.max(1, snap.size || 0);
-          this._bumpStats();
-          snap.forEach((doc) => {
-            const slug = sanitizeTournamentSlug(doc.id);
-            const data = doc.data();
-            if (slug && hasValidTournamentPayload(data)) {
-              discovered.set(slug, data);
-              scannedSources.firestore++;
-            }
-          });
+          const pbRes = await this._readPocketBaseIndex();
+          if (pbRes.ok && Array.isArray(pbRes.list)) {
+            pbRes.list.forEach((item) => {
+              if (item?.slug) {
+                discovered.set(item.slug, {
+                  settings: {
+                    name: item.name,
+                    subtitle: item.subtitle,
+                    startDate: item.startDate,
+                    endDate: item.endDate,
+                    formatType: item.formatType,
+                    courseCombo: item.courseCombo,
+                    activeCourseCombos: item.activeCourseCombos,
+                    bannerThumbUrl: item.bannerThumbUrl
+                  },
+                  updatedAt: item.updatedAt
+                });
+                scannedSources.pocketbase++;
+              }
+            });
+          }
         } catch (err) {
-          log.warn("Firestore recover scan warning", {
+          log.warn("PocketBase recover scan warning", {
             details: { code: err?.code || "", message: err?.message || "" }
           });
         }
       }
 
-      // 2. Thử quét nhánh `tournaments` trên RTDB (nếu Rules cho phép Admin đọc cấp cha)
+      // 2. Quét nhánh `tournaments` trên RTDB (dự phòng)
       if (this.rtdb) {
         try {
           const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments`).get();
@@ -1078,20 +1009,19 @@ export const portalIndexMixin = {
       if (discovered.has(slug)) continue;
       if (this.mode === "firebase") {
         let payload = null;
-        if (this.rtdb) {
+        if (this.isPocketBaseConfigured()) {
+          try {
+            const pbAdapter = await this._loadPocketBaseAdapter();
+            const res = await pbAdapter.fetchPublicTournament(slug);
+            if (res?.ok && hasValidTournamentPayload(res.data)) payload = res.data;
+          } catch (e) {}
+        }
+        if (!payload && this.rtdb) {
           try {
             const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${slug}`).get();
             this.stats.rtdbEvents++;
             this._bumpStats();
             if (hasValidTournamentPayload(snap.val())) payload = snap.val();
-          } catch (e) {}
-        }
-        if (!payload && this.db) {
-          try {
-            const snap = await this.db.collection(FIRESTORE_COLLECTION).doc(slug).get();
-            this.stats.firestoreReads++;
-            this._bumpStats();
-            if (snap.exists && hasValidTournamentPayload(snap.data())) payload = snap.data();
           } catch (e) {}
         }
         if (payload) {

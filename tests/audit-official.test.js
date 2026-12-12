@@ -445,7 +445,7 @@ describe("Task P0.2 — Audit Log & Chốt Kết Quả Chính Thức", () => {
     expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(4);
   });
 
-  it("7. Firebase Rules (database.rules.json & firestore.rules) hỗ trợ audit_logs append-only và khóa OFFICIAL/ARCHIVED/DRAFT", () => {
+  it("7. Rules bảo mật (database.rules.json & PocketBase hooks/schema) hỗ trợ audit_logs append-only và khóa OFFICIAL/ARCHIVED/DRAFT", () => {
     const rtdbRaw = fs.readFileSync(path.resolve(process.cwd(), "database.rules.json"), "utf8");
     const rtdbParsed = JSON.parse(rtdbRaw);
     const rtdbRoot = rtdbParsed.rules.dragon_livescore_tournament;
@@ -456,11 +456,18 @@ describe("Task P0.2 — Audit Log & Chốt Kết Quả Chính Thức", () => {
     expect(rtdbRoot.tournaments.$slug.flights.$flightId.scores[".write"]).toContain("'OFFICIAL'");
     expect(rtdbRoot.tournaments.$slug.matches.$matchId.holes[".write"]).toContain("'ARCHIVED'");
 
-    const fsRules = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
-    expect(fsRules).toContain("match /audit_logs/{eventId}");
-    expect(fsRules).toContain("allow update, delete: if false;");
-    expect(fsRules).toContain("resultStatus == 'OFFICIAL'");
-    expect(fsRules).toContain("resultStatus == 'ARCHIVED'");
+    const pbSchema = fs.readFileSync(
+      path.resolve(process.cwd(), "pocketbase/pb_migrations/1765440000_dgl_init_schema.js"),
+      "utf8"
+    );
+    expect(pbSchema).toContain('name: "audit_logs"');
+    expect(pbSchema).toContain("updateRule: null");
+    expect(pbSchema).toContain("deleteRule: null");
+
+    const pbLib = fs.readFileSync(path.resolve(process.cwd(), "pocketbase/pb_hooks/dgl_lib.js"), "utf8");
+    expect(pbLib).toContain('resultStatus === "OFFICIAL"');
+    expect(pbLib).toContain('resultStatus === "ARCHIVED"');
+    expect(pbLib).toContain('resultStatus === "DRAFT"');
   });
 
   it("8. Escape XSS khi render Audit Log Modal UI", () => {

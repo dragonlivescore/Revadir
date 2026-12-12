@@ -430,22 +430,21 @@ export const adminToolsMixin = {
     const quickBtn = document.getElementById("btn-admin-quick-engine");
 
     const isRtdb = DataService.engine === "rtdb";
-    const isFirestore = DataService.engine === "firestore";
-    const isEco = DataService.firestoreSyncMode === "eco";
+    const isPocketBase = DataService.engine === "pocketbase";
     const st = DataService.stats;
     const lastSyncText = st.lastSyncAt ? app.formatTimestampVN(st.lastSyncAt) : "Vừa khởi tạo";
 
     if (quickBtn) {
       quickBtn.innerHTML =
         DataService.mode === "firebase"
-          ? `<span>⚡ Chuyển đổi DB (${isRtdb ? "RTDB" : "Firestore"})</span>`
+          ? `<span>⚡ Chuyển đổi DB (${isRtdb ? "RTDB" : "PocketBase"})</span>`
           : `<span>⚡ Chuyển đổi DB</span>`;
     }
 
     if (!modalBody) return;
 
-    const oppositeEngine = isRtdb ? "firestore" : "rtdb";
-    const oppositeLabel = isRtdb ? "Cloud Firestore" : "Firebase Realtime DB (RTDB)";
+    const oppositeEngine = isRtdb ? "pocketbase" : "rtdb";
+    const oppositeLabel = isRtdb ? "PocketBase (VPS Chính)" : "Firebase Realtime DB (Dự Phòng)";
 
     const overrideBannerHtml = DataService.deviceOverrideEngine
       ? `
@@ -461,7 +460,7 @@ export const adminToolsMixin = {
         ? `
           <div class="rounded-xl bg-rose-50 border border-rose-300 p-3 text-xs text-rose-900 space-y-2">
             <div class="font-black uppercase text-rose-800">⚠️ Realtime Database đang khóa quyền (Rules)</div>
-            <p class="leading-relaxed">Hệ thống vẫn giữ nguyên <strong>Cloud Firestore</strong> an toàn. Để dùng Realtime Database chuẩn bảo mật, hãy dán nội dung file <code class="font-mono font-bold">database.rules.json</code> vào <strong>Firebase Console → Realtime Database → Rules</strong>:</p>
+            <p class="leading-relaxed">Hệ thống vẫn giữ nguyên <strong>PocketBase (VPS)</strong> an toàn. Để dùng Firebase RTDB dự phòng chuẩn bảo mật, hãy dán nội dung file <code class="font-mono font-bold">database.rules.json</code> vào <strong>Firebase Console → Realtime Database → Rules</strong>:</p>
             <button type="button" onclick="App.copyRtdbRules()" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-extrabold transition">📋 Copy Rules RTDB Bảo Mật</button>
           </div>
         `
@@ -482,7 +481,7 @@ export const adminToolsMixin = {
           : `
             <div class="rounded-xl bg-amber-50 border-2 border-amber-400 p-3 space-y-2 text-xs text-amber-950">
               <div class="font-black text-amber-900">⚠️ Giải đấu này đang ở định dạng cũ (Legacy v1)</div>
-              <p class="leading-relaxed">Nâng cấp lên <strong>Sharded v2</strong> sẽ tách từng Flight ra document độc lập (chống nghẽn 36 Caddie nhập cùng lúc) và ẩn hoàn toàn mã PIN khỏi dữ liệu công khai (giữ nguyên 100% điểm số hiện tại).</p>
+              <p class="leading-relaxed">Nâng cấp lên <strong>Sharded v2</strong> sẽ tách từng Flight ra bản ghi độc lập (chống nghẽn 36+ Caddie nhập cùng lúc) và ẩn hoàn toàn mã PIN khỏi dữ liệu công khai (giữ nguyên 100% điểm số hiện tại).</p>
               <button type="button" onclick="App.upgradeCurrentTournamentToV2()" class="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black transition">
                 🛡️ Nâng Cấp Giải Này Lên Sharded v2 Ngay (Giữ 100% Điểm)
               </button>
@@ -499,6 +498,13 @@ export const adminToolsMixin = {
             ? "Caddie: Nhánh hẹp (-95% băng thông)"
             : "Admin: Realtime trực tiếp";
 
+    const pbModeLabel =
+      DataService._pbTransportMode === "edge_rest"
+        ? "Khán giả: Edge/REST (0 SSE)"
+        : DataService._pbTransportMode === "caddie_sse"
+          ? "Caddie: SSE nhánh hẹp"
+          : "Admin: SSE Realtime toàn giải";
+
     const presence = DataService.presenceStats || { supported: true, total: 0, caddie: 0, admin: 0 };
     const wsNow = typeof presence.wsTotal === "number" ? presence.wsTotal : Number(presence.total) || 0;
     const wsPeak = Math.max(
@@ -506,47 +512,36 @@ export const adminToolsMixin = {
       Number(typeof presence.wsTotal === "number" ? presence.peakWsTotal : presence.peakTotal) || 0
     );
     const restCaddieNow = Math.max(0, Number(presence.restCaddie) || 0);
+    const sseNow = Math.max(0, Number(presence.sseClients ?? presence.wsTotal) || 0);
     const presenceLineHtml =
-      DataService.mode === "firebase" && DataService.isRtdbConfigured()
+      DataService.mode === "firebase" && isRtdb && DataService.isRtdbConfigured()
         ? presence.supported
           ? `<div class="text-[11px] font-bold ${wsPeak >= 80 ? "text-rose-700" : wsPeak >= 60 ? "text-amber-800" : "text-sky-900"}">📡 WebSocket RTDB: <strong class="tabular-nums">${wsNow}/100</strong> (Đỉnh: <strong class="tabular-nums">${wsPeak}/100</strong>) • Caddie REST (0 WS): <strong>${restCaddieNow}</strong> • Admin: <strong>${presence.admin}</strong></div>`
           : `<div class="text-[11px] text-slate-600">📡 Bộ đếm kết nối RTDB: <em>cần Publish file <code>database.rules.json</code> mới</em></div>`
         : "";
 
-    const firestoreQuotaControlsHtml = isFirestore
+    const activeEngineDetailHtml = isPocketBase
       ? `
-        <div class="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] font-black uppercase tracking-wide text-emerald-900">Eco Read-Saver (Firestore Dự Phòng)</span>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${isEco ? "bg-emerald-600 text-white" : "bg-amber-500 text-white"}">
-              ${isEco ? "Siêu Tiết Kiệm (-90% Read)" : "Realtime (onSnapshot)"}
-            </span>
+        <div class="rounded-xl bg-violet-50 border border-violet-200 p-3 space-y-1.5 text-xs text-violet-950">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <strong>🚀 Đang chạy CHÍNH trên PocketBase (VPS tự chủ)</strong>
+            <span class="px-2 py-0.5 rounded-full bg-violet-600 text-white text-[10px] font-extrabold">${escapeHtml(pbModeLabel)}</span>
           </div>
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" onclick="App.setFirestoreSyncModeUI('eco')" class="px-2.5 py-2 rounded-xl text-xs font-extrabold border transition text-left ${
-              isEco ? "bg-emerald-700 text-white border-emerald-800" : "bg-white text-slate-700 border-slate-300"
-            }">
-              <div>🌱 Siêu Tiết Kiệm</div>
-              <div class="text-[10px] font-normal opacity-85">Caddie 0 read • Ẩn tab 0 read</div>
-            </button>
-            <button type="button" onclick="App.setFirestoreSyncModeUI('realtime')" class="px-2.5 py-2 rounded-xl text-xs font-extrabold border transition text-left ${
-              !isEco ? "bg-amber-500 text-slate-950 border-amber-600" : "bg-white text-slate-700 border-slate-300"
-            }">
-              <div>⚡ Realtime</div>
-              <div class="text-[10px] font-normal opacity-85">Nhảy tức thì • Tốn read hơn</div>
-            </button>
-          </div>
+          <div class="text-[11px] font-bold text-violet-900">📡 SSE Realtime: <strong class="tabular-nums">${sseNow}</strong> • Caddie: <strong>${presence.caddie || 0}</strong> • Admin: <strong>${presence.admin || 0}</strong></div>
+          <p class="text-[11px] leading-relaxed text-violet-900/90">
+            0 giới hạn kết nối đồng thời • Khán giả qua Cloudflare Edge Cache (0 SSE) • Tự động đồng bộ dự phòng ấm sang <strong>Firebase RTDB</strong> mỗi 5 phút và sẵn sàng chuyển nóng 1-click khi cần.
+          </p>
         </div>
       `
       : `
         <div class="rounded-xl bg-sky-50 border border-sky-200 p-3 space-y-1.5 text-xs text-sky-950">
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            <strong>⚡ Đang chạy chính trên Firebase RTDB</strong>
+            <strong>⚡ Đang chạy DỰ PHÒNG trên Firebase RTDB</strong>
             <span class="px-2 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-extrabold">${escapeHtml(rtdbModeLabel)}</span>
           </div>
           ${presenceLineHtml}
           <p class="text-[11px] leading-relaxed text-sky-900/90">
-            Không giới hạn lượt đọc/ngày • Khán giả qua Cloudflare Edge/REST và <strong>Caddie qua HTTP REST (0 WebSocket đồng thời!)</strong> • Chỉ máy Admin giữ WebSocket trực tiếp. <strong>Cloud Firestore</strong> luôn sẵn sàng chuyển nóng dự phòng 1-click khi cần.
+            Khán giả qua Cloudflare Edge/REST và <strong>Caddie qua HTTP REST (0 WebSocket đồng thời!)</strong> • Chỉ máy Admin giữ WebSocket trực tiếp. <strong>PocketBase (VPS)</strong> luôn sẵn sàng chuyển về chạy chính 1-click khi VPS ổn định.
           </p>
         </div>
       `;
@@ -568,7 +563,7 @@ export const adminToolsMixin = {
               <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black shrink-0">Khớp 100%</span>
             </div>`
           : standby.readinessStatus === "STANDBY_UNAVAILABLE"
-            ? `<div class="rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-[11px] text-slate-700 font-semibold">⚠️ Engine dự phòng chưa sẵn sàng trong cấu hình Firebase.</div>`
+            ? `<div class="rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-[11px] text-slate-700 font-semibold">⚠️ Engine dự phòng chưa sẵn sàng trong cấu hình.</div>`
             : `<div class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-amber-950">
                 <span>🟡 <strong>Dự phòng (${escapeHtml(standby.targetEngine.toUpperCase())}):</strong> ${standby.scoreLag > 0 ? `Lệch ~${standby.scoreLag} thao tác mới` : "Chưa kiểm chứng đồng bộ mới nhất"}</span>
                 <span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black shrink-0">Nên chép bù</span>
@@ -589,20 +584,45 @@ export const adminToolsMixin = {
           .join("")
       : "";
 
-    const canShowRollbackBtn = Boolean(report?.lastSwitchRecord || isFirestore);
+    const canShowRollbackBtn = Boolean(report?.lastSwitchRecord || isRtdb);
     const rollbackTargetLabel = report?.lastSwitchRecord?.fromEngine
       ? report.lastSwitchRecord.fromEngine.toUpperCase()
-      : "RTDB";
+      : "POCKETBASE";
+
+    const pbAuth = DataService.getPocketBaseAuthSummary?.() || { isAdmin: false, email: "" };
+    const pbAuthBoxHtml = DataService.isPocketBaseConfigured()
+      ? `<div class="rounded-xl border border-violet-200 bg-violet-50/70 p-2.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-black text-violet-950">🔑 Phiên quản trị PocketBase (VPS)</span>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${
+              pbAuth.isAdmin
+                ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                : "bg-white text-violet-700 border border-violet-200"
+            }">${pbAuth.isAdmin ? "Đã đăng nhập PB" : "Chưa đăng nhập PB"}</span>
+          </div>
+          ${
+            pbAuth.isAdmin
+              ? `<div class="text-[10px] text-violet-800 font-semibold truncate">✅ ${escapeHtml(pbAuth.email || "Admin PocketBase")}</div>`
+              : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <input id="pb-admin-email" type="email" autocomplete="username" placeholder="Email Admin/Superuser PB" value="${escapeHtml(DataService.authStatus?.email || "")}" class="px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-400" />
+                  <div class="flex gap-1.5">
+                    <input id="pb-admin-password" type="password" autocomplete="current-password" placeholder="Mật khẩu PB" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-400" />
+                    <button type="button" onclick="App.loginPocketBaseAdminUI()" class="px-2.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-extrabold shrink-0">Đăng nhập</button>
+                  </div>
+                </div>`
+          }
+        </div>`
+      : "";
 
     const html = `
       <div class="space-y-3.5">
         <div class="flex items-start justify-between gap-2">
           <div>
             <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase mb-1 ${
-              isRtdb ? "bg-sky-100 text-sky-900" : "bg-emerald-100 text-emerald-900"
+              isPocketBase ? "bg-violet-100 text-violet-900" : "bg-sky-100 text-sky-900"
             }">
-              <span class="w-2 h-2 rounded-full ${isRtdb ? "bg-sky-500" : "bg-emerald-500"} live-dot"></span>
-              <span>ĐANG CHẠY: ${isRtdb ? "FIREBASE RTDB (CHÍNH)" : "CLOUD FIRESTORE (DỰ PHÒNG)"}</span>
+              <span class="w-2 h-2 rounded-full ${isPocketBase ? "bg-violet-500" : "bg-sky-500"} live-dot"></span>
+              <span>ĐANG CHẠY: ${isPocketBase ? "POCKETBASE VPS (CHÍNH)" : "FIREBASE RTDB (DỰ PHÒNG)"}</span>
             </div>
           </div>
           <span class="text-[10px] font-bold text-slate-400">Alt+D</span>
@@ -612,9 +632,14 @@ export const adminToolsMixin = {
         ${standbyBadgeHtml}
         ${schemaStatusHtml}
         ${errorAlertHtml}
-        ${firestoreQuotaControlsHtml}
+        ${activeEngineDetailHtml}
+        ${pbAuthBoxHtml}
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center text-[11px]">
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
+            <div class="text-slate-500 font-semibold">PocketBase R / W</div>
+            <div class="font-black text-violet-900 tabular-nums text-xs">${st.pbHits || 0} / ${st.pbWrites || 0} (${st.pbSseEvents || 0} SSE)</div>
+          </div>
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
             <div class="text-slate-500 font-semibold">Peak RTDB (WS)</div>
             <div class="font-black text-slate-900 tabular-nums text-xs">${report ? `${report.connections.peakWsTotal}/${report.connections.sparkLimit}` : `${wsPeak}/100`}</div>
@@ -624,17 +649,13 @@ export const adminToolsMixin = {
             <div class="font-black text-slate-900 tabular-nums text-xs">${report ? `${escapeHtml(report.rtdbBandwidth.formattedRead)} / ${escapeHtml(report.rtdbBandwidth.formattedWritten)}` : `${st.rtdbWrites}`}</div>
           </div>
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
-            <div class="text-slate-500 font-semibold">Firestore R / W</div>
-            <div class="font-black text-slate-900 tabular-nums text-xs">${st.firestoreReads} / ${st.firestoreWrites}</div>
-          </div>
-          <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
             <div class="text-slate-500 font-semibold">Edge HIT / Rate</div>
             <div class="font-black text-emerald-700 tabular-nums text-xs">${st.edgeCacheHits || st.edgeHits || 0} • ${escapeHtml(edgeHitPctText)}</div>
           </div>
         </div>
 
         <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 flex items-center justify-between text-[11px]">
-          <span class="text-slate-500 font-semibold">Đồng bộ cuối (${st.rtdbEvents || 0} evt / ${st.rtdbRestHits || 0} REST)</span>
+          <span class="text-slate-500 font-semibold">Đồng bộ cuối (${st.pbHits || 0} PB • ${st.rtdbEvents || 0} RTDB / ${st.rtdbRestHits || 0} REST)</span>
           <span class="font-extrabold text-emerald-700 tabular-nums">${escapeHtml(lastSyncText.split(" • ")[0])}</span>
         </div>
 
@@ -649,7 +670,7 @@ export const adminToolsMixin = {
 
         <div class="space-y-2">
           <button type="button" onclick="App.switchGlobalEngine('${oppositeEngine}')" class="w-full py-3 px-4 rounded-xl ${
-            isRtdb ? "bg-emerald-600 hover:bg-emerald-700" : "bg-sky-600 hover:bg-sky-700"
+            isPocketBase ? "bg-sky-600 hover:bg-sky-700" : "bg-violet-600 hover:bg-violet-700"
           } text-white text-xs sm:text-sm font-extrabold shadow-sm transition flex items-center justify-between gap-2 text-left">
             <div>
               <div>⇄ Chuyển Toàn Hệ Thống sang ${oppositeLabel}</div>
@@ -660,7 +681,7 @@ export const adminToolsMixin = {
 
           <div class="grid grid-cols-2 gap-2">
             <button type="button" onclick="App.syncStandbyNow()" class="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition">
-              🔄 Chép dự phòng sang ${isRtdb ? "Firestore" : "RTDB"}
+              🔄 Chép dự phòng sang ${isPocketBase ? "RTDB" : "PocketBase"}
             </button>
             <button type="button" onclick="App.verifyEngineParityUI()" class="py-2 px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold transition">
               🔍 Kiểm tra khớp 2 DB
@@ -669,7 +690,7 @@ export const adminToolsMixin = {
 
           <div class="grid ${canShowRollbackBtn ? "grid-cols-3" : "grid-cols-2"} gap-2">
             <button type="button" onclick="App.switchDeviceOnlyEngine('${oppositeEngine}')" class="py-2 px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-[11px] font-bold transition">
-              📱 Thử máy này
+              📱 Thử máy này (${oppositeEngine === "rtdb" ? "RTDB" : "PB"})
             </button>
             <button type="button" onclick="App.exportEngineTelemetryReport()" class="py-2 px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-[11px] font-bold transition">
               📊 Xuất số liệu
@@ -680,50 +701,6 @@ export const adminToolsMixin = {
                 : ""
             }
           </div>
-          ${
-            DataService.isPocketBaseConfigured()
-              ? (() => {
-                  const pbAuth = DataService.getPocketBaseAuthSummary?.() || { isAdmin: false, email: "" };
-                  return `<div class="rounded-xl border border-violet-200 bg-violet-50/70 p-2.5 space-y-2 mt-1">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[11px] font-black text-violet-950">🚀 PocketBase (VPS tự chủ)</span>
-                      <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        DataService.engine === "pocketbase"
-                          ? "bg-violet-600 text-white"
-                          : pbAuth.isAdmin
-                            ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                            : "bg-white text-violet-700 border border-violet-200"
-                      }">${
-                        DataService.engine === "pocketbase"
-                          ? "ĐANG CHẠY"
-                          : pbAuth.isAdmin
-                            ? `Đã login PB`
-                            : "Chưa login PB"
-                      }</span>
-                    </div>
-                    ${
-                      pbAuth.isAdmin
-                        ? `<div class="text-[10px] text-violet-800 font-semibold truncate">🔑 ${escapeHtml(pbAuth.email || "Admin PocketBase")}</div>`
-                        : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            <input id="pb-admin-email" type="email" autocomplete="username" placeholder="Email Admin/Superuser PB" value="${escapeHtml(DataService.authStatus?.email || "")}" class="px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-400" />
-                            <div class="flex gap-1.5">
-                              <input id="pb-admin-password" type="password" autocomplete="current-password" placeholder="Mật khẩu PB" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-400" />
-                              <button type="button" onclick="App.loginPocketBaseAdminUI()" class="px-2.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-extrabold shrink-0">Đăng nhập</button>
-                            </div>
-                          </div>`
-                    }
-                    <div class="grid grid-cols-2 gap-1.5">
-                      <button type="button" onclick="App.syncToPocketBaseNow()" class="py-1.5 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-extrabold transition">
-                        ⬆️ Chép giải → PocketBase
-                      </button>
-                      <button type="button" onclick="App.switchDeviceOnlyEngine('${DataService.engine === "pocketbase" ? "rtdb" : "pocketbase"}')" class="py-1.5 px-2.5 rounded-lg bg-white hover:bg-violet-100 border border-violet-300 text-violet-900 text-[11px] font-extrabold transition">
-                        ${DataService.engine === "pocketbase" ? "↩️ Về RTDB máy này" : "📱 Thử máy này (PB)"}
-                      </button>
-                    </div>
-                  </div>`;
-                })()
-              : ""
-          }
         </div>
       </div>
     `;

@@ -1,77 +1,75 @@
 /**
- * Bộ đo lường, đối chiếu toàn vẹn dữ liệu & báo cáo vận hành hai engine RTDB (chính) / Firestore (dự phòng).
- * Module thuần túy không phụ thuộc DOM hay Firebase SDK để dùng chung cho runtime & unit test (Task P1.1).
+ * Bộ đo lường, đối chiếu toàn vẹn dữ liệu & báo cáo vận hành hai engine PocketBase VPS (chính) / Firebase RTDB (dự phòng).
+ * Module thuần túy không phụ thuộc DOM hay SDK để dùng chung cho runtime & unit test (Task P1.1).
  */
 
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 
 export const ENGINE_ROLES = Object.freeze({
-  PRIMARY: "rtdb",
-  STANDBY: "firestore"
+  PRIMARY: "pocketbase",
+  STANDBY: "rtdb"
 });
 
 export const SPARK_FREE_LIMITS = Object.freeze({
   rtdbMaxConnections: 100,
-  rtdbMonthlyBandwidthBytes: 10 * 1024 * 1024 * 1024,
-  firestoreDailyReads: 50000,
-  firestoreDailyWrites: 20000
+  rtdbMonthlyBandwidthBytes: 10 * 1024 * 1024 * 1024
 });
 
 export const ENGINE_MIRROR_MATRIX = Object.freeze([
   Object.freeze({
     domain: "tournament_public",
     label: "Điểm số & Cấu hình giải",
-    primaryEngine: "rtdb",
-    standbyEngine: "firestore",
-    syncPolicy: "realtime_plus_standby",
-    note: "Ghi chính lên RTDB; đồng bộ toàn giải & chuyển đổi nóng sang Firestore qua Sharded v2."
+    primaryEngine: "pocketbase",
+    standbyEngine: "rtdb",
+    syncPolicy: "realtime_plus_warm_mirror",
+    note: "Ghi chính nguyên tử lên PocketBase VPS; cron dự phòng ấm tự chép sang RTDB mỗi 5 phút & hỗ trợ chuyển nóng 1-click."
   }),
   Object.freeze({
     domain: "pin_vault_and_claims",
     label: "Kho mã PIN & Claims bảo mật",
-    primaryEngine: "firestore",
+    primaryEngine: "pocketbase",
     standbyEngine: "rtdb",
-    syncPolicy: "dual_sync_strict",
-    note: "PIN hash luôn đồng bộ sang cả hai DB để Caddie/Admin đổi engine tức thì không cần cấp lại PIN."
+    syncPolicy: "dual_sync_on_switch",
+    note: "PIN hash SHA-256 đồng bộ trọn vẹn giữa PocketBase & RTDB khi chép dự phòng / chuyển đổi engine."
   }),
   Object.freeze({
     domain: "audit_logs",
     label: "Nhật ký thay đổi điểm (Audit Log)",
-    primaryEngine: "rtdb",
-    standbyEngine: "firestore",
-    syncPolicy: "dual_append_only",
-    note: "Ghi append-only song song với cùng eventId vào RTDB audit_logs & Firestore subcollection audit_logs."
+    primaryEngine: "pocketbase",
+    standbyEngine: "rtdb",
+    syncPolicy: "append_only_with_merged_read",
+    note: "Ghi append-only theo eventId trên engine đang chạy và tự gộp lịch sử từ cả PocketBase + RTDB khi tra cứu."
   }),
   Object.freeze({
     domain: "server_backups",
     label: "Bản sao lưu Server (Backup)",
-    primaryEngine: "rtdb",
-    standbyEngine: "firestore",
-    syncPolicy: "dual_with_fallback_read",
-    note: "Lưu trên engine đang chạy (tự mirror khi chạy Firestore) và đọc fallback từ engine còn lại."
+    primaryEngine: "pocketbase",
+    standbyEngine: "rtdb",
+    syncPolicy: "active_write_fallback_read",
+    note: "Lưu trên engine đang chạy và tự động fallback đọc bản sao lưu từ engine còn lại."
   }),
   Object.freeze({
     domain: "portal_index",
     label: "Danh mục giải Portal công khai",
-    primaryEngine: "rtdb",
-    standbyEngine: "firestore",
-    syncPolicy: "dual_write_rtdb_edge_first",
-    note: "Edge Worker ưu tiên đọc RTDB REST (0 Firestore reads), fallback Firestore khi chưa có."
+    primaryEngine: "pocketbase",
+    standbyEngine: "rtdb",
+    syncPolicy: "edge_pb_first_rtdb_fallback",
+    note: "Cloudflare Edge Worker ưu tiên đọc PocketBase `/api/dgl/portal-index`, tự fallback sang RTDB khi cần."
   }),
   Object.freeze({
-    domain: "rtdb_control_and_presence",
-    label: "Kênh Control & Presence kết nối",
-    primaryEngine: "rtdb",
-    standbyEngine: "none",
-    syncPolicy: "rtdb_only",
-    note: "Chỉ Admin giữ WebSocket RTDB (1–5 máy); Khán giả & Caddie dùng HTTP REST (0 kết nối đồng thời)."
+    domain: "realtime_presence",
+    label: "Kênh Realtime SSE / Presence kết nối",
+    primaryEngine: "pocketbase",
+    standbyEngine: "rtdb",
+    syncPolicy: "engine_native",
+    note: "PocketBase dùng SSE hẹp cho Caddie/Admin (khán giả 0 SSE qua Edge Cache); RTDB dùng HTTP REST cho Caddie/Khán giả (0 WS)."
   })
 ]);
 
 const textEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
 /**
- * Ước lượng kích thước JSON theo byte UTF-8 để đo băng thông đọc/ghi RTDB & Firestore.
+ * Ước lượng kích thước JSON theo byte UTF-8 để đo băng thông đọc/ghi PocketBase & RTDB.
  */
 export function estimatePayloadBytes(value) {
   if (value === null || value === undefined) return 0;
@@ -293,7 +291,7 @@ export function computeTournamentParityDigest(normalized) {
 export function compareEnginePayloads(
   sourceData,
   targetData,
-  { sourceEngine = "rtdb", targetEngine = "firestore" } = {}
+  { sourceEngine = "pocketbase", targetEngine = "rtdb" } = {}
 ) {
   const sourceDigest = computeTournamentParityDigest(sourceData);
   const targetDigest = computeTournamentParityDigest(targetData);
@@ -407,10 +405,12 @@ export function buildEngineTelemetryReport(input = {}) {
   const rtdbBytesWritten = Math.max(0, Number(stats.rtdbBytesWritten) || 0);
   const rtdbTotalBytes = rtdbBytesRead + rtdbBytesWritten;
 
-  const firestoreReads = Math.max(0, Number(stats.firestoreReads) || 0);
-  const firestoreWrites = Math.max(0, Number(stats.firestoreWrites) || 0);
-  const firestoreBytesRead = Math.max(0, Number(stats.firestoreBytesRead) || 0);
-  const firestoreBytesWritten = Math.max(0, Number(stats.firestoreBytesWritten) || 0);
+  const pbHits = Math.max(0, Number(stats.pbHits) || 0);
+  const pbWrites = Math.max(0, Number(stats.pbWrites) || 0);
+  const pbSseEvents = Math.max(0, Number(stats.pbSseEvents) || 0);
+  const pbBytesRead = Math.max(0, Number(stats.pbBytesRead) || 0);
+  const pbBytesWritten = Math.max(0, Number(stats.pbBytesWritten) || 0);
+  const pbTotalBytes = pbBytesRead + pbBytesWritten;
 
   const edgeHits = Math.max(0, Number(stats.edgeHits) || 0);
   const edgeCacheHits = Math.max(0, Number(stats.edgeCacheHits) || 0);
@@ -426,6 +426,7 @@ export function buildEngineTelemetryReport(input = {}) {
   const hasWsMetrics = typeof presenceStats.wsTotal === "number";
   const currentWsTotal = hasWsMetrics ? Math.max(0, Number(presenceStats.wsTotal) || 0) : currentTotal;
   const restCaddie = Math.max(0, Number(presenceStats.restCaddie) || 0);
+  const sseClients = Math.max(0, Number(presenceStats.sseClients) || 0);
   const peakWsTotal = hasWsMetrics
     ? Math.max(currentWsTotal, Number(presenceStats.peakWsTotal) || 0)
     : peakTotal;
@@ -433,9 +434,9 @@ export function buildEngineTelemetryReport(input = {}) {
 
   const standbyConfigured = Boolean(
     mode === "firebase" &&
-      (activeEngine === "rtdb" ? input.firestoreConfigured !== false : input.rtdbConfigured !== false)
+      (activeEngine === "pocketbase" ? input.rtdbConfigured !== false : input.pocketbaseConfigured !== false)
   );
-  const targetStandbyEngine = activeEngine === "firestore" ? "rtdb" : "firestore";
+  const targetStandbyEngine = activeEngine === "rtdb" ? "pocketbase" : "rtdb";
   const readinessStatus = !standbyConfigured
     ? "STANDBY_UNAVAILABLE"
     : standbyState.inSync && Number(standbyState.scoreLag || 0) === 0
@@ -452,8 +453,8 @@ export function buildEngineTelemetryReport(input = {}) {
     primaryRole: ENGINE_ROLES.PRIMARY,
     standbyRole: ENGINE_ROLES.STANDBY,
     storageLayout: String(input.storageLayout || ""),
+    pbTransportMode: String(input.pbTransportMode || ""),
     rtdbTransportMode: String(input.rtdbTransportMode || ""),
-    firestoreSyncMode: String(input.firestoreSyncMode || "eco"),
     connections: {
       supported: presenceStats.supported !== false,
       currentTotal,
@@ -461,6 +462,7 @@ export function buildEngineTelemetryReport(input = {}) {
       currentAdmin: Math.max(0, Number(presenceStats.admin) || 0),
       currentWsTotal,
       restCaddie,
+      sseClients,
       peakTotal,
       peakCaddie,
       peakAdmin,
@@ -472,6 +474,18 @@ export function buildEngineTelemetryReport(input = {}) {
         100,
         Math.round((peakWsTotal / SPARK_FREE_LIMITS.rtdbMaxConnections) * 1000) / 10
       )
+    },
+    pocketbaseUsage: {
+      pbHits,
+      pbWrites,
+      pbSseEvents,
+      pbBytesRead,
+      pbBytesWritten,
+      pbTotalBytes,
+      sseClients,
+      formattedRead: formatBytesVN(pbBytesRead),
+      formattedWritten: formatBytesVN(pbBytesWritten),
+      formattedTotal: formatBytesVN(pbTotalBytes)
     },
     rtdbBandwidth: {
       rtdbEvents,
@@ -486,18 +500,6 @@ export function buildEngineTelemetryReport(input = {}) {
       avgBytesPerEvent: rtdbEvents > 0 ? Math.round(rtdbBytesRead / rtdbEvents) : 0,
       monthlyLimitPct:
         Math.round((rtdbTotalBytes / SPARK_FREE_LIMITS.rtdbMonthlyBandwidthBytes) * 100000) / 1000
-    },
-    firestoreUsage: {
-      firestoreReads,
-      firestoreWrites,
-      firestoreBytesRead,
-      firestoreBytesWritten,
-      formattedRead: formatBytesVN(firestoreBytesRead),
-      formattedWritten: formatBytesVN(firestoreBytesWritten),
-      readQuotaPct:
-        Math.round((firestoreReads / SPARK_FREE_LIMITS.firestoreDailyReads) * 1000) / 10,
-      writeQuotaPct:
-        Math.round((firestoreWrites / SPARK_FREE_LIMITS.firestoreDailyWrites) * 1000) / 10
     },
     edgeCache: {
       edgeHits,

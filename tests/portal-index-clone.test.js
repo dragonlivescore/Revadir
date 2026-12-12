@@ -16,9 +16,10 @@ function createMemoryStorage() {
   };
 }
 
-function createFakePortalBackend({ failRtdbRead = false, failFsRead = false, denyRtdbTournamentsRoot = false } = {}) {
+function createFakePortalBackend({ failRtdbRead = false, failPbRead = false, denyRtdbTournamentsRoot = false } = {}) {
   const rtdbTree = {};
-  const fsDocs = new Map();
+  const pbTournaments = new Map();
+  let pbIndexItems = [];
 
   const deepGet = (obj, path) => {
     const parts = String(path || "").split("/").filter(Boolean);
@@ -67,72 +68,80 @@ function createFakePortalBackend({ failRtdbRead = false, failFsRead = false, den
     })
   });
 
-  const makeDocRef = (docPath) => ({
-    path: docPath,
-    id: docPath.split("/").pop(),
-    get: vi.fn(async () => {
-      if (failFsRead) throw new Error("FIRESTORE_READ_FAILED");
-      const exists = fsDocs.has(docPath);
+  const pbAdapter = {
+    fetchPortalIndex: vi.fn(async () => {
+      if (failPbRead) throw new Error("POCKETBASE_READ_FAILED");
+      const fromMap = Array.from(pbTournaments.entries()).map(([slug, data]) => ({
+        slug,
+        name: data?.settings?.name || slug,
+        subtitle: data?.settings?.subtitle || "Dragon Golf Links",
+        formatType: data?.settings?.formatType || "stroke_net",
+        courseCombo: data?.settings?.courseCombo || "AB",
+        isPublicOnPortal: Boolean(data?.isPublicOnPortal),
+        updatedAt: Number(data?.updatedAt) || 1700000001000
+      }));
+      const bySlug = new Map();
+      pbIndexItems.forEach((it) => bySlug.set(it.slug, JSON.parse(JSON.stringify(it))));
+      fromMap.forEach((it) => {
+        if (!bySlug.has(it.slug)) bySlug.set(it.slug, it);
+      });
+      const list = Array.from(bySlug.values());
       return {
-        id: docPath.split("/").pop(),
-        exists,
-        data: () => (exists ? JSON.parse(JSON.stringify(fsDocs.get(docPath))) : undefined)
+        ok: true,
+        tournaments: list,
+        updatedAt: list.reduce((m, it) => Math.max(m, Number(it.updatedAt) || 0), 0)
       };
     }),
-    set: vi.fn(async (data) => {
-      fsDocs.set(docPath, JSON.parse(JSON.stringify(data)));
-    }),
-    delete: vi.fn(async () => {
-      fsDocs.delete(docPath);
-    }),
-    collection: (sub) => makeColRef(`${docPath}/${sub}`)
-  });
-
-  const makeColRef = (colPath) => ({
-    path: colPath,
-    doc: (id) => makeDocRef(`${colPath}/${id}`),
-    where: () => ({ limit: () => ({ get: async () => ({ size: 0, forEach: () => {} }) }) }),
-    get: vi.fn(async () => {
-      if (failFsRead) throw new Error("FIRESTORE_READ_FAILED");
-      const prefix = `${colPath}/`;
-      const matches = [];
-      for (const [k, v] of fsDocs.entries()) {
-        if (k.startsWith(prefix) && !k.slice(prefix.length).includes("/")) {
-          const id = k.slice(prefix.length);
-          matches.push({
-            id,
-            ref: makeDocRef(k),
-            data: () => JSON.parse(JSON.stringify(v))
-          });
-        }
+    fetchPublicTournament: vi.fn(async (slug) => {
+      if (failPbRead) throw new Error("POCKETBASE_READ_FAILED");
+      const found = pbTournaments.get(slug);
+      if (!found) {
+        const err = new Error("Not found");
+        err.cause = { status: 404 };
+        throw err;
       }
-      return {
-        size: matches.length,
-        forEach: (cb) => matches.forEach(cb)
-      };
+      return { ok: true, serverTime: Date.now(), data: JSON.parse(JSON.stringify(found)) };
+    }),
+    syncTournamentAdmin: vi.fn(async (body) => {
+      const slug = body.slug;
+      const existing = pbTournaments.get(slug) || {};
+      pbTournaments.set(slug, {
+        ...existing,
+        pbId: `pb_${slug}`,
+        settings: body.settings || existing.settings || {},
+        flights: body.flights || existing.flights || [],
+        matches: body.matches || existing.matches || [],
+        updatedAt: Date.now()
+      });
+      return { ok: true, pbId: `pb_${slug}` };
+    }),
+    updateTournamentPortalMeta: vi.fn(async (slug, patch) => {
+      const existing = pbTournaments.get(slug) || { settings: { name: slug } };
+      pbTournaments.set(slug, {
+        ...existing,
+        isPublicOnPortal:
+          typeof patch?.isPublicOnPortal === "boolean" ? patch.isPublicOnPortal : existing.isPublicOnPortal,
+        updatedAt: Date.now()
+      });
+      return { ok: true };
     })
-  });
-
-  const db = {
-    collection: (name) => makeColRef(name),
-    batch: () => {
-      const ops = [];
-      return {
-        set: (ref, data) => ops.push(() => ref.set(data)),
-        update: (ref, data) => ops.push(() => ref.set(data)),
-        delete: (ref) => ops.push(() => ref.delete()),
-        commit: async () => {
-          for (const fn of ops) await fn();
-        }
-      };
-    }
   };
 
   const rtdb = {
     ref: (path) => makeRtdbRef(path)
   };
 
-  return { rtdbTree, fsDocs, db, rtdb, deepSet, deepGet };
+  return {
+    rtdbTree,
+    pbTournaments,
+    setPbIndex: (items) => {
+      pbIndexItems = JSON.parse(JSON.stringify(items || []));
+    },
+    pbAdapter,
+    rtdb,
+    deepSet,
+    deepGet
+  };
 }
 
 function makeSampleTournament(name, { withScores = false } = {}) {
@@ -174,10 +183,17 @@ describe("Portal Index protection, true Clone & Recovery", () => {
   const origLocalStorage = globalThis.localStorage;
   const origWindow = globalThis.window;
 
+  let origLoadPbAdapter;
+
   beforeEach(() => {
+    origLoadPbAdapter = DataService._loadPocketBaseAdapter;
     memStorage = createMemoryStorage();
     globalThis.localStorage = memStorage;
     globalThis.window = {
+      APP_CONFIG: {
+        defaultEngine: "pocketbase",
+        pocketbaseUrl: "https://api.dragonlivescore.com"
+      },
       FIREBASE_CONFIG: {
         apiKey: "test-api-key-123456",
         projectId: "test-project",
@@ -201,6 +217,7 @@ describe("Portal Index protection, true Clone & Recovery", () => {
   });
 
   afterEach(() => {
+    DataService._loadPocketBaseAdapter = origLoadPbAdapter;
     globalThis.localStorage = origLocalStorage;
     globalThis.window = origWindow;
     vi.restoreAllMocks();
@@ -208,7 +225,7 @@ describe("Portal Index protection, true Clone & Recovery", () => {
 
   it("KHÔNG xóa giải cũ khi createTournamentDocument được truyền mảng rỗng [] từ UI", async () => {
     const backend = createFakePortalBackend();
-    DataService.db = backend.db;
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.rtdb = backend.rtdb;
 
     const existingIndex = {
@@ -220,7 +237,7 @@ describe("Portal Index protection, true Clone & Recovery", () => {
       ]
     };
     backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/system_config/tournaments_index", existingIndex);
-    backend.fsDocs.set("system_config/tournaments_index", existingIndex);
+    backend.setPbIndex(existingIndex.items);
 
     const newT = makeSampleTournament("Giải Mới 3");
     // Giả lập bug cũ: UI truyền mảng rỗng [] (hoặc danh sách thiếu giải ẩn)
@@ -235,7 +252,7 @@ describe("Portal Index protection, true Clone & Recovery", () => {
 
   it("KHÔNG xóa giải cũ khi upsertTournamentIndexEntry chạy sau F5 (currentIndexList = [])", async () => {
     const backend = createFakePortalBackend();
-    DataService.db = backend.db;
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.rtdb = backend.rtdb;
 
     const existingIndex = {
@@ -247,7 +264,7 @@ describe("Portal Index protection, true Clone & Recovery", () => {
       ]
     };
     backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/system_config/tournaments_index", existingIndex);
-    backend.fsDocs.set("system_config/tournaments_index", existingIndex);
+    backend.setPbIndex(existingIndex.items);
 
     // Giả lập mở thẳng /giai-a sau khi F5 rồi bấm Lưu cấu hình với state.tournamentsIndex = []
     const updated = await DataService.upsertTournamentIndexEntry("giai-a", { name: "Giải A (Đã sửa)" }, []);
@@ -255,9 +272,9 @@ describe("Portal Index protection, true Clone & Recovery", () => {
     expect(updated.find((i) => i.slug === "giai-a").name).toBe("Giải A (Đã sửa)");
   });
 
-  it("KHÔNG ghi đè tournaments_index khi cả RTDB và Firestore đều đọc lỗi", async () => {
-    const backend = createFakePortalBackend({ failRtdbRead: true, failFsRead: true });
-    DataService.db = backend.db;
+  it("KHÔNG ghi đè tournaments_index khi cả PocketBase và RTDB đều đọc lỗi", async () => {
+    const backend = createFakePortalBackend({ failRtdbRead: true, failPbRead: true });
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.rtdb = backend.rtdb;
 
     // 1. loadTournamentsIndex({ seedIctIfFirstTime: true }) KHÔNG được tự seed ghi đè
@@ -270,28 +287,26 @@ describe("Portal Index protection, true Clone & Recovery", () => {
     ).rejects.toThrow(/bảo vệ các giải đấu cũ/i);
   });
 
-  it("Fallback sang Firestore khi RTDB bị rỗng { initialized: true } mà Firestore vẫn còn danh sách giải", async () => {
+  it("Fallback sang PocketBase khi RTDB bị rỗng { initialized: true } mà PocketBase vẫn còn danh sách giải", async () => {
     const backend = createFakePortalBackend();
-    DataService.db = backend.db;
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.rtdb = backend.rtdb;
 
     backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/system_config/tournaments_index", {
       initialized: true,
       updatedAt: 1700000001000
     });
-    backend.fsDocs.set("system_config/tournaments_index", {
-      initialized: true,
-      updatedAt: 1700000001000,
-      items: [{ slug: "giai-fs-con", name: "Giải Còn Trên Firestore", isPublicOnPortal: false, updatedAt: 1700000001000 }]
-    });
+    backend.setPbIndex([
+      { slug: "giai-pb-con", name: "Giải Còn Trên PocketBase", isPublicOnPortal: false, updatedAt: 1700000001000 }
+    ]);
 
     const list = await DataService.loadTournamentsIndex({ seedIctIfFirstTime: true, forceServer: true });
-    expect(list.map((i) => i.slug)).toEqual(["giai-fs-con"]);
+    expect(list.map((i) => i.slug)).toEqual(["giai-pb-con"]);
   });
 
   it("cloneTournamentDocument tạo giải mới độc lập, giữ nguyên 100% giải gốc và xóa trắng điểm khi copy roster", async () => {
     const backend = createFakePortalBackend();
-    DataService.db = backend.db;
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.rtdb = backend.rtdb;
 
     const source = makeSampleTournament("Giải Gốc 2026", { withScores: true });
@@ -302,7 +317,7 @@ describe("Portal Index protection, true Clone & Recovery", () => {
       items: [{ slug: "giai-goc", name: "Giải Gốc 2026", isPublicOnPortal: false, updatedAt: 1700000001000 }]
     };
     backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/system_config/tournaments_index", initialIndex);
-    backend.fsDocs.set("system_config/tournaments_index", initialIndex);
+    backend.setPbIndex(initialIndex.items);
 
     // Clone CÓ giữ danh sách Flight nhưng xóa trắng điểm số
     const cloned = await DataService.cloneTournamentDocument("giai-goc", "giai-ban-sao", {
@@ -332,9 +347,9 @@ describe("Portal Index protection, true Clone & Recovery", () => {
     ).rejects.toThrow(/khác đường dẫn/i);
   });
 
-  it("recoverMissingTournamentsFromServer khôi phục các giải bị ẩn từ Firestore, cache local và slug nhập tay", async () => {
+  it("recoverMissingTournamentsFromServer khôi phục các giải bị ẩn từ PocketBase, cache local và slug nhập tay", async () => {
     const backend = createFakePortalBackend({ denyRtdbTournamentsRoot: true });
-    DataService.db = backend.db;
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.rtdb = backend.rtdb;
 
     // tournaments_index hiện chỉ còn 1 giải mới do bị lỗi ghi đè trước đó
@@ -344,10 +359,12 @@ describe("Portal Index protection, true Clone & Recovery", () => {
       items: [{ slug: "giai-moi", name: "Giải Mới", isPublicOnPortal: false, updatedAt: 1700000005000 }]
     };
     backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/system_config/tournaments_index", brokenIndex);
-    backend.fsDocs.set("system_config/tournaments_index", brokenIndex);
+    backend.setPbIndex(brokenIndex.items);
 
-    // Giải cũ 1 vẫn còn trên Firestore
-    backend.fsDocs.set("tournaments/giai-cu-firestore", makeSampleTournament("Giải Cũ Trên Firestore"));
+    // Giải cũ 1 vẫn còn trên PocketBase (tạo trước thời điểm index bị ghi đè)
+    const oldPbTournament = makeSampleTournament("Giải Cũ Trên PocketBase");
+    oldPbTournament.updatedAt = 1700000001000;
+    backend.pbTournaments.set("giai-cu-pocketbase", oldPbTournament);
     // Giải cũ 2 chỉ còn trên RTDB (và trình duyệt từng mở cache)
     backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/tournaments/giai-cu-cache", makeSampleTournament("Giải Cũ Trong Cache"));
     memStorage.setItem("dragon_ls_cache_giai-cu-cache", JSON.stringify(makeSampleTournament("Giải Cũ Trong Cache")));
@@ -358,13 +375,13 @@ describe("Portal Index protection, true Clone & Recovery", () => {
 
     expect(res.recovered.map((r) => r.slug).sort()).toEqual([
       "giai-cu-cache",
-      "giai-cu-firestore",
-      "giai-cu-nhap-tay"
+      "giai-cu-nhap-tay",
+      "giai-cu-pocketbase"
     ]);
     expect(res.indexList.map((i) => i.slug).sort()).toEqual([
       "giai-cu-cache",
-      "giai-cu-firestore",
       "giai-cu-nhap-tay",
+      "giai-cu-pocketbase",
       "giai-moi"
     ]);
   });

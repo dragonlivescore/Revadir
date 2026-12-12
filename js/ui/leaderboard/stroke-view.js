@@ -5,8 +5,7 @@
 import { getCourseData } from "../../config/courses.js";
 import {
   StrokePlayEngine,
-  TOURNAMENT_FORMATS,
-  MAX_SCORE_CAP_OPTIONS
+  TOURNAMENT_FORMATS
 } from "../../engines/stroke-play-engine.js";
 import {
   DataService,
@@ -89,7 +88,6 @@ export const strokeViewMixin = {
     const usedCombos = ev.usedCourseCombos || [ev.course.id];
     const isMultiCourse = usedCombos.length > 1;
     const fmtMeta = TOURNAMENT_FORMATS.find((f) => f.id === settings.formatType) || TOURNAMENT_FORMATS[0];
-    const capMeta = MAX_SCORE_CAP_OPTIONS.find((c) => c.id === settings.maxScoreCap) || MAX_SCORE_CAP_OPTIONS[0];
     const tournamentLogoUrls = normalizeTournamentLogoUrls(
       settings.tournamentLogoUrls,
       settings.tournamentLogoUrl
@@ -228,10 +226,6 @@ export const strokeViewMixin = {
       ];
 
       const cbShort = settings.countbackRule === "18_to_1" ? "Countback: 18→1" : "Countback: 9-6-3-1";
-      const capShort =
-        settings.formatType === "stroke_stableford"
-          ? "Stableford Points"
-          : `Trần hố: ${capMeta.label.split("(")[0].trim()}`;
       const resultStatus = normalizeResultStatus(settings.resultStatus, "LIVE");
       const resultStatusBadgeHtml =
         resultStatus !== "LIVE"
@@ -302,12 +296,12 @@ export const strokeViewMixin = {
                   .map(
                     (card) => `
                       <div class="min-w-0 rounded-2xl border p-2.5 sm:p-3.5 backdrop-blur-md ${card.accent}">
-                        <div class="text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider opacity-95 truncate">${escapeHtml(card.eyebrow)}</div>
-                        <div class="flex items-center gap-2.5 mt-1.5 min-w-0">
+                        <div class="text-[10px] sm:text-[11px] leading-relaxed pt-0.5 font-black uppercase tracking-wider opacity-95 truncate">${escapeHtml(card.eyebrow)}</div>
+                        <div class="flex items-center gap-2.5 mt-1 min-w-0">
                           ${card.logoUrl ? renderClubLogoImgHTML({ name: card.clubName, logoUrl: card.logoUrl }, "h-10 w-auto max-w-[58px] sm:h-11 sm:max-w-[66px]", { onDark: true }) : ""}
-                          <div class="text-sm sm:text-base font-black text-white truncate">${escapeHtml(card.clubName)}</div>
+                          <div class="text-sm sm:text-base leading-normal pt-0.5 font-black text-white truncate">${escapeHtml(card.clubName)}</div>
                         </div>
-                        <div class="flex items-center justify-between gap-1.5 mt-1.5 text-[11px] sm:text-xs">
+                        <div class="flex items-center justify-between gap-1.5 mt-1 text-[11px] sm:text-xs leading-normal">
                           <span class="font-black text-amber-300 tabular-nums truncate">${escapeHtml(card.metric)}</span>
                           <span class="text-[10px] sm:text-[11px] text-slate-300 font-semibold shrink-0">${escapeHtml(card.subText)}</span>
                         </div>
@@ -330,20 +324,20 @@ export const strokeViewMixin = {
                 if (!card.golfer) {
                   return `
                     <div class="${oddLastCls} min-w-0 rounded-xl sm:rounded-2xl border border-white/10 bg-white/5 px-2.5 py-1.5 sm:p-3.5 backdrop-blur-md">
-                      <div class="text-[9px] sm:text-[10px] leading-tight font-black uppercase tracking-wide text-slate-300 truncate">${eyebrowHtml}</div>
-                      <div class="text-[11px] sm:text-sm font-bold text-slate-400 mt-0.5 sm:mt-1.5">Chưa có điểm</div>
+                      <div class="text-[10px] sm:text-[11px] leading-relaxed pt-0.5 font-black uppercase tracking-wide text-slate-300 truncate">${eyebrowHtml}</div>
+                      <div class="text-[11px] sm:text-sm font-bold text-slate-400 mt-0.5 sm:mt-1 leading-normal">Chưa có điểm</div>
                     </div>
                   `;
                 }
                 const cardClub = resolveGolferClubInfo(card.golfer, clubMap);
                 return `
                   <div onclick="App.openGolferScorecard('${escapeJsStr(card.golfer.id)}')" class="${oddLastCls} cursor-pointer min-w-0 rounded-xl sm:rounded-2xl border px-2.5 py-1.5 sm:p-3.5 backdrop-blur-md transition hover:brightness-110 ${card.accent}">
-                    <div class="text-[9px] sm:text-[10px] leading-tight font-black uppercase tracking-wide opacity-90 truncate">${eyebrowHtml}</div>
+                    <div class="text-[10px] sm:text-[11px] leading-relaxed pt-0.5 font-black uppercase tracking-wide opacity-90 truncate">${eyebrowHtml}</div>
                     <div class="flex items-center gap-1.5 sm:gap-2 mt-0.5 sm:mt-1 min-w-0">
                       ${renderClubLogoImgHTML(cardClub, "h-4 sm:h-6 w-auto max-w-[24px] sm:max-w-[36px]", { onDark: true })}
-                      <div class="text-[11.5px] sm:text-base font-black text-white leading-tight truncate">${escapeHtml(card.golfer.name)}</div>
+                      <div class="text-[11.5px] sm:text-base font-black text-white leading-normal pt-0.5 truncate">${escapeHtml(card.golfer.name)}</div>
                     </div>
-                    <div class="flex items-center justify-between gap-1 sm:gap-1.5 mt-0.5 sm:mt-1.5 text-[10.5px] sm:text-xs leading-tight">
+                    <div class="flex items-center justify-between gap-1 sm:gap-1.5 mt-0.5 sm:mt-1 text-[10.5px] sm:text-xs leading-normal">
                       <span class="font-black text-amber-300 tabular-nums truncate">${escapeHtml(card.metric)}</span>
                       <span class="text-[9.5px] sm:text-[11px] text-slate-300 font-semibold shrink-0">${isMultiCourse ? `Sân ${escapeHtml(card.golfer.courseCombo)} • ` : ""}${escapeHtml(card.golfer.thruLabel)}</span>
                     </div>
@@ -357,7 +351,6 @@ export const strokeViewMixin = {
       const opBadgesNoStatusHtml = `
         <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">${escapeHtml(coursesHeaderBadge)}</span>
         <span class="px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-400/30">🏅 ${escapeHtml(fmtMeta.shortLabel)}</span>
-        <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(capShort)}</span>
         <span class="hidden sm:inline px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">${escapeHtml(cbShort)}</span>
       `;
       const opBadgesHtml = `
@@ -823,7 +816,8 @@ export const strokeViewMixin = {
     // Ẩn cột "Bảng" khi đang xem riêng 1 bảng đấu; tô nổi cột đang dùng để xếp hạng
     const isDivisionTab = activeTab !== "gross" && activeTab !== "net_all";
     const sortCol = activeTab === "gross" ? "gross" : "net";
-    const useRawNet = activeTab === "net_all" && settings.formatType !== "stroke_stableford";
+    // Cắt âm chỉ áp dụng và hiển thị ở tab bảng cá nhân; Best Gross & Best Net hiển thị Net thực tế không cắt âm
+    const useRawNet = !isDivisionTab && settings.formatType !== "stroke_stableford";
     const rowViewOpts = { hideDivision: isDivisionTab, sortCol, useRawNet };
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
@@ -1193,16 +1187,7 @@ export const strokeViewMixin = {
 
     let grossHtml = `<span class="text-slate-300">-</span>`;
     if (g.played > 0) {
-      if (g.isGrossCapped) {
-        grossHtml = `
-          <div class="leading-tight tabular-nums">
-            <span class="font-black text-slate-900 tv-section-title">${g.rawGrossTotal}</span>
-            <span class="block text-[10px] font-bold text-amber-700" title="Gross điều chỉnh theo trần hố: ${g.adjustedGrossTotal}">Trần: ${g.adjustedGrossTotal}</span>
-          </div>
-        `;
-      } else {
-        grossHtml = `<span class="font-extrabold text-slate-900 tv-section-title tabular-nums">${g.rawGrossTotal}</span>`;
-      }
+      grossHtml = `<span class="font-extrabold text-slate-900 tv-section-title tabular-nums">${g.rawGrossTotal}</span>`;
     }
 
     const toParCls = formatToParColorClass(g.grossToPar, g.played);

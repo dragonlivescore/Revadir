@@ -27,7 +27,8 @@ function createMemoryStorage() {
 function createFakeDualBackend() {
   const rtdbTree = {};
   const listeners = new Map();
-  const fsDocs = new Map();
+  const pbTournaments = new Map();
+  const pbBackups = [];
 
   const deepGet = (obj, path) => {
     const parts = String(path || "").split("/").filter(Boolean);
@@ -105,101 +106,87 @@ function createFakeDualBackend() {
     }
   });
 
-  const makeFsDocRef = (docPath) => ({
-    path: docPath,
-    id: docPath.split("/").pop(),
-    collection: (sub) => makeFsColRef(`${docPath}/${sub}`),
-    get: vi.fn(async () => {
-      const data = fsDocs.get(docPath);
-      return {
-        exists: data !== undefined,
-        id: docPath.split("/").pop(),
-        data: () => (data !== undefined ? JSON.parse(JSON.stringify(data)) : undefined)
-      };
-    }),
-    set: vi.fn(async (data) => {
-      fsDocs.set(docPath, JSON.parse(JSON.stringify(data)));
-    }),
-    update: vi.fn(async (patch) => {
-      const prev = fsDocs.get(docPath) || {};
-      const next = JSON.parse(JSON.stringify(prev));
-      Object.entries(patch || {}).forEach(([k, v]) => {
-        const parts = String(k).split(".");
-        let cur = next;
-        for (let i = 0; i < parts.length - 1; i++) {
-          if (!cur[parts[i]] || typeof cur[parts[i]] !== "object") cur[parts[i]] = {};
-          cur = cur[parts[i]];
-        }
-        const leaf = parts[parts.length - 1];
-        if (v === undefined || (v && typeof v === "object" && v.isDelete)) {
-          delete cur[leaf];
-        } else {
-          cur[leaf] = JSON.parse(JSON.stringify(v));
-        }
-      });
-      fsDocs.set(docPath, next);
-    }),
-    delete: vi.fn(async () => {
-      fsDocs.delete(docPath);
-    }),
-    onSnapshot: vi.fn(() => () => {})
-  });
-
-  const makeFsColRef = (colPath) => ({
-    path: colPath,
-    doc: (id) => makeFsDocRef(`${colPath}/${id}`),
-    add: vi.fn(async (data) => {
-      const id = `doc_${fsDocs.size + 1}`;
-      fsDocs.set(`${colPath}/${id}`, JSON.parse(JSON.stringify(data)));
-      return { id };
-    }),
-    get: vi.fn(async () => {
-      const prefix = `${colPath}/`;
-      const items = [];
-      for (const [k, v] of fsDocs.entries()) {
-        if (!k.startsWith(prefix)) continue;
-        const rest = k.slice(prefix.length);
-        if (rest.includes("/")) continue;
-        items.push({ id: rest, ref: makeFsDocRef(k), data: () => JSON.parse(JSON.stringify(v)) });
+  const pbAdapter = {
+    fetchPublicTournament: vi.fn(async (slug) => {
+      const found = pbTournaments.get(slug);
+      if (!found) {
+        const err = new Error("Not found");
+        err.cause = { status: 404 };
+        throw err;
       }
       return {
-        size: items.length,
-        forEach: (fn) => items.forEach(fn)
+        ok: true,
+        serverTime: Date.now(),
+        data: JSON.parse(JSON.stringify(found))
       };
     }),
-    where: () => ({
-      get: async () => makeFsColRef(colPath).get()
+    syncTournamentAdmin: vi.fn(async (body) => {
+      const slug = body.slug;
+      const existing = pbTournaments.get(slug) || {};
+      const flightsObj = {};
+      if (Array.isArray(body.flights)) {
+        body.flights.forEach((f) => {
+          if (f && f.id) flightsObj[f.id] = JSON.parse(JSON.stringify(f));
+        });
+      } else if (body.flights && typeof body.flights === "object") {
+        Object.assign(flightsObj, JSON.parse(JSON.stringify(body.flights)));
+      }
+      const matchesObj = {};
+      if (Array.isArray(body.matches)) {
+        body.matches.forEach((m) => {
+          if (m && m.id) matchesObj[m.id] = JSON.parse(JSON.stringify(m));
+        });
+      } else if (body.matches && typeof body.matches === "object") {
+        Object.assign(matchesObj, JSON.parse(JSON.stringify(body.matches)));
+      }
+      pbTournaments.set(slug, {
+        pbId: existing.pbId || `pb_${slug}`,
+        schemaVersion: 6,
+        storageLayout: "sharded_v2",
+        settings: JSON.parse(JSON.stringify(body.settings || existing.settings || {})),
+        flights: body.flights !== undefined ? flightsObj : existing.flights || {},
+        matches: body.matches !== undefined ? matchesObj : existing.matches || {},
+        updatedAt: Date.now()
+      });
+      return { ok: true, pbId: `pb_${slug}` };
     }),
-    orderBy: () => ({
-      limit: () => makeFsColRef(colPath)
+    writeFlightHole: vi.fn(async ({ slug, flightId, holeKey, playerStrokeMap }) => {
+      const doc = pbTournaments.get(slug);
+      if (doc && doc.flights && doc.flights[flightId]) {
+        const fl = doc.flights[flightId];
+        if (!fl.scores) fl.scores = {};
+        Object.entries(playerStrokeMap || {}).forEach(([pid, stroke]) => {
+          if (!fl.scores[pid]) fl.scores[pid] = {};
+          if (stroke === null) delete fl.scores[pid][String(holeKey)];
+          else fl.scores[pid][String(holeKey)] = stroke;
+        });
+        fl.updatedAt = Date.now();
+        doc.updatedAt = Date.now();
+      }
+      return { ok: true, rev: 2 };
     }),
-    onSnapshot: vi.fn(() => () => {})
-  });
-
-  const db = {
-    collection: (name) => makeFsColRef(name),
-    batch: () => {
-      const queued = [];
-      return {
-        set: (ref, data) => queued.push({ type: "set", ref, data }),
-        update: (ref, data) => queued.push({ type: "update", ref, data }),
-        delete: (ref) => queued.push({ type: "delete", ref }),
-        commit: async () => {
-          for (const op of queued) {
-            if (op.type === "set") await op.ref.set(op.data);
-            else if (op.type === "update") await op.ref.update(op.data);
-            else if (op.type === "delete") await op.ref.delete();
-          }
-        }
-      };
-    }
+    writeMatchHole: vi.fn(async () => ({ ok: true, rev: 2 })),
+    listBackups: vi.fn(async (slug) => ({
+      items: pbBackups.filter((b) => b.slug === slug)
+    })),
+    createBackup: vi.fn(async (payload) => {
+      const row = { id: `pb_bkp_${pbBackups.length + 1}`, ...JSON.parse(JSON.stringify(payload)) };
+      pbBackups.push(row);
+      return row;
+    }),
+    subscribeTournamentAdmin: vi.fn(async () => () => {}),
+    subscribeEntityCaddie: vi.fn(async () => () => {}),
+    unsubscribeAll: vi.fn(async () => {}),
+    heartbeatPresence: vi.fn(async () => ({ ok: true })),
+    listPresence: vi.fn(async () => ({ items: [] })),
+    appendAuditLog: vi.fn(async () => ({ ok: true }))
   };
 
   const rtdb = {
     ref: (path) => makeRtdbRef(path)
   };
 
-  return { rtdb, db, rtdbTree, fsDocs };
+  return { rtdb, pbAdapter, rtdbTree, pbTournaments, pbBackups };
 }
 
 function makeStrokePayload(scoresA = { "1": 4, "2": 5 }) {
@@ -207,7 +194,7 @@ function makeStrokePayload(scoresA = { "1": 4, "2": 5 }) {
     schemaVersion: 6,
     storageLayout: "sharded_v2",
     settings: {
-      name: "Giải Chuẩn P1.1",
+      name: "Giải Chuẩn PocketBase-RTDB",
       formatType: "stroke_net",
       courseCombo: "AB",
       activeCourseCombos: ["AB"],
@@ -232,13 +219,19 @@ function makeStrokePayload(scoresA = { "1": 4, "2": 5 }) {
   };
 }
 
-describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng chuyển đổi tức thì", () => {
+describe("Kiến trúc PocketBase (CHÍNH) ⇄ Firebase RTDB (DỰ PHÒNG) chuyển đổi tức thì", () => {
   let backend;
+  let origLoadPbAdapter;
 
   beforeEach(() => {
+    origLoadPbAdapter = DataService._loadPocketBaseAdapter;
     vi.stubGlobal("localStorage", createMemoryStorage());
     vi.stubGlobal("navigator", { onLine: true });
     vi.stubGlobal("window", {
+      APP_CONFIG: {
+        defaultEngine: "pocketbase",
+        pocketbaseUrl: "https://api.dragonlivescore.com"
+      },
       FIREBASE_CONFIG: {
         apiKey: "AIzaSyTestKey123456",
         projectId: "dragon-livescore",
@@ -258,24 +251,30 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
 
     backend = createFakeDualBackend();
     DataService.disconnectTournament();
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
     DataService.mode = "firebase";
-    DataService.engine = "rtdb";
-    DataService.globalEngine = "rtdb";
+    DataService.engine = "pocketbase";
+    DataService.globalEngine = "pocketbase";
     DataService.storageLayout = "sharded_v2";
     DataService.tournamentSlug = "test-p11";
     DataService.rtdbPath = "dragon_livescore_tournament";
     DataService.rtdb = backend.rtdb;
-    DataService.db = backend.db;
     DataService.rtdbRef = backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11");
     DataService.rtdbControlRef = backend.rtdb.ref("dragon_livescore_tournament/control/test-p11");
     DataService.rtdbBackupRef = backend.rtdb.ref("dragon_livescore_tournament/backups/test-p11");
-    DataService.docRef = backend.db.collection("tournaments").doc("test-p11");
-    DataService.clientContext = { view: "admin", tvMode: false, adminUnlocked: true, caddieEntityType: "", caddieEntityId: "" };
+    DataService.clientContext = {
+      view: "admin",
+      tvMode: false,
+      adminUnlocked: true,
+      caddieEntityType: "",
+      caddieEntityId: ""
+    };
     DataService.onAutoFailover = null;
   });
 
   afterEach(() => {
     DataService.disconnectTournament();
+    DataService._loadPocketBaseAdapter = origLoadPbAdapter;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -283,7 +282,7 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
   it("1. computeTournamentParityDigest & compareEnginePayloads phát hiện khớp 100% hoặc sai lệch điểm/khóa", () => {
     const baseA = DataService.normalizeTournament(makeStrokePayload({ "1": 4, "2": 5 }));
     const baseB = DataService.normalizeTournament(makeStrokePayload({ "1": 4, "2": 5 }));
-    const same = compareEnginePayloads(baseA, baseB, { sourceEngine: "rtdb", targetEngine: "firestore" });
+    const same = compareEnginePayloads(baseA, baseB, { sourceEngine: "pocketbase", targetEngine: "rtdb" });
     expect(same.inSync).toBe(true);
     expect(same.scoreLag).toBe(0);
     expect(same.sourceDigest.checksum).toBe(same.targetDigest.checksum);
@@ -291,7 +290,7 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
 
     const laggingB = DataService.normalizeTournament(makeStrokePayload({ "1": 4 }));
     laggingB.settings.scoringLocked = true;
-    const diff = compareEnginePayloads(baseA, laggingB, { sourceEngine: "rtdb", targetEngine: "firestore" });
+    const diff = compareEnginePayloads(baseA, laggingB, { sourceEngine: "pocketbase", targetEngine: "rtdb" });
     expect(diff.inSync).toBe(false);
     expect(diff.scoreLag).toBe(1);
     expect(diff.entityDiffs).toContain("flight:fl_01");
@@ -311,7 +310,9 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
     expect(mDigest.resultStatus).toBe("OFFICIAL");
   });
 
-  it("2. Đo đỉnh kết nối RTDB (peakTotal) và băng thông đọc/ghi RTDB + Firestore", async () => {
+  it("2. Đo đỉnh kết nối RTDB (peakTotal) và băng thông đọc/ghi PocketBase + RTDB", async () => {
+    DataService.engine = "rtdb";
+    DataService.standbyState.targetEngine = "pocketbase";
     DataService._startRtdbPresenceWatch();
     const watchRef = DataService._rtdbPresenceWatchRef;
     const handler = DataService._rtdbPresenceWatchHandler;
@@ -341,7 +342,11 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
     const t = DataService.normalizeTournament(makeStrokePayload());
     DataService._currentData = t;
     await DataService.setFlightHoleScores("fl_01", 3, { p1: 4 });
-    DataService._applyNarrowRtdbEntityUpdate("flights", "fl_01", makeStrokePayload({ "1": 4, "2": 5, "3": 4 }).flights.fl_01);
+    DataService._applyNarrowRtdbEntityUpdate(
+      "flights",
+      "fl_01",
+      makeStrokePayload({ "1": 4, "2": 5, "3": 4 }).flights.fl_01
+    );
 
     const report = DataService.getEngineTelemetryReport();
     expect(report.primaryRole).toBe(ENGINE_ROLES.PRIMARY);
@@ -354,7 +359,7 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
     expect(formatBytesVN(2048)).toBe("2.0 KB");
   });
 
-  it("3. Đo Edge Cache X-Edge-Cache HIT / MISS rate và X-Source-Engine", async () => {
+  it("3. Đo Edge Cache X-Edge-Cache HIT / MISS rate và X-Source-Engine (PocketBase / RTDB)", async () => {
     const payload = makeStrokePayload();
     const fetchMock = vi
       .fn()
@@ -368,10 +373,10 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
               : k === "X-Edge-Cache"
                 ? "HIT"
                 : k === "X-Source-Engine"
-                  ? "rtdb"
+                  ? "pocketbase"
                   : null
         },
-        json: async () => ({ ok: true, sourceEngine: "rtdb", tournament: payload })
+        json: async () => ({ ok: true, sourceEngine: "pocketbase", tournament: payload })
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -383,10 +388,10 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
               : k === "X-Edge-Cache"
                 ? "MISS"
                 : k === "X-Source-Engine"
-                  ? "firestore"
+                  ? "rtdb"
                   : null
         },
-        json: async () => ({ ok: true, sourceEngine: "firestore", tournament: payload })
+        json: async () => ({ ok: true, sourceEngine: "rtdb", tournament: payload })
       })
       .mockResolvedValueOnce({
         ok: false,
@@ -405,121 +410,108 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
     expect(report.edgeCache.edgeCacheMisses).toBe(1);
     expect(report.edgeCache.edgeFallbackCount).toBe(1);
     expect(report.edgeCache.hitRatePct).toBe(50);
-    expect(report.edgeCache.lastEdgeSourceEngine).toBe("firestore");
+    expect(report.edgeCache.lastEdgeSourceEngine).toBe("rtdb");
   });
 
-  it("4. syncToStandbyDatabase (RTDB -> Firestore) chép sạch điểm, đối chiếu checksum và chặn ghi đè ngược", async () => {
-    const rtdbRaw = makeStrokePayload({ "1": 4, "2": 5, "3": 3 });
-    await backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11").set(rtdbRaw);
-    const norm = DataService.normalizeTournament(rtdbRaw);
+  it("4. syncToStandbyDatabase (PocketBase -> RTDB) chép sạch điểm, đối chiếu checksum và chặn ghi đè ngược", async () => {
+    const pbRaw = makeStrokePayload({ "1": 4, "2": 5, "3": 3 });
+    backend.pbTournaments.set("test-p11", pbRaw);
+    const norm = DataService.normalizeTournament(pbRaw);
     DataService._currentData = norm;
 
     const res = await DataService.syncToStandbyDatabase(norm);
-    expect(res.targetEngine).toBe("firestore");
+    expect(res.targetEngine).toBe("rtdb");
     expect(res.parity?.inSync).toBe(true);
     expect(DataService.standbyState.inSync).toBe(true);
     expect(DataService.standbyState.verified).toBe(true);
     expect(DataService.getEngineTelemetryReport().standby.readinessStatus).toBe("READY_INSTANT");
 
-    // Nếu Firestore đang nhiều điểm hơn bản RTDB hiện tại -> phải CHẶN an toàn!
-    await DataService.docRef.collection("flights").doc("fl_01").update({
-      scores: { p1: { "1": 4, "2": 5, "3": 3, "4": 4 } }
+    // Nếu RTDB đang nhiều điểm hơn bản PocketBase hiện tại -> phải CHẶN an toàn!
+    await DataService.rtdbRef.child("flights/fl_01/scores").set({
+      p1: { "1": 4, "2": 5, "3": 3, "4": 4 }
     });
     await expect(DataService.syncToStandbyDatabase(norm)).rejects.toThrow(/CHẶN AN TOÀN/);
   });
 
-  it("5. Chuyển đổi tức thì RTDB -> Firestore giữa giải & Rollback về RTDB giữ 100% điểm + chặn nếu đọc kiểm chứng thất bại", async () => {
-    const rtdbRaw = makeStrokePayload({ "1": 4, "2": 5 });
-    await backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11").set(rtdbRaw);
-    DataService._currentData = DataService.normalizeTournament(rtdbRaw);
+  it("5. Chuyển đổi tức thì PocketBase -> RTDB giữa giải & Rollback về PocketBase giữ 100% điểm + chặn nếu đọc kiểm chứng thất bại", async () => {
+    const pbRaw = makeStrokePayload({ "1": 4, "2": 5 });
+    backend.pbTournaments.set("test-p11", pbRaw);
+    DataService._currentData = DataService.normalizeTournament(pbRaw);
 
-    const switchRes = await DataService.switchDatabaseEngine("firestore", "global");
+    const switchRes = await DataService.switchDatabaseEngine("rtdb", "global");
     expect(switchRes.ok).toBe(true);
-    expect(switchRes.engine).toBe("firestore");
+    expect(switchRes.engine).toBe("rtdb");
     expect(switchRes.parity?.inSync).toBe(true);
-    expect(switchRes.switchRecord?.fromEngine).toBe("rtdb");
-    expect(switchRes.switchRecord?.toEngine).toBe("firestore");
-    expect(DataService.engine).toBe("firestore");
+    expect(switchRes.switchRecord?.fromEngine).toBe("pocketbase");
+    expect(switchRes.switchRecord?.toEngine).toBe("rtdb");
+    expect(DataService.engine).toBe("rtdb");
 
-    // Khi đang chạy Firestore, nhập thêm 1 hố mới -> kiểm tra rollback về RTDB giữ luôn cả hố mới!
+    // Khi đang chạy RTDB, nhập thêm 1 hố mới -> kiểm tra rollback về PocketBase giữ luôn cả hố mới!
     await DataService.setFlightHoleScores("fl_01", 6, { p1: 4 });
-    // Mô phỏng read latest trả về bản vừa cập nhật trong Firestore
     const rollbackRes = await DataService.rollbackLastEngineSwitch();
     expect(rollbackRes.rolledBack).toBe(true);
-    expect(rollbackRes.engine).toBe("rtdb");
-    expect(DataService.engine).toBe("rtdb");
+    expect(rollbackRes.engine).toBe("pocketbase");
+    expect(DataService.engine).toBe("pocketbase");
 
-    const rtdbAfter = await DataService._readEngineSnapshotRaw("rtdb");
-    expect(rtdbAfter.data.flights[0].scores.p1["6"]).toBe(4);
+    const pbAfter = await DataService._readEngineSnapshotRaw("pocketbase");
+    expect(pbAfter.data.flights[0].scores.p1["6"]).toBe(4);
 
-    // Nếu đọc kiểm chứng sau khi ghi trả thiếu dữ liệu -> CHẶN chuyển engine trước khi phát control channel!
-    const origGet = DataService.docRef.get;
-    DataService.docRef.get = vi
+    // Nếu đọc kiểm chứng sau khi ghi sang RTDB trả thiếu dữ liệu -> CHẶN chuyển engine!
+    const origGet = DataService.rtdbRef.get;
+    DataService.rtdbRef.get = vi
       .fn()
-      .mockResolvedValueOnce({ exists: false, data: () => undefined }) // _peekTargetScoredEntries
-      .mockResolvedValueOnce({ exists: false, data: () => undefined }); // post-write readback verify
-    await expect(DataService.switchDatabaseEngine("firestore", "global")).rejects.toThrow(/CHẶN AN TOÀN/);
-    expect(DataService.engine).toBe("rtdb");
-    DataService.docRef.get = origGet;
+      .mockResolvedValueOnce({ val: () => null }) // _peekTargetScoredEntries
+      .mockResolvedValueOnce({ val: () => null }); // post-write readback verify
+    await expect(DataService.switchDatabaseEngine("rtdb", "global")).rejects.toThrow(/CHẶN AN TOÀN/);
+    expect(DataService.engine).toBe("pocketbase");
+    DataService.rtdbRef.get = origGet;
   });
 
-  it("6. Auto-failover 2 chiều: RTDB lỗi cứng -> Firestore dự phòng và Firestore quota -> RTDB", async () => {
-    const fsData = makeStrokePayload({ "1": 4, "2": 5 });
-    await backend.db.collection("tournaments").doc("test-p11").set({
-      schemaVersion: 6,
-      storageLayout: "sharded_v2",
-      settings: fsData.settings,
-      updatedAt: 1000
-    });
-    await backend.db.collection("tournaments").doc("test-p11").collection("flights").doc("fl_01").set(fsData.flights.fl_01);
+  it("6. Auto-failover 2 chiều: PocketBase gặp sự cố -> RTDB dự phòng và RTDB lỗi cứng -> PocketBase", async () => {
+    const rtdbData = makeStrokePayload({ "1": 4, "2": 5 });
+    await backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11").set(rtdbData);
 
     const notified = [];
     DataService.onAutoFailover = (eng) => notified.push(eng);
     DataService._currentData = DataService.normalizeTournament(makeStrokePayload({ "1": 4, "2": 5, "3": 4 }));
 
-    const okToFs = await DataService._tryAutoFailoverToFirestore("RTDB_MAX_CONNECTIONS");
-    expect(okToFs).toBe(true);
-    expect(DataService.engine).toBe("firestore");
-    expect(notified).toEqual(["firestore"]);
+    const okToRtdb = await DataService._tryAutoFailoverToRtdb("POCKETBASE_UNAVAILABLE");
+    expect(okToRtdb).toBe(true);
+    expect(DataService.engine).toBe("rtdb");
+    expect(notified).toEqual(["rtdb"]);
     expect(DataService.failoverState.active).toBe(true);
-    expect(DataService.failoverState.fromEngine).toBe("rtdb");
-    expect(DataService.failoverState.toEngine).toBe("firestore");
+    expect(DataService.failoverState.fromEngine).toBe("pocketbase");
+    expect(DataService.failoverState.toEngine).toBe("rtdb");
     expect(DataService.failoverState.standbyLagWarning).toBe(1);
     expect(DataService.failoverHistory.length).toBeGreaterThanOrEqual(1);
 
-    // Chuẩn bị RTDB hợp lệ rồi thử failover chiều ngược lại (Firestore quota -> RTDB)
-    await backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11").set(fsData);
-    const okToRtdb = await DataService._tryAutoFailoverToRtdb();
-    expect(okToRtdb).toBe(true);
-    expect(DataService.engine).toBe("rtdb");
-    expect(notified).toEqual(["firestore", "rtdb"]);
+    // Chuẩn bị PocketBase hợp lệ rồi thử failover chiều ngược lại (RTDB max_connections -> PocketBase)
+    backend.pbTournaments.set("test-p11", rtdbData);
+    const okToPb = await DataService._tryAutoFailoverToPocketBase("RTDB_MAX_CONNECTIONS");
+    expect(okToPb).toBe(true);
+    expect(DataService.engine).toBe("pocketbase");
+    expect(notified).toEqual(["rtdb", "pocketbase"]);
   });
 
   it("7. verifyEngineParity, listServerBackups fallback, Mirror Matrix và renderEngineControlUI hoạt động đúng", async () => {
-    const rtdbRaw = makeStrokePayload({ "1": 4 });
-    await backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11").set(rtdbRaw);
-    await backend.db.collection("tournaments").doc("test-p11").set({
-      schemaVersion: 6,
-      storageLayout: "sharded_v2",
-      settings: rtdbRaw.settings,
-      updatedAt: 1000
-    });
-    await backend.db.collection("tournaments").doc("test-p11").collection("flights").doc("fl_01").set(rtdbRaw.flights.fl_01);
+    const raw = makeStrokePayload({ "1": 4 });
+    backend.pbTournaments.set("test-p11", raw);
+    await backend.rtdb.ref("dragon_livescore_tournament/tournaments/test-p11").set(raw);
 
     const parity = await DataService.verifyEngineParity();
     expect(parity.inSync).toBe(true);
     expect(ENGINE_MIRROR_MATRIX.length).toBeGreaterThanOrEqual(5);
 
-    // Backup lưu ở Firestore nhưng đang chạy RTDB -> listServerBackups vẫn fallback đọc được từ Firestore!
-    await backend.db.collection("tournament_backups").add({
+    // Backup lưu ở RTDB nhưng đang chạy PocketBase -> listServerBackups vẫn fallback đọc được từ RTDB!
+    await DataService.rtdbBackupRef.push({
       tournamentSlug: "test-p11",
       createdAt: 5000,
-      label: "Firestore backup before switch",
+      label: "RTDB backup before switch",
       isAuto: false
     });
     const backups = await DataService.listServerBackups(5);
     expect(backups).toHaveLength(1);
-    expect(backups[0].label).toBe("Firestore backup before switch");
+    expect(backups[0].label).toBe("RTDB backup before switch");
 
     // Kiểm tra renderEngineControlUI hiển thị đủ số liệu + nút kiểm tra/xuất/rollback
     const modalBody = { innerHTML: "" };
@@ -533,6 +525,7 @@ describe("Task P1.1 — Chuẩn hóa RTDB chính & giữ Firestore dự phòng c
       state: { lastEngineErrorDetail: "" },
       formatTimestampVN: () => "09:00 • 03/12"
     });
+    expect(modalBody.innerHTML).toContain("PocketBase");
     expect(modalBody.innerHTML).toContain("Peak RTDB");
     expect(modalBody.innerHTML).toContain("verifyEngineParityUI");
     expect(modalBody.innerHTML).toContain("exportEngineTelemetryReport");

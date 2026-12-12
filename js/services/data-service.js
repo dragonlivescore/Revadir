@@ -1,18 +1,18 @@
 /**
  * ============================================================================
- * DỊCH VỤ ĐỒNG BỘ ĐA TẦNG SIÊU TIẾT KIỆM QUOTA (RTDB-FIRST + FIRESTORE STANDBY)
+ * DỊCH VỤ ĐỒNG BỘ ĐA TẦNG (POCKETBASE VPS CHÍNH ⇄ FIREBASE RTDB DỰ PHÒNG)
  * ============================================================================
  * Tập hợp các module chuyên biệt trong `js/services/data/`:
- * - `constants.js`     : Hằng số, factory giải đấu, helper dùng chung
- * - `branding.js`      : Chuẩn hóa & bảo toàn Logo giải/đội/CLB và `club` golfer
- * - `offline-queue.js` : Hàng đợi lưu điểm ngoại tuyến bền vững & timeout guard
- * - `auth.js`          : Khởi tạo Firebase SDK, Anonymous & System Admin Auth
- * - `pin.js`           : Xác thực PIN băm SHA-256, kho PIN bí mật & caddie_sessions
- * - `migration.js`     : Đóng gói công khai & nâng cấp legacy_v1 -> sharded_v2
- * - `portal-index.js`  : Quản lý danh mục giải đấu trên Portal
- * - `sync.js`          : Edge Cache, RTDB REST Fallback, Narrow Caddie Sync, Firestore Delta & đổi DB
- * - `backup.js`        : Sao lưu & khôi phục giải đấu trên Server
- * - `mutations.js`     : Chuẩn hóa dữ liệu & ghi điểm Stroke Play / Match Play
+ * - `constants.js`       : Hằng số, factory giải đấu, helper dùng chung
+ * - `branding.js`        : Chuẩn hóa & bảo toàn Logo giải/đội/CLB và `club` golfer
+ * - `offline-queue.js`   : Hàng đợi lưu điểm ngoại tuyến bền vững & timeout guard
+ * - `auth.js`            : Khởi tạo PocketBase / Firebase RTDB Auth & System Admin Auth
+ * - `pin.js`             : Xác thực PIN băm SHA-256, kho PIN bí mật & phiên Caddie
+ * - `migration.js`       : Đóng gói công khai & đồng bộ giải Sharded v2 sang PocketBase / RTDB
+ * - `portal-index.js`    : Quản lý danh mục giải đấu trên Portal (PB ⇄ RTDB)
+ * - `sync.js`            : Edge Cache, PocketBase SSE, RTDB REST/WS, Failover 2 chiều & đổi DB nóng
+ * - `backup.js`          : Sao lưu & khôi phục giải đấu trên Server (PB ⇄ RTDB)
+ * - `mutations.js`       : Chuẩn hóa dữ liệu & ghi điểm Stroke Play / Match Play
  */
 
 import { firebase } from "./firebase-adapter.js";
@@ -109,11 +109,8 @@ export const DataService = {
   globalEngine: DEFAULT_PRIMARY_ENGINE,
   urlOverrideEngine: "",
   deviceOverrideEngine: "",
-  firestoreSyncMode: "eco",
 
-  db: null,
   auth: null,
-  docRef: null,
   rtdb: null,
   rtdbPath: "dragon_livescore_tournament",
   rtdbRef: null,
@@ -123,8 +120,6 @@ export const DataService = {
   rtdbConnectedRef: null,
   rtdbServerOffsetRef: null,
 
-  unsubscribeFirestore: null,
-  unsubscribeFirestoreSub: null,
   _rtdbValueHandler: null,
   _rtdbEntityRef: null,
   _rtdbEntityHandler: null,
@@ -175,7 +170,6 @@ export const DataService = {
   connected: false,
   rtdbControlOk: false,
   lastRtdbError: "",
-  lastFirestoreError: "",
   lastPocketBaseError: "",
   _pbTournamentId: "",
   _pbEntityIdMap: { flights: {}, matches: {} },
@@ -189,11 +183,8 @@ export const DataService = {
   _serverTimeOffsetMs: 0,
   _lastControlUpdatedAt: 0,
   _lastLockControlAt: 0,
-  _lastFirestoreFetchAt: 0,
   _lastRtdbRestFetchAt: 0,
-  _fetchingFirestorePromise: null,
   _fetchingRtdbRestPromise: null,
-  _deltaCursorAt: 0,
   _shardedEntitiesCache: { flights: {}, matches: {} },
   _privateVaultCache: null, // { slug, adminPin, flightPins, matchPins }
   _serverConfirmedData: null,
@@ -228,18 +219,16 @@ export const DataService = {
   },
 
   stats: {
-    firestoreReads: 0,
-    firestoreWrites: 0,
-    firestoreBytesRead: 0,
-    firestoreBytesWritten: 0,
+    pbHits: 0,
+    pbWrites: 0,
+    pbSseEvents: 0,
+    pbBytesRead: 0,
+    pbBytesWritten: 0,
     rtdbEvents: 0,
     rtdbWrites: 0,
     rtdbRestHits: 0,
     rtdbBytesRead: 0,
     rtdbBytesWritten: 0,
-    pbHits: 0,
-    pbWrites: 0,
-    pbSseEvents: 0,
     edgeHits: 0,
     edgeCacheHits: 0,
     edgeCacheMisses: 0,
@@ -269,7 +258,7 @@ export const DataService = {
   },
 
   standbyState: {
-    targetEngine: "firestore",
+    targetEngine: "rtdb",
     lastSyncedAt: 0,
     lastParityCheckAt: 0,
     verified: false,
@@ -299,10 +288,10 @@ export const DataService = {
       mode: this.mode,
       engine: this.engine,
       storageLayout: this.storageLayout,
+      pbTransportMode: this._pbTransportMode,
       rtdbTransportMode: this._rtdbTransportMode,
-      firestoreSyncMode: this.firestoreSyncMode,
+      pocketbaseConfigured: this.isPocketBaseConfigured(),
       rtdbConfigured: this.isRtdbConfigured(),
-      firestoreConfigured: this.isFirestoreConfigured(),
       edgeApiSupported: this._edgeApiSupported,
       stats: this.stats,
       presenceStats: this.presenceStats,
@@ -331,13 +320,14 @@ export const DataService = {
       globalEngine: this.globalEngine,
       deviceOverrideEngine: this.deviceOverrideEngine,
       urlOverrideEngine: this.urlOverrideEngine,
-      firestoreSyncMode: this.firestoreSyncMode,
+      pbTransportMode: this._pbTransportMode || "",
       rtdbTransportMode: this._rtdbTransportMode || "",
       storageLayout: this.storageLayout || "",
       connected: this.connected,
+      isPocketBaseConfigured: this.isPocketBaseConfigured(),
       isRtdbConfigured: this.isRtdbConfigured(),
+      lastPocketBaseError: this.lastPocketBaseError || "",
       lastRtdbError: this.lastRtdbError || "",
-      lastFirestoreError: this.lastFirestoreError || "",
       stats: { ...(this.stats || {}) },
       presenceStats: {
         ...(this.presenceStats || {}),
@@ -382,19 +372,6 @@ export const DataService = {
     return raw.replace(/\/+$/, "");
   },
 
-  isFirestoreConfigured() {
-    const cfg = typeof window !== "undefined" ? window.FIREBASE_CONFIG : null;
-    return Boolean(
-      cfg &&
-        typeof cfg.apiKey === "string" &&
-        cfg.apiKey.trim().length > 5 &&
-        typeof cfg.projectId === "string" &&
-        cfg.projectId.trim().length > 2 &&
-        typeof firebase !== "undefined" &&
-        typeof firebase.firestore === "function"
-    );
-  },
-
   isRtdbConfigured() {
     const cfg = typeof window !== "undefined" ? window.FIREBASE_CONFIG : null;
     return Boolean(
@@ -410,14 +387,14 @@ export const DataService = {
 
   isAuthConfigured() {
     return Boolean(
-      this.isFirebaseConfigured() &&
+      this.isRtdbConfigured() &&
         typeof firebase !== "undefined" &&
         typeof firebase.auth === "function"
     );
   },
 
   isFirebaseConfigured() {
-    return this.isRtdbConfigured() || this.isFirestoreConfigured();
+    return this.isRtdbConfigured();
   },
 
   isPocketBaseConfigured() {
@@ -427,6 +404,10 @@ export const DataService = {
     return /^https?:\/\/.+/i.test(url);
   },
 
+  isCloudConfigured() {
+    return this.isPocketBaseConfigured() || this.isRtdbConfigured();
+  },
+
   getConfiguredDefaultEngine() {
     const raw = String(
       (typeof window !== "undefined" ? window.APP_CONFIG?.defaultEngine : "") || ""
@@ -434,8 +415,9 @@ export const DataService = {
       .trim()
       .toLowerCase();
     if (raw === "pocketbase" && this.isPocketBaseConfigured()) return "pocketbase";
-    if (raw === "firestore" && this.isFirestoreConfigured()) return "firestore";
     if (raw === "rtdb" && this.isRtdbConfigured()) return "rtdb";
+    if (this.isPocketBaseConfigured()) return "pocketbase";
+    if (this.isRtdbConfigured()) return "rtdb";
     return DEFAULT_PRIMARY_ENGINE;
   },
 
@@ -447,10 +429,8 @@ export const DataService = {
       this.getConfiguredDefaultEngine();
     if (pick === "pocketbase" && this.isPocketBaseConfigured()) return "pocketbase";
     if (pick === "rtdb" && this.isRtdbConfigured()) return "rtdb";
-    if (pick === "firestore" && this.isFirestoreConfigured()) return "firestore";
-    if (this.isRtdbConfigured()) return "rtdb";
-    if (this.isFirestoreConfigured()) return "firestore";
     if (this.isPocketBaseConfigured()) return "pocketbase";
+    if (this.isRtdbConfigured()) return "rtdb";
     return "local";
   },
 
@@ -474,7 +454,7 @@ export const DataService = {
       mode: this.mode,
       engine: this.engine,
       storageLayout: this.storageLayout,
-      firestoreSyncMode: this.firestoreSyncMode,
+      pbTransportMode: this._pbTransportMode || "",
       rtdbTransportMode: this._rtdbTransportMode || "",
       connected: this.connected,
       ecoPausedByIdle: this._ecoPausedByIdle,

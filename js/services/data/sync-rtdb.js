@@ -70,21 +70,16 @@ export const syncRtdbMixin = {
 
     const incomingAt = Number(val.updatedAt) || 0;
     let engineChanged = false;
-    let syncModeChanged = false;
 
     if (!incomingAt || incomingAt >= this._lastControlUpdatedAt) {
       this._lastControlUpdatedAt = incomingAt || this.nowServer();
-      if ((val.activeEngine === "rtdb" || val.activeEngine === "firestore") && val.activeEngine !== this.globalEngine) {
+      if ((val.activeEngine === "pocketbase" || val.activeEngine === "rtdb") && val.activeEngine !== this.globalEngine) {
         this.globalEngine = val.activeEngine;
         engineChanged = true;
       }
-      if ((val.firestoreSyncMode === "eco" || val.firestoreSyncMode === "realtime") && val.firestoreSyncMode !== this.firestoreSyncMode && !this.urlOverrideEngine) {
-        this.firestoreSyncMode = val.firestoreSyncMode;
-        syncModeChanged = true;
-      }
     }
 
-    if (engineChanged || syncModeChanged) {
+    if (engineChanged) {
       this._saveCachedEngineMeta();
     }
 
@@ -124,9 +119,6 @@ export const syncRtdbMixin = {
     const nextEffective = this.getEffectiveEngine();
     if (nextEffective !== this.engine) {
       this._activateEngine(nextEffective);
-    } else if (syncModeChanged && this.engine === "firestore") {
-      this._refreshFirestoreTransport();
-      this._emitConnection({ connected: this.connected });
     }
   },
 
@@ -756,7 +748,7 @@ export const syncRtdbMixin = {
         const code = err?.rtdbRestCode || err?.code || err?.message || "RTDB_REST_ERROR";
         this.lastRtdbError = code;
         if (this._isRtdbFailoverError?.(err || code)) {
-          await this._tryAutoFailoverToFirestore?.(code);
+          await this._tryAutoFailoverToPocketBase?.(code);
           return false;
         }
         this._emitConnection({ connected: navigator.onLine !== false, error: code });
@@ -861,7 +853,7 @@ export const syncRtdbMixin = {
       const code = err?.code || err?.message || "PERMISSION_DENIED";
       this.lastRtdbError = code;
       if (this._isRtdbFailoverError?.(err || code)) {
-        this._tryAutoFailoverToFirestore?.(code);
+        this._tryAutoFailoverToPocketBase?.(code);
         return;
       }
       this._emitConnection({ connected: false, error: code });
@@ -932,7 +924,7 @@ export const syncRtdbMixin = {
       const code = err?.code || err?.message || "PERMISSION_DENIED";
       this.lastRtdbError = code;
       if (this._isRtdbFailoverError?.(err || code)) {
-        this._tryAutoFailoverToFirestore?.(code);
+        this._tryAutoFailoverToPocketBase?.(code);
         return;
       }
       this._emitConnection({ connected: false, error: code });
@@ -1053,7 +1045,7 @@ export const syncRtdbMixin = {
           const code = `RTDB_REST_${resp.status}`;
           this.lastRtdbError = code;
           if (this._isRtdbFailoverError?.(code)) {
-            await this._tryAutoFailoverToFirestore?.(code);
+            await this._tryAutoFailoverToPocketBase?.(code);
             return false;
           }
           this._emitConnection({ connected: false, error: code });

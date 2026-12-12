@@ -5,7 +5,6 @@
 import { clampHoleForCombo, getCourseData, normalizeCourseComboId } from "../../config/courses.js";
 import { StrokePlayEngine, normalizeSearchKey, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
 import { sanitizeClubName } from "./branding.js";
-import { firebase } from "../firebase-adapter.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import {
   canActorEditScores,
@@ -36,6 +35,13 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: true
+        });
+        return;
+      }
       const isSharded = this.storageLayout === "sharded_v2";
       const entityPayload = isSharded ? publicFlight : withPin;
       if (isSharded) {
@@ -43,19 +49,15 @@ export const mutationsStrokeMixin = {
       }
 
       await this._writeEntityPatchRemote({
-        subCollection: "flights",
-        entityId: entityPayload.id,
-        rtdbUpdates: { [`flights/${entityPayload.id}`]: entityPayload, updatedAt: now },
-        shardedPatch: publicFlight,
-        legacyPatch: { [`flights.${withPin.id}`]: withPin, updatedAt: now },
-        shardedMode: "set_merge"
+        rtdbUpdates: { [`flights/${entityPayload.id}`]: entityPayload, updatedAt: now }
       });
 
       if (isSharded) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug)
+          this._extractVaultFromNormalized(current, this.tournamentSlug),
+          { requiredEngine: "rtdb" }
         );
       }
     }
@@ -113,32 +115,30 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: Boolean(pinChanged || nextPin)
+        });
+        return;
+      }
       const now = this.nowServer();
       const isSharded = this.storageLayout === "sharded_v2";
       const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
-      if (clearedFinishedAt) {
-        patchBase.finishedAt = firebase.firestore.FieldValue.delete();
-      }
       if (isSharded && this._shardedEntitiesCache.flights[flightId]) {
         Object.assign(this._shardedEntitiesCache.flights[flightId], publicMeta, { updatedAt: now });
         if (clearedFinishedAt) this._shardedEntitiesCache.flights[flightId].finishedAt = null;
       }
 
       const rtdbUpdates = { updatedAt: now };
-      const fsUpdates = { updatedAt: now };
       Object.entries(patchBase).forEach(([k, v]) => {
-        rtdbUpdates[`flights/${flightId}/${k}`] = k === "finishedAt" && clearedFinishedAt ? null : v;
-        fsUpdates[`flights.${flightId}.${k}`] = v;
+        rtdbUpdates[`flights/${flightId}/${k}`] = v;
       });
+      if (clearedFinishedAt) {
+        rtdbUpdates[`flights/${flightId}/finishedAt`] = null;
+      }
 
-      await this._writeEntityPatchRemote({
-        subCollection: "flights",
-        entityId: flightId,
-        rtdbUpdates,
-        shardedPatch: patchBase,
-        legacyPatch: fsUpdates,
-        shardedMode: "set_merge"
-      });
+      await this._writeEntityPatchRemote({ rtdbUpdates });
 
       if (clearedFinishedAt && this.rtdbControlRef) {
         this.rtdbControlRef
@@ -153,7 +153,8 @@ export const mutationsStrokeMixin = {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug)
+          this._extractVaultFromNormalized(current, this.tournamentSlug),
+          { requiredEngine: "rtdb" }
         );
       }
     }
@@ -361,98 +362,64 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      const isSharded = this.storageLayout === "sharded_v2";
-      const rtdbUpdates = { updatedAt: now };
-      const legacyUpdates = { updatedAt: now };
-      const shardedTargets = [];
-      const clearedControlLocks = {};
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: false
+        });
+      } else {
+        const isSharded = this.storageLayout === "sharded_v2";
+        const rtdbUpdates = { updatedAt: now };
+        const clearedControlLocks = {};
 
-      [
-        { fl: flightA, finState: finStateA },
-        { fl: flightB, finState: finStateB }
-      ].forEach(({ fl, finState }) => {
-        const cleanScores = fl.scores && Object.keys(fl.scores).length > 0 ? fl.scores : {};
-        rtdbUpdates[`flights/${fl.id}/players`] = fl.players;
-        rtdbUpdates[`flights/${fl.id}/scores`] = Object.keys(cleanScores).length > 0 ? cleanScores : null;
-        rtdbUpdates[`flights/${fl.id}/updatedAt`] = now;
-        legacyUpdates[`flights.${fl.id}.players`] = fl.players;
-        legacyUpdates[`flights.${fl.id}.scores`] = cleanScores;
-        legacyUpdates[`flights.${fl.id}.updatedAt`] = now;
+        [
+          { fl: flightA, finState: finStateA },
+          { fl: flightB, finState: finStateB }
+        ].forEach(({ fl, finState }) => {
+          const cleanScores = fl.scores && Object.keys(fl.scores).length > 0 ? fl.scores : {};
+          rtdbUpdates[`flights/${fl.id}/players`] = fl.players;
+          rtdbUpdates[`flights/${fl.id}/scores`] = Object.keys(cleanScores).length > 0 ? cleanScores : null;
+          rtdbUpdates[`flights/${fl.id}/updatedAt`] = now;
 
-        const shardedPatch = {
-          players: fl.players,
-          scores: cleanScores,
-          updatedAt: now
-        };
-        if (finState === "set") {
-          rtdbUpdates[`flights/${fl.id}/finishedAt`] = now;
-          legacyUpdates[`flights.${fl.id}.finishedAt`] = now;
-          shardedPatch.finishedAt = now;
-        } else if (finState === "cleared") {
-          rtdbUpdates[`flights/${fl.id}/finishedAt`] = null;
-          legacyUpdates[`flights.${fl.id}.finishedAt`] = firebase.firestore.FieldValue.delete();
-          shardedPatch.finishedAt = firebase.firestore.FieldValue.delete();
-          clearedControlLocks[`flightLocks/${fl.id}/finishedAt`] = null;
+          if (finState === "set") {
+            rtdbUpdates[`flights/${fl.id}/finishedAt`] = now;
+          } else if (finState === "cleared") {
+            rtdbUpdates[`flights/${fl.id}/finishedAt`] = null;
+            clearedControlLocks[`flightLocks/${fl.id}/finishedAt`] = null;
+          }
+
+          if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
+            Object.assign(this._shardedEntitiesCache.flights[fl.id], {
+              players: fl.players,
+              scores: cleanScores,
+              updatedAt: now
+            });
+            if (finState === "set") this._shardedEntitiesCache.flights[fl.id].finishedAt = now;
+            else if (finState === "cleared") this._shardedEntitiesCache.flights[fl.id].finishedAt = null;
+          }
+        });
+
+        if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+        if (this.rtdbRef) {
+          await this.rtdbRef.update(rtdbUpdates);
+          this.stats.rtdbWrites++;
+          this.stats.rtdbBytesWritten =
+            (this.stats.rtdbBytesWritten || 0) + estimatePayloadBytes(rtdbUpdates);
+          if (this.standbyState && this.standbyState.targetEngine === "pocketbase") {
+            this.standbyState.inSync = false;
+            this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+          }
+          this._bumpStats();
         }
 
-        if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
-          Object.assign(this._shardedEntitiesCache.flights[fl.id], {
-            players: fl.players,
-            scores: cleanScores,
-            updatedAt: now
-          });
-          if (finState === "set") this._shardedEntitiesCache.flights[fl.id].finishedAt = now;
-          else if (finState === "cleared") this._shardedEntitiesCache.flights[fl.id].finishedAt = null;
+        if (Object.keys(clearedControlLocks).length > 0 && this.rtdbControlRef) {
+          this.rtdbControlRef
+            .update({
+              ...clearedControlLocks,
+              lockUpdatedAt: now
+            })
+            .catch(() => {});
         }
-
-        shardedTargets.push({ id: fl.id, patch: shardedPatch });
-      });
-
-      if (this.engine === "rtdb" && this.rtdbRef) {
-        await this.rtdbRef.update(rtdbUpdates);
-        this.stats.rtdbWrites++;
-        this.stats.rtdbBytesWritten =
-          (this.stats.rtdbBytesWritten || 0) + estimatePayloadBytes(rtdbUpdates);
-        if (this.standbyState && this.standbyState.targetEngine === "firestore") {
-          this.standbyState.inSync = false;
-          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
-        }
-        this._bumpStats();
-      } else if (isSharded && this.docRef) {
-        if (this.db && typeof this.db.batch === "function") {
-          const batch = this.db.batch();
-          shardedTargets.forEach(({ id, patch }) => {
-            batch.update(this.docRef.collection("flights").doc(id), patch);
-          });
-          await batch.commit();
-        } else {
-          await Promise.all(
-            shardedTargets.map(({ id, patch }) =>
-              this.docRef.collection("flights").doc(id).update(patch)
-            )
-          );
-        }
-        this.stats.firestoreWrites += shardedTargets.length;
-        this.stats.firestoreBytesWritten =
-          (this.stats.firestoreBytesWritten || 0) + estimatePayloadBytes(shardedTargets);
-        this._bumpStats();
-        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
-      } else if (this.docRef) {
-        await this.docRef.update(legacyUpdates);
-        this.stats.firestoreWrites++;
-        this.stats.firestoreBytesWritten =
-          (this.stats.firestoreBytesWritten || 0) + estimatePayloadBytes(legacyUpdates);
-        this._bumpStats();
-        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
-      }
-
-      if (Object.keys(clearedControlLocks).length > 0 && this.rtdbControlRef) {
-        this.rtdbControlRef
-          .update({
-            ...clearedControlLocks,
-            lockUpdatedAt: now
-          })
-          .catch(() => {});
       }
     }
 
@@ -480,6 +447,13 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: true
+        });
+        return;
+      }
       const now = this.nowServer();
       const isSharded = this.storageLayout === "sharded_v2";
       if (isSharded) {
@@ -487,21 +461,15 @@ export const mutationsStrokeMixin = {
       }
 
       await this._writeEntityPatchRemote({
-        subCollection: "flights",
-        entityId: flightId,
-        rtdbUpdates: { [`flights/${flightId}`]: null, updatedAt: now },
-        legacyPatch: {
-          [`flights.${flightId}`]: firebase.firestore.FieldValue.delete(),
-          updatedAt: now
-        },
-        shardedMode: "delete"
+        rtdbUpdates: { [`flights/${flightId}`]: null, updatedAt: now }
       });
 
       if (isSharded) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug)
+          this._extractVaultFromNormalized(current, this.tournamentSlug),
+          { requiredEngine: "rtdb" }
         );
       }
     }
@@ -520,6 +488,10 @@ export const mutationsStrokeMixin = {
         })
       );
       this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+        this.standbyState.inSync = false;
+        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+      }
       this._bumpStats();
       return;
     }
@@ -530,24 +502,9 @@ export const mutationsStrokeMixin = {
       [`flights/${flightId}/startHoleExplicit`]: true,
       [`flights/${flightId}/updatedAt`]: now
     };
-    const shardedPatch = {
-      startHole: cleanHole,
-      startHoleExplicit: true,
-      updatedAt: now
-    };
-    const legacyPatch = {
-      [`flights.${flightId}.startHole`]: cleanHole,
-      [`flights.${flightId}.startHoleExplicit`]: true,
-      updatedAt: now
-    };
 
     await this._writeEntityPatchRemote({
-      subCollection: "flights",
-      entityId: flightId,
       rtdbUpdates,
-      shardedPatch,
-      legacyPatch,
-      shardedMode: "update",
       useOfflineGuard: true
     });
   },
@@ -643,41 +600,31 @@ export const mutationsStrokeMixin = {
       }
       await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
       this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(body);
+      if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+        this.standbyState.inSync = false;
+        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+      }
       this._bumpStats();
       return;
     }
 
     // Chỉ ghi đúng nhánh con `flights/{flightId}/*` để khớp tuyệt đối quyền Caddie trong `database.rules.json`
     const rtdbUpdates = { [`flights/${flightId}/updatedAt`]: now };
-    const shardedPatch = { updatedAt: now };
-    const legacyPatch = { updatedAt: now };
 
     Object.entries(cleanPatch).forEach(([pid, val]) => {
       rtdbUpdates[`flights/${flightId}/scores/${pid}/${holeKey}`] = val;
-      const fsVal = val !== null ? val : firebase.firestore.FieldValue.delete();
-      shardedPatch[`scores.${pid}.${holeKey}`] = fsVal;
-      legacyPatch[`flights.${flightId}.scores.${pid}.${holeKey}`] = fsVal;
     });
 
     if (autoStartHole !== null) {
       rtdbUpdates[`flights/${flightId}/startHole`] = autoStartHole;
-      shardedPatch.startHole = autoStartHole;
-      legacyPatch[`flights.${flightId}.startHole`] = autoStartHole;
     }
     if (nextFinishedAt !== undefined) {
       rtdbUpdates[`flights/${flightId}/finishedAt`] = nextFinishedAt;
-      const fsFin = nextFinishedAt !== null ? nextFinishedAt : firebase.firestore.FieldValue.delete();
-      shardedPatch.finishedAt = fsFin;
-      legacyPatch[`flights.${flightId}.finishedAt`] = fsFin;
     }
 
     await this._writeEntityPatchRemote({
-      subCollection: "flights",
-      entityId: flightId,
       rtdbUpdates,
-      shardedPatch,
-      legacyPatch,
-      shardedMode: "update",
       useOfflineGuard: true
     });
   },
@@ -824,8 +771,24 @@ export const mutationsStrokeMixin = {
         // Xóa bản ghi cũ của đúng các golfer vừa ghi thành công khỏi offlineQueue (ngăn ghi đè ngược sau timeout 8s!)
         this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
       } catch (err) {
-        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && (this.rtdbRef || this.isRtdbConfigured())) {
-          const switched = await this._tryAutoFailoverToRtdb();
+        if (this.engine === "pocketbase" && this._isPocketBaseFailoverError?.(err) && this.isRtdbConfigured()) {
+          const switched = await this._tryAutoFailoverToRtdb?.(err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE");
+          if (switched) {
+            await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
+            this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
+            const auditRes = hasScoreValueChanged(prevHoleVals, cleanPatch)
+              ? await this.recordAuditEvent(auditPayload)
+              : null;
+            return {
+              queuedOffline: false,
+              auditOk: auditRes ? auditRes.ok : true,
+              auditWarning: auditRes ? !auditRes.ok : false,
+              auditError: auditRes?.errorCode || "",
+              auditEventId
+            };
+          }
+        } else if (this.engine === "rtdb" && this._isRtdbFailoverError?.(err) && this.isPocketBaseConfigured()) {
+          const switched = await this._tryAutoFailoverToPocketBase?.(err?.code || "RTDB_ERROR");
           if (switched) {
             await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
             this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
@@ -900,39 +863,52 @@ export const mutationsStrokeMixin = {
   },
 
   async _writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now) {
+    if (this.engine === "pocketbase") {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const holeKeys = Object.keys(cleanHoles || {}).sort((a, b) => Number(a) - Number(b));
+      for (let idx = 0; idx < holeKeys.length; idx++) {
+        const hk = holeKeys[idx];
+        const body = {
+          slug: this.tournamentSlug,
+          flightId,
+          holeKey: String(hk),
+          playerStrokeMap: cleanHoles[hk]
+        };
+        if (idx === holeKeys.length - 1 && nextFinishedAt !== undefined) {
+          body.nextFinishedAt = nextFinishedAt;
+        }
+        await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
+        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+        this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(body);
+      }
+      if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+        this.standbyState.inSync = false;
+        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+      }
+      this._bumpStats();
+      return;
+    }
+
     const rtdbUpdates = { [`flights/${flightId}/updatedAt`]: now };
-    const shardedPatch = { updatedAt: now };
-    const legacyPatch = { updatedAt: now };
 
     Object.entries(cleanHoles || {}).forEach(([holeKey, pMap]) => {
       Object.entries(pMap || {}).forEach(([pid, val]) => {
         rtdbUpdates[`flights/${flightId}/scores/${pid}/${holeKey}`] = val;
-        const fsVal = val !== null ? val : firebase.firestore.FieldValue.delete();
-        shardedPatch[`scores.${pid}.${holeKey}`] = fsVal;
-        legacyPatch[`flights.${flightId}.scores.${pid}.${holeKey}`] = fsVal;
       });
     });
 
     if (nextFinishedAt !== undefined) {
       rtdbUpdates[`flights/${flightId}/finishedAt`] = nextFinishedAt;
-      const fsFin = nextFinishedAt !== null ? nextFinishedAt : firebase.firestore.FieldValue.delete();
-      shardedPatch.finishedAt = fsFin;
-      legacyPatch[`flights.${flightId}.finishedAt`] = fsFin;
     }
 
     await this._writeEntityPatchRemote({
-      subCollection: "flights",
-      entityId: flightId,
       rtdbUpdates,
-      shardedPatch,
-      legacyPatch,
-      shardedMode: "update",
       useOfflineGuard: true
     });
   },
 
   /**
-   * Ghi gộp nhiều hố của 1 Flight trong ĐÚNG 1 lệnh cập nhật nguyên tử (RTDB / Firestore)
+   * Ghi gộp nhiều hố của 1 Flight trong ĐÚNG 1 lệnh cập nhật nguyên tử (PocketBase / RTDB)
    * + 1 lần render cục bộ + 1 bản ghi Audit Log gom nhóm (dùng cho trang Admin Nhập Điểm Tay).
    */
   async setFlightBulkScores(flightId, holePatchesMap = {}, options = {}) {
@@ -1095,8 +1071,24 @@ export const mutationsStrokeMixin = {
         await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
         clearQueueForAllHoles();
       } catch (err) {
-        if (this.engine === "firestore" && this._isQuotaExhaustedError(err) && (this.rtdbRef || this.isRtdbConfigured())) {
-          const switched = await this._tryAutoFailoverToRtdb();
+        if (this.engine === "pocketbase" && this._isPocketBaseFailoverError?.(err) && this.isRtdbConfigured()) {
+          const switched = await this._tryAutoFailoverToRtdb?.(err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE");
+          if (switched) {
+            await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+            clearQueueForAllHoles();
+            const auditRes = await this.recordAuditEvent(auditPayload);
+            return {
+              changedCells,
+              holeCount: holeKeys.length,
+              queuedOffline: false,
+              auditOk: auditRes ? auditRes.ok : true,
+              auditWarning: auditRes ? !auditRes.ok : false,
+              auditError: auditRes?.errorCode || "",
+              auditEventId
+            };
+          }
+        } else if (this.engine === "rtdb" && this._isRtdbFailoverError?.(err) && this.isPocketBaseConfigured()) {
+          const switched = await this._tryAutoFailoverToPocketBase?.(err?.code || "RTDB_ERROR");
           if (switched) {
             await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
             clearQueueForAllHoles();
@@ -1279,27 +1271,26 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      const isSharded = this.storageLayout === "sharded_v2";
-      for (const fl of touchedFlights) {
-        if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
-          this._shardedEntitiesCache.flights[fl.id].players = fl.players;
-          this._shardedEntitiesCache.flights[fl.id].updatedAt = now;
-        }
-        await this._writeEntityPatchRemote({
-          subCollection: "flights",
-          entityId: fl.id,
-          rtdbUpdates: {
-            [`flights/${fl.id}/players`]: fl.players,
-            [`flights/${fl.id}/updatedAt`]: now,
-            updatedAt: now
-          },
-          shardedPatch: { players: fl.players, updatedAt: now },
-          legacyPatch: {
-            [`flights.${fl.id}.players`]: fl.players,
-            updatedAt: now
-          },
-          shardedMode: "set_merge"
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: false
         });
+      } else {
+        const isSharded = this.storageLayout === "sharded_v2";
+        for (const fl of touchedFlights) {
+          if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
+            this._shardedEntitiesCache.flights[fl.id].players = fl.players;
+            this._shardedEntitiesCache.flights[fl.id].updatedAt = now;
+          }
+          await this._writeEntityPatchRemote({
+            rtdbUpdates: {
+              [`flights/${fl.id}/players`]: fl.players,
+              [`flights/${fl.id}/updatedAt`]: now,
+              updatedAt: now
+            }
+          });
+        }
       }
     }
 
@@ -1364,27 +1355,26 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      const isSharded = this.storageLayout === "sharded_v2";
-      for (const fl of touchedFlights) {
-        if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
-          this._shardedEntitiesCache.flights[fl.id].players = fl.players;
-          this._shardedEntitiesCache.flights[fl.id].updatedAt = now;
-        }
-        await this._writeEntityPatchRemote({
-          subCollection: "flights",
-          entityId: fl.id,
-          rtdbUpdates: {
-            [`flights/${fl.id}/players`]: fl.players,
-            [`flights/${fl.id}/updatedAt`]: now,
-            updatedAt: now
-          },
-          shardedPatch: { players: fl.players, updatedAt: now },
-          legacyPatch: {
-            [`flights.${fl.id}.players`]: fl.players,
-            updatedAt: now
-          },
-          shardedMode: "set_merge"
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: false
         });
+      } else {
+        const isSharded = this.storageLayout === "sharded_v2";
+        for (const fl of touchedFlights) {
+          if (isSharded && this._shardedEntitiesCache.flights[fl.id]) {
+            this._shardedEntitiesCache.flights[fl.id].players = fl.players;
+            this._shardedEntitiesCache.flights[fl.id].updatedAt = now;
+          }
+          await this._writeEntityPatchRemote({
+            rtdbUpdates: {
+              [`flights/${fl.id}/players`]: fl.players,
+              [`flights/${fl.id}/updatedAt`]: now,
+              updatedAt: now
+            }
+          });
+        }
       }
     }
 
@@ -1404,26 +1394,27 @@ export const mutationsStrokeMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: false,
+          includePins: true
+        });
+        return;
+      }
       if (this.storageLayout === "sharded_v2") {
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug)
+          this._extractVaultFromNormalized(current, this.tournamentSlug),
+          { requiredEngine: "rtdb" }
         );
       } else {
         const now = this.nowServer();
         const rtdbUpdates = { updatedAt: now };
-        const fsUpdates = { updatedAt: now };
         pinPairs.forEach(({ id, pin }) => {
           const cleanPin = this._normalizePinValue(pin, false);
           rtdbUpdates[`flights/${id}/pin`] = cleanPin;
-          fsUpdates[`flights.${id}.pin`] = cleanPin;
         });
-        await this._writeEntityPatchRemote({
-          subCollection: "flights",
-          entityId: "",
-          rtdbUpdates,
-          legacyPatch: fsUpdates
-        });
+        await this._writeEntityPatchRemote({ rtdbUpdates });
       }
     }
   }

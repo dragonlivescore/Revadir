@@ -20,13 +20,10 @@ import { ERROR_CODES } from "../../utils/errors.js";
 
 export const MAX_LOCAL_SNAPSHOTS = 15;
 export const SERVER_BACKUP_INTERVAL_MS = 15 * 60 * 1000;
-export const DEFAULT_PRIMARY_ENGINE = "rtdb";
+export const DEFAULT_PRIMARY_ENGINE = "pocketbase";
 
-export const FIRESTORE_COLLECTION = "tournaments";
-export const FIRESTORE_BACKUP_COLLECTION = "tournament_backups";
 export const SYSTEM_CONFIG_COLLECTION = "system_config";
 export const SYSTEM_ADMINS_COLLECTION = "system_admins";
-export const ADMIN_BOOTSTRAP_DOC_ID = "admin_bootstrap";
 export const TOURNAMENTS_INDEX_DOC_ID = "tournaments_index";
 export const LOCAL_INDEX_STORAGE_KEY = "dragon_ls_tournaments_index_v1";
 export const LOCAL_ADMIN_HASH_KEY = "dragon_ls_local_admin_hash_v2";
@@ -44,12 +41,10 @@ export const CADDIE_REST_POLL_MS = 25 * 1000;
 export const CADDIE_REST_IDLE_POLL_MS = 60 * 1000;
 export const CADDIE_REST_DEEP_IDLE_PAUSE_MS = 15 * 60 * 1000;
 export const VISIBILITY_RESUME_GAP_MS = 15 * 1000;
-export const REALTIME_HIDDEN_DETACH_MS = 20 * 1000;
 export const RTDB_HIDDEN_OFFLINE_MS = 45 * 1000;
 export const REST_PRESENCE_EXPIRE_MS = 180 * 1000;
 export const MANUAL_REFRESH_COOLDOWN_MS = 4 * 1000;
 export const OFFLINE_QUEUE_RETRY_MS = 8 * 1000;
-export const FIRESTORE_BATCH_CHUNK_LIMIT = 400;
 
 /**
  * Hằng số cấu hình mặc định tĩnh (loại bỏ việc cấp phát thừa 29 trận Match Play

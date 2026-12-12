@@ -149,10 +149,15 @@ routerAdd(
     let cleanVal = null;
     if (body.value !== null && body.value !== undefined && body.value !== "") {
       const upper = String(body.value).trim().toUpperCase();
-      if (upper !== "A" && upper !== "B" && upper !== "H") {
-        throw lib.fail(400, "VALIDATION", "Kết quả hố đối kháng phải là A, B, H hoặc null.");
+      if (upper === "A" || upper === "TIGER") {
+        cleanVal = "TIGER";
+      } else if (upper === "B" || upper === "LION") {
+        cleanVal = "LION";
+      } else if (upper === "H" || upper === "AS" || upper === "TIED") {
+        cleanVal = "TIED";
+      } else {
+        throw lib.fail(400, "VALIDATION", "Kết quả hố đối kháng phải là A/TIGER, B/LION, H/TIED hoặc null.");
       }
-      cleanVal = upper;
     }
 
     const holeKey = String(holeNum);

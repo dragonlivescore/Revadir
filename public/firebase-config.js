@@ -24,17 +24,17 @@ window.FIREBASE_CONFIG = {
 };
 
 /**
- * Đường dẫn gốc lưu dữ liệu giải đấu trên Firebase (Firestore & Realtime Database).
+ * Đường dẫn gốc lưu dữ liệu giải đấu trên Firebase Realtime Database (Dự phòng nóng/ấm).
  * Bạn có thể đổi tên này nếu muốn chạy song song nhiều giải trên cùng 1 project Firebase.
  */
 window.FIREBASE_TOURNAMENT_PATH = "dragon_livescore_tournament";
 
 /**
  * Cấu hình động chọn Database Engine & máy chủ PocketBase (file này luôn được đặt `no-cache`).
- * - Giữ `defaultEngine: "rtdb"` trong giai đoạn chạy thử PocketBase qua `?db=pocketbase`.
- * - Khi VPS gặp sự cố, chỉ cần đổi lại `"rtdb"` tại đây và deploy lại (~1 phút).
+ * - `defaultEngine: "pocketbase"` : PocketBase (VPS) chạy CHÍNH, Firebase RTDB dự phòng.
+ * - Khi VPS gặp sự cố, chỉ cần đổi lại `"rtdb"` tại đây và deploy lại (~1 phút), hoặc chuyển nóng bằng Alt+D.
  */
 window.APP_CONFIG = {
-  defaultEngine: "rtdb",
+  defaultEngine: "pocketbase",
   pocketbaseUrl: "https://api.dragonlivescore.com"
 };

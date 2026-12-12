@@ -5,14 +5,13 @@
  * - Chỉ kích hoạt cho đường dẫn `/api/*` (nhờ `_routes.json`), 100% file tĩnh
  *   (`/`, `/<slug>`, `/assets/*`) vẫn đi thẳng qua CDN miễn phí không tốn request Worker.
  * - Lưu cache tại Cloudflare Edge (`caches.default`) 15 giây (`s-maxage=15`,
- *   `stale-while-revalidate=30`): dù có 500–2.000 người xem cùng lúc, Firebase Spark
- *   chỉ tốn ~4 lượt đọc/phút (~1.000 lượt đọc cho cả giải đấu 4 tiếng).
- * - Tự động hỗ trợ cả cấu trúc Sharded v2 (`storageLayout: "sharded_v2"`) lẫn v1 cũ.
+ *   `stale-while-revalidate=30`): dù có 500–2.000 người xem cùng lúc, PocketBase VPS
+ *   / Firebase RTDB chỉ tốn ~4 lượt đọc/phút (~1.000 lượt đọc cho cả giải đấu 4 tiếng).
+ * - Kiến trúc 2 DB: PocketBase (CHÍNH) ⇄ Firebase RTDB (DỰ PHÒNG), tự fallback 2 chiều.
  * - Tự động lọc bỏ mọi thông tin nhạy cảm (`adminPin`, `pin`, và danh sách cặp đấu
  *   Ngày 2/3 đang ẩn công khai) ngay tại tầng Edge trước khi trả về trình duyệt!
  */
 
-const DEFAULT_FIREBASE_PROJECT_ID = "dragon-livescore";
 const DEFAULT_RTDB_URL = "https://dragon-livescore-default-rtdb.asia-southeast1.firebasedatabase.app";
 const DEFAULT_RTDB_PATH = "dragon_livescore_tournament";
 const DEFAULT_POCKETBASE_URL = "https://api.dragonlivescore.com";
@@ -30,36 +29,6 @@ function sanitizeSlug(raw) {
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
   return s;
-}
-
-function decodeFirestoreValue(val) {
-  if (!val || typeof val !== "object") return null;
-  if ("nullValue" in val) return null;
-  if ("booleanValue" in val) return Boolean(val.booleanValue);
-  if ("integerValue" in val) return Number(val.integerValue);
-  if ("doubleValue" in val) return Number(val.doubleValue);
-  if ("stringValue" in val) return String(val.stringValue);
-  if ("timestampValue" in val) {
-    const ms = Date.parse(val.timestampValue);
-    return Number.isFinite(ms) ? ms : val.timestampValue;
-  }
-  if ("arrayValue" in val) {
-    const values = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
-    return values.map(decodeFirestoreValue);
-  }
-  if ("mapValue" in val) {
-    return decodeFirestoreFields(val.mapValue?.fields || {});
-  }
-  return null;
-}
-
-function decodeFirestoreFields(fields) {
-  const out = {};
-  if (!fields || typeof fields !== "object") return out;
-  for (const [k, v] of Object.entries(fields)) {
-    out[k] = decodeFirestoreValue(v);
-  }
-  return out;
 }
 
 function sanitizePublicTournamentPayload(raw) {
@@ -108,66 +77,6 @@ function sanitizePublicTournamentPayload(raw) {
   };
 }
 
-async function fetchFirestoreJson(url) {
-  const resp = await fetch(url, {
-    headers: { Accept: "application/json" }
-  });
-  if (resp.status === 404) return { status: 404, data: null };
-  if (!resp.ok) {
-    const err = new Error(`FIRESTORE_HTTP_${resp.status}`);
-    err.status = resp.status;
-    throw err;
-  }
-  return { status: 200, data: await resp.json() };
-}
-
-async function fetchCollectionDocsAll(baseDocUrl, subcollectionName) {
-  const docsMap = {};
-  let pageToken = "";
-  for (let page = 0; page < 4; page++) {
-    const q = new URLSearchParams({ pageSize: "200" });
-    if (pageToken) q.set("pageToken", pageToken);
-    const { status, data } = await fetchFirestoreJson(`${baseDocUrl}/${subcollectionName}?${q.toString()}`);
-    if (status === 404 || !data) break;
-    const docs = Array.isArray(data.documents) ? data.documents : [];
-    for (const doc of docs) {
-      const parts = String(doc.name || "").split("/");
-      const id = parts[parts.length - 1];
-      const decoded = decodeFirestoreFields(doc.fields || {});
-      decoded.id = decoded.id || id;
-      docsMap[decoded.id] = decoded;
-    }
-    if (!data.nextPageToken) break;
-    pageToken = data.nextPageToken;
-  }
-  return docsMap;
-}
-
-async function loadTournamentFromFirestore(projectId, slug) {
-  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/(default)/documents/tournaments/${encodeURIComponent(slug)}`;
-
-  const rootRes = await fetchFirestoreJson(baseDocUrl);
-  if (rootRes.status === 404 || !rootRes.data?.fields) {
-    return null;
-  }
-
-  const rootData = decodeFirestoreFields(rootRes.data.fields);
-  if (rootData.storageLayout === "sharded_v2") {
-    const fmt = String(rootData.settings?.formatType || "stroke_net");
-    const isStroke = fmt.startsWith("stroke_");
-    if (isStroke) {
-      rootData.flights = await fetchCollectionDocsAll(baseDocUrl, "flights");
-      rootData.matches = {};
-    } else {
-      rootData.matches = await fetchCollectionDocsAll(baseDocUrl, "matches");
-      rootData.flights = {};
-    }
-  }
-  return rootData;
-}
-
 async function loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug) {
   const cleanBase = String(rtdbUrl || "").replace(/\/+$/, "");
   if (!cleanBase) return null;
@@ -194,6 +103,31 @@ async function loadTournamentFromPocketBase(pbUrl, slug) {
   return json.data;
 }
 
+async function loadPortalIndexFromPocketBase(pbUrl) {
+  const base = String(pbUrl || "").trim().replace(/\/+$/, "");
+  if (!base) return null;
+  const resp = await fetch(`${base}/api/dgl/portal-index`, {
+    headers: { Accept: "application/json" }
+  });
+  if (!resp.ok) return null;
+  const json = await resp.json();
+  if (!json?.ok || !Array.isArray(json.tournaments)) return null;
+  return { items: json.tournaments, updatedAt: Number(json.updatedAt) || Date.now() };
+}
+
+async function loadPortalIndexFromRtdb(rtdbUrl, rtdbPath) {
+  const cleanBase = String(rtdbUrl || "").trim().replace(/\/+$/, "");
+  if (!cleanBase) return null;
+  const resp = await fetch(
+    `${cleanBase}/${encodeURIComponent(rtdbPath)}/system_config/tournaments_index.json`,
+    { headers: { Accept: "application/json" } }
+  );
+  if (!resp.ok) return null;
+  const parsed = await resp.json();
+  if (!parsed || typeof parsed !== "object") return null;
+  return parsed;
+}
+
 async function handleLeaderboardRequest(request, env, ctx, url) {
   const slug = sanitizeSlug(url.searchParams.get("slug"));
   if (!slug) {
@@ -201,12 +135,7 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
   }
 
   const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
-  const engineHint =
-    rawEngineParam === "pocketbase" || rawEngineParam === "pb"
-      ? "pocketbase"
-      : rawEngineParam === "firestore"
-        ? "firestore"
-        : "rtdb";
+  const engineHint = rawEngineParam === "rtdb" || rawEngineParam === "realtime" ? "rtdb" : "pocketbase";
   const cacheKeyUrl = new URL(url.origin + "/api/leaderboard");
   cacheKeyUrl.searchParams.set("slug", slug);
   cacheKeyUrl.searchParams.set("engine", engineHint);
@@ -224,7 +153,6 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
     });
   }
 
-  const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
   const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL).trim();
   const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || DEFAULT_RTDB_PATH).trim();
   const pbUrl = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL).trim();
@@ -233,7 +161,19 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
   let sourceEngine = engineHint;
 
   try {
-    if (engineHint === "pocketbase") {
+    if (engineHint === "rtdb") {
+      try {
+        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+      } catch (rtdbErr) {
+        rawTournament = await loadTournamentFromPocketBase(pbUrl, slug);
+        if (rawTournament) sourceEngine = "pocketbase";
+        else throw rtdbErr;
+      }
+      if (!rawTournament) {
+        rawTournament = await loadTournamentFromPocketBase(pbUrl, slug).catch(() => null);
+        if (rawTournament) sourceEngine = "pocketbase";
+      }
+    } else {
       try {
         rawTournament = await loadTournamentFromPocketBase(pbUrl, slug);
       } catch (pbErr) {
@@ -242,25 +182,7 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
         else throw pbErr;
       }
       if (!rawTournament) {
-        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
-        if (rawTournament) sourceEngine = "rtdb";
-      }
-    } else if (engineHint === "rtdb") {
-      rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
-      if (!rawTournament) {
-        rawTournament = await loadTournamentFromFirestore(projectId, slug);
-        if (rawTournament) sourceEngine = "firestore";
-      }
-    } else {
-      try {
-        rawTournament = await loadTournamentFromFirestore(projectId, slug);
-      } catch (fsErr) {
-        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
-        if (rawTournament) sourceEngine = "rtdb";
-        else throw fsErr;
-      }
-      if (!rawTournament) {
-        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug).catch(() => null);
         if (rawTournament) sourceEngine = "rtdb";
       }
     }
@@ -309,7 +231,11 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
 }
 
 async function handlePortalIndexRequest(request, env, ctx, url) {
-  const cacheKey = new Request(url.origin + "/api/portal-index", { method: "GET" });
+  const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
+  const engineHint = rawEngineParam === "rtdb" || rawEngineParam === "realtime" ? "rtdb" : "pocketbase";
+  const cacheKeyUrl = new URL(url.origin + "/api/portal-index");
+  cacheKeyUrl.searchParams.set("engine", engineHint);
+  const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
   const cache = caches.default;
   const cached = await cache.match(cacheKey);
   if (cached) {
@@ -318,38 +244,34 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
     return new Response(cached.body, { status: cached.status, headers: h });
   }
 
-  const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  const pbUrl = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL).trim();
   const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL).trim();
   const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || DEFAULT_RTDB_PATH).trim();
 
   let rawData = null;
-  let sourceEngine = "rtdb";
+  let sourceEngine = engineHint;
 
-  // Ưu tiên đọc danh mục giải từ RTDB trước (0 Firestore reads!), tự fallback sang Firestore nếu chưa đồng bộ
-  if (rtdbUrl) {
+  // Ưu tiên đọc từ PocketBase (chính), tự động fallback sang RTDB dự phòng (hoặc ngược lại khi ?engine=rtdb)
+  if (engineHint === "rtdb") {
     try {
-      const resp = await fetch(
-        `${rtdbUrl.replace(/\/+$/, "")}/${encodeURIComponent(rtdbPath)}/system_config/tournaments_index.json`,
-        { headers: { Accept: "application/json" } }
-      );
-      if (resp.ok) {
-        const parsed = await resp.json();
-        if (parsed && typeof parsed === "object") rawData = parsed;
-      }
+      rawData = await loadPortalIndexFromRtdb(rtdbUrl, rtdbPath);
     } catch (e) {}
-  }
-
-  if (!rawData && projectId) {
+    if (!rawData && pbUrl) {
+      try {
+        rawData = await loadPortalIndexFromPocketBase(pbUrl);
+        if (rawData) sourceEngine = "pocketbase";
+      } catch (e) {}
+    }
+  } else {
     try {
-      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        projectId
-      )}/databases/(default)/documents/system_config/tournaments_index`;
-      const res = await fetchFirestoreJson(docUrl);
-      if (res.status === 200 && res.data?.fields) {
-        rawData = decodeFirestoreFields(res.data.fields);
-        sourceEngine = "firestore";
-      }
+      rawData = await loadPortalIndexFromPocketBase(pbUrl);
     } catch (e) {}
+    if (!rawData && rtdbUrl) {
+      try {
+        rawData = await loadPortalIndexFromRtdb(rtdbUrl, rtdbPath);
+        if (rawData) sourceEngine = "rtdb";
+      } catch (e) {}
+    }
   }
 
   const items = Array.isArray(rawData?.items)

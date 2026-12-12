@@ -656,4 +656,76 @@ describe("Task P1.2 — Keyed Patching & Render Batching cho Leaderboard", () =>
     expect(dom.metrics.created).toBe(0);
     expect(elapsedMs).toBeLessThan(2000);
   });
+
+  it("7. Hero không hiển thị Trần hố, thẻ Dẫn đầu đủ line-height không cắt dấu tiếng Việt, tab Best Gross ẩn Cắt âm", () => {
+    const scores18 = {};
+    for (let h = 1; h <= 18; h++) scores18[String(h)] = h === 1 ? 10 : 4; // Hố 1 (Par 4) chạm trần double par -> 8; Gross 78, Adjusted Gross 76, HDC 15 -> Raw Net 61 (-11) -> Cắt âm -2 chốt 70
+    const tournament = DataService.normalizeTournament({
+      schemaVersion: 6,
+      storageLayout: "sharded_v2",
+      settings: {
+        name: "Giải Test Hiển Thị Leaderboard",
+        formatType: "stroke_net",
+        courseCombo: "AB",
+        maxScoreCap: "double_par",
+        divisions: [{ id: "A", name: "Bảng A", minHdc: 0, maxHdc: 36, negCutLimit: -2 }]
+      },
+      flights: [
+        {
+          id: "fl_1",
+          name: "Flight 01",
+          courseCombo: "AB",
+          startHole: 1,
+          players: [{ id: "p_cut", name: "Nguyễn Văn Ẫm", hdc: 15, divisionId: "A" }],
+          scores: { p_cut: scores18 }
+        }
+      ],
+      matches: []
+    });
+    const evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    const app = {
+      state: {
+        tournament,
+        evaluation,
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: ""
+      },
+      openGolferScorecard: vi.fn()
+    };
+
+    LeaderboardUI.render(app);
+
+    const heroHtml = dom.idMap.get("hero-strokeplay-inner").innerHTML;
+    expect(heroHtml).not.toContain("Trần hố:");
+    expect(heroHtml).toContain("leading-relaxed pt-0.5");
+
+    const bodyEl = dom.idMap.get("stroke-leaderboard-body");
+    const desktopRowGross = bodyEl.querySelector('[data-slot-key="desktop-tbody"]').children[0];
+    const mobileRowGross = bodyEl.querySelector('[data-slot-key="mobile-rows"]').children[0];
+    const grossCellHtml = desktopRowGross.children[4].innerHTML;
+    const netCellGrossTabHtml = desktopRowGross.children[7].innerHTML;
+    const mobileNetGrossTabHtml = mobileRowGross.querySelector('[data-slot-key="net"]').innerHTML;
+    expect(grossCellHtml).toContain("78");
+    expect(grossCellHtml).not.toContain("Trần:");
+    expect(netCellGrossTabHtml).toContain("61");
+    expect(netCellGrossTabHtml).not.toContain("Cắt âm");
+    expect(mobileNetGrossTabHtml).toContain("61");
+    expect(mobileNetGrossTabHtml).not.toContain("Cắt âm");
+
+    // Chuyển sang tab Bảng A: vẫn hiển thị Net sau cắt âm (70) và nhãn Cắt âm như bình thường
+    app.state.strokeDivisionTab = "A";
+    LeaderboardUI.render(app);
+    const desktopRowDiv = bodyEl.querySelector('[data-slot-key="desktop-tbody"]').children[0];
+    const mobileRowDiv = bodyEl.querySelector('[data-slot-key="mobile-rows"]').children[0];
+    const netCellDivTabHtml = desktopRowDiv.children[7].innerHTML;
+    const mobileNetDivTabHtml = mobileRowDiv.querySelector('[data-slot-key="net"]').innerHTML;
+    expect(netCellDivTabHtml).toContain("70");
+    expect(netCellDivTabHtml).toContain("Cắt âm");
+    expect(mobileNetDivTabHtml).toContain("70");
+    expect(mobileNetDivTabHtml).toContain("Cắt âm");
+  });
 });

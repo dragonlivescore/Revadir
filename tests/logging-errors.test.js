@@ -286,7 +286,7 @@ describe("Task P1.4 — Chuẩn hóa logging và trạng thái lỗi", () => {
     });
 
     // 3c. Permission denied on _requireAdmin -> legacy PERMISSION_DENIED + standard ERR_PERMISSION_DENIED
-    await expect(DataService.switchDatabaseEngine("firestore", "global")).rejects.toMatchObject({
+    await expect(DataService.switchDatabaseEngine("pocketbase", "global")).rejects.toMatchObject({
       code: "PERMISSION_DENIED",
       standardCode: ERROR_CODES.PERMISSION_DENIED
     });
@@ -299,14 +299,13 @@ describe("Task P1.4 — Chuẩn hóa logging và trạng thái lỗi", () => {
     });
 
     DataService.rtdbRef = { get: vi.fn(async () => ({ val: () => DataService._currentData })) };
-    DataService.docRef = { collection: vi.fn() };
     DataService.isRtdbConfigured = () => true;
-    DataService.isFirestoreConfigured = () => true;
+    DataService.isPocketBaseConfigured = () => true;
     vi.spyOn(DataService, "_peekTargetScoredEntries").mockResolvedValue({
       name: DataService._currentData.settings.name,
       scored: 99
     });
-    await expect(DataService.switchDatabaseEngine("firestore", "global")).rejects.toMatchObject({
+    await expect(DataService.switchDatabaseEngine("pocketbase", "global")).rejects.toMatchObject({
       code: ERROR_CODES.SAFETY_BLOCK,
       standardCode: ERROR_CODES.SAFETY_BLOCK
     });

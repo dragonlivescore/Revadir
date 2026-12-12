@@ -248,23 +248,28 @@ export const syncPocketbaseMixin = {
         this.stats.pbHits = (this.stats.pbHits || 0) + 1;
         this.stats.lastSyncAt = Date.now();
         this._lastPbFetchAt = Date.now();
-        this.stats.rtdbBytesRead =
-          (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(rawPayload);
+        this.stats.pbBytesRead =
+          (this.stats.pbBytesRead || 0) + estimatePayloadBytes(rawPayload);
         this._bumpStats();
 
         const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(rawPayload), {
           forceAccept: Boolean(isManual)
         });
         this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+        this._checkEmbeddedEngineHint?.(normalized.settings);
         const withQueue = this._applyOfflineQueueOverlay(normalized);
         this.writeLocal(withQueue);
         this._deliverData(withQueue, Boolean(isManual));
         this._emitConnection({ connected: true, error: "" });
         return true;
       } catch (err) {
-        const code = err?.standardCode || err?.code || err?.message || "PB_ERROR";
+        const code = err?.standardCode || err?.legacyCode || err?.code || err?.message || "PB_ERROR";
         this.lastPocketBaseError = String(code);
         log.warn("PocketBase fetch error", { details: { slug: slugAtFetch, code } });
+        if (this._isPocketBaseFailoverError?.(err || code)) {
+          await this._tryAutoFailoverToRtdb?.(String(code));
+          return false;
+        }
         this._emitConnection({ connected: false, error: this.lastPocketBaseError });
         return false;
       } finally {

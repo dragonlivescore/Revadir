@@ -1,5 +1,5 @@
 /**
- * Khóa toàn giải, chuyển đổi DB Firestore/RTDB, sao lưu/khôi phục & công cụ BTC (Zalo PIN, test score).
+ * Khóa toàn giải, chuyển đổi DB PocketBase/RTDB, sao lưu/khôi phục & công cụ BTC (Zalo PIN, test score).
  */
 
 import { getCourseData, normalizeCourseComboId, normalizeActiveCourseCombos } from "../config/courses.js";
@@ -374,12 +374,15 @@ export const backupToolsMixin = {
   },
 
   async switchGlobalEngine(targetEngine) {
+    if (targetEngine === "pocketbase" && !DataService.getPocketBaseAuthSummary?.().isAdmin) {
+      this.showToast("🔑 Vui lòng đăng nhập tài khoản Admin/Superuser PocketBase trước khi chuyển sang PocketBase!");
+      document.getElementById("pb-admin-email")?.focus();
+      return;
+    }
     const targetName =
       targetEngine === "pocketbase"
         ? "PocketBase (VPS)"
-        : targetEngine === "rtdb"
-          ? "Firebase Realtime DB"
-          : "Cloud Firestore";
+        : "Firebase Realtime DB (RTDB)";
     if (!window.confirm(`Chuyển TOÀN HỆ THỐNG sang ${targetName}? (Tự đồng bộ, kiểm chứng checksum 100% điểm số rồi mới chuyển)`)) return;
     this.state.lastEngineErrorDetail = "";
     this.captureSnapshot(`Tự lưu trước khi chuyển DB sang ${targetEngine.toUpperCase()}`, true);
@@ -417,12 +420,6 @@ export const backupToolsMixin = {
     DataService.clearDeviceEngineOverride();
     getAdminUI()?.renderEngineControlUI(this);
     this.showToast("Đã bỏ ghim riêng máy này!");
-  },
-
-  async setFirestoreSyncModeUI(mode) {
-    await DataService.setFirestoreReadMode(mode, true);
-    getAdminUI()?.renderEngineControlUI(this);
-    this.showToast(mode === "eco" ? "🌱 Đã bật Eco Read-Saver!" : "⚡ Đã bật Realtime onSnapshot!");
   },
 
   async loginPocketBaseAdminUI() {
@@ -501,8 +498,8 @@ export const backupToolsMixin = {
 
   async rollbackEngineSwitchUI() {
     if (!this.state.tournament) return;
-    const prevTarget = DataService.lastSwitchRecord?.fromEngine || (DataService.engine === "firestore" ? "rtdb" : "firestore");
-    const targetName = prevTarget === "rtdb" ? "Firebase Realtime DB" : "Cloud Firestore";
+    const prevTarget = DataService.lastSwitchRecord?.fromEngine || (DataService.engine === "rtdb" ? "pocketbase" : "rtdb");
+    const targetName = prevTarget === "pocketbase" ? "PocketBase (VPS)" : "Firebase Realtime DB";
     if (!window.confirm(`↩️ Hoàn tác (Rollback) toàn hệ thống về ${targetName} và giữ 100% điểm mới nhất?`)) return;
     this.state.lastEngineErrorDetail = "";
     this.captureSnapshot(`Tự lưu trước khi rollback DB về ${prevTarget.toUpperCase()}`, true);
@@ -940,7 +937,7 @@ export const backupToolsMixin = {
       exportedAtText: this.formatTimestampVN(Date.now()),
       note,
       summary: DataService.buildSummaryForBackup(normalized),
-      tournament: DataService._buildFirestoreDocument(normalized)
+      tournament: DataService._buildTournamentBackupDocument(normalized)
     };
     const d = new Date();
     const pad = (n) => String(n).padStart(2, "0");

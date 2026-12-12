@@ -131,10 +131,10 @@ describe("Task P1.3 — Backward-Compatible Facades & Zero Circular Imports", ()
       "_scheduleNextEcoPoll",
       "manualRefresh",
       "_recordFailoverEvent",
-      "_isQuotaExhaustedError",
+      "_isPocketBaseFailoverError",
       "_isRtdbFailoverError",
       "_tryAutoFailoverToRtdb",
-      "_tryAutoFailoverToFirestore",
+      "_tryAutoFailoverToPocketBase",
       "_readLatestFromEngine",
       "countScoredEntries",
       "_readEngineSnapshotRaw",
@@ -143,8 +143,7 @@ describe("Task P1.3 — Backward-Compatible Facades & Zero Circular Imports", ()
       "syncToStandbyDatabase",
       "switchDatabaseEngine",
       "rollbackLastEngineSwitch",
-      "clearDeviceEngineOverride",
-      "setFirestoreReadMode"
+      "clearDeviceEngineOverride"
     ];
     for (const method of expectedMethods) {
       expect(typeof syncLifecycleMixin[method], `syncLifecycleMixin.${method}`).toBe("function");

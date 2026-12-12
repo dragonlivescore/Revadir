@@ -1,5 +1,5 @@
 /**
- * Cơ chế tự động failover 2 chiều giữa Cloud Firestore <-> Firebase RTDB.
+ * Cơ chế tự động failover 2 chiều giữa PocketBase (CHÍNH) <-> Firebase RTDB (DỰ PHÒNG).
  */
 
 import { hasValidTournamentPayload } from "../constants.js";
@@ -23,10 +23,35 @@ export const syncFailoverMixin = {
     }
   },
 
-  _isQuotaExhaustedError(err) {
-    const code = String(err?.code || "").toLowerCase();
-    const msg = String(err?.message || "").toLowerCase();
-    return code.includes("resource-exhausted") || msg.includes("quota exceeded") || msg.includes("resource-exhausted");
+  _isPocketBaseFailoverError(errOrCode) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return false;
+    }
+    const status = Number(errOrCode?.cause?.status ?? errOrCode?.status ?? 0) || 0;
+    if (status >= 500 || status === 502 || status === 503 || status === 504) {
+      return true;
+    }
+    const stdCode = String(errOrCode?.standardCode || "").toUpperCase();
+    if (stdCode === ERROR_CODES.ENGINE_UNAVAILABLE) return true;
+    const rawCode =
+      typeof errOrCode === "string"
+        ? errOrCode
+        : `${errOrCode?.legacyCode || ""} ${errOrCode?.code || ""} ${errOrCode?.message || ""}`;
+    const norm = String(rawCode || "").toLowerCase();
+    if (!norm) return false;
+    return (
+      norm.includes("pb_http_5") ||
+      norm.includes("http_500") ||
+      norm.includes("http_502") ||
+      norm.includes("http_503") ||
+      norm.includes("http_504") ||
+      norm.includes("pb_unavailable") ||
+      norm.includes("pocketbase_unavailable") ||
+      norm.includes("engine_unavailable") ||
+      norm.includes("service_unavailable") ||
+      norm.includes("bad gateway") ||
+      norm.includes("gateway timeout")
+    );
   },
 
   _isRtdbFailoverError(errOrCode) {
@@ -52,77 +77,100 @@ export const syncFailoverMixin = {
     );
   },
 
-  async _tryAutoFailoverToRtdb() {
+  async _tryAutoFailoverToRtdb(reason = "POCKETBASE_UNAVAILABLE") {
+    if (this._failoverInFlight || this.engine === "rtdb") {
+      return false;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return false;
+    }
+
     const canUseRestFailover = Boolean(
       this.isRtdbConfigured() &&
         this.tournamentSlug &&
         this.getRtdbDatabaseUrl() &&
-        typeof fetch === "function" &&
-        (this._isPublicRtdbViewer?.() || this._canUseAuthenticatedRtdbRest?.())
+        typeof fetch === "function"
     );
-    if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
-      this._ensureRtdbRefs?.();
-    }
-    if (!this.isRtdbConfigured() || (!this.rtdbRef && !canUseRestFailover) || this.engine === "rtdb") {
+    if (!this.isRtdbConfigured() || (!this.rtdbRef && !this.rtdb && !canUseRestFailover)) {
       this.failoverState = {
         active: false,
         attempted: true,
-        fromEngine: this.engine || "firestore",
+        fromEngine: this.engine || "pocketbase",
         toEngine: "rtdb",
-        reason: "QUOTA_EXCEEDED",
-        standardCode: ERROR_CODES.QUOTA_EXCEEDED,
+        reason: String(reason || "POCKETBASE_UNAVAILABLE"),
+        standardCode: ERROR_CODES.ENGINE_UNAVAILABLE,
         error: "RTDB_NOT_CONFIGURED",
         at: Date.now()
       };
       this._recordFailoverEvent({ ...this.failoverState, ok: false });
       log.userActionRequired("Auto-failover to RTDB blocked: RTDB not configured", {
-        code: ERROR_CODES.QUOTA_EXCEEDED,
+        code: ERROR_CODES.ENGINE_UNAVAILABLE,
         affectsData: true,
         retryable: false
       });
-      this._emitConnection({ connected: false, error: "QUOTA_EXCEEDED", standardCode: ERROR_CODES.QUOTA_EXCEEDED });
+      this._emitConnection({
+        connected: false,
+        error: this.failoverState.reason,
+        standardCode: ERROR_CODES.ENGINE_UNAVAILABLE
+      });
       return false;
     }
+
+    this._failoverInFlight = true;
     try {
       let val = null;
       if (this.rtdbRef) {
         const snap = await this.rtdbRef.get();
-        val = snap.val();
+        val = snap && typeof snap.val === "function" ? snap.val() : null;
+      } else if (this.rtdb && this.tournamentSlug) {
+        const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`).get();
+        val = snap && typeof snap.val === "function" ? snap.val() : null;
       } else {
         val = await this._rtdbRestGet(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`, {
           requireAuth: false,
           timeoutMs: 8000
         });
       }
+
       if (hasValidTournamentPayload(val)) {
+        const rtdbNorm = this.normalizeTournament(val);
+        const localScored = this.countScoredEntries(this._currentData);
+        const rtdbScored = this.countScoredEntries(rtdbNorm);
+        const lag = Math.max(0, localScored - rtdbScored);
+
         this.globalEngine = "rtdb";
         this._lastControlUpdatedAt = this.nowServer();
         this._saveCachedEngineMeta();
         this.failoverState = {
           active: true,
           attempted: true,
-          fromEngine: "firestore",
+          fromEngine: "pocketbase",
           toEngine: "rtdb",
-          reason: "QUOTA_EXCEEDED",
-          standardCode: ERROR_CODES.QUOTA_EXCEEDED,
+          reason: String(reason || "POCKETBASE_UNAVAILABLE"),
+          standardCode: classifyErrorCode(reason),
           error: "",
+          standbyLagWarning: lag > 0 ? lag : 0,
           at: Date.now()
         };
         this._recordFailoverEvent({ ...this.failoverState, ok: true });
-        log.warn("Auto-failed over from Firestore to RTDB", {
-          code: ERROR_CODES.QUOTA_EXCEEDED,
-          affectsData: false
+        log.warn("Auto-failed over from PocketBase to RTDB", {
+          code: this.failoverState.standardCode,
+          details: { reason: this.failoverState.reason, standbyLagWarning: this.failoverState.standbyLagWarning }
         });
         this._activateEngine("rtdb");
         if (this.onAutoFailover) this.onAutoFailover("rtdb");
+        if (typeof this.flushOfflineQueue === "function") {
+          this.flushOfflineQueue();
+        }
         return true;
       }
+
       this.failoverState = {
         active: false,
         attempted: true,
-        fromEngine: "firestore",
+        fromEngine: "pocketbase",
         toEngine: "rtdb",
-        reason: "QUOTA_EXCEEDED",
+        reason: String(reason || "POCKETBASE_UNAVAILABLE"),
         standardCode: ERROR_CODES.ENGINE_UNAVAILABLE,
         error: "RTDB_PAYLOAD_MISSING",
         at: Date.now()
@@ -138,65 +186,76 @@ export const syncFailoverMixin = {
       this.failoverState = {
         active: false,
         attempted: true,
-        fromEngine: "firestore",
+        fromEngine: "pocketbase",
         toEngine: "rtdb",
-        reason: "QUOTA_EXCEEDED",
+        reason: String(reason || "POCKETBASE_UNAVAILABLE"),
         standardCode: stdCode,
         error: this.lastRtdbError,
         at: Date.now()
       };
       this._recordFailoverEvent({ ...this.failoverState, ok: false });
       log.logError(rtdbErr, { code: stdCode, affectsData: true, details: { target: "rtdb" } });
+    } finally {
+      this._failoverInFlight = false;
     }
-    this._emitConnection({ connected: false, error: "QUOTA_EXCEEDED", standardCode: ERROR_CODES.QUOTA_EXCEEDED });
+
+    this._emitConnection({
+      connected: false,
+      error: String(reason || "POCKETBASE_UNAVAILABLE"),
+      standardCode: classifyErrorCode(reason)
+    });
     return false;
   },
 
-  async _tryAutoFailoverToFirestore(reason = "RTDB_ERROR") {
+  async _tryAutoFailoverToPocketBase(reason = "RTDB_ERROR") {
     if (this._failoverInFlight || this.engine !== "rtdb") {
       return false;
     }
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       return false;
     }
-    if (!this.isFirestoreConfigured() || !this.docRef) {
+    if (!this.isPocketBaseConfigured()) {
       this.failoverState = {
         active: false,
         attempted: true,
         fromEngine: "rtdb",
-        toEngine: "firestore",
+        toEngine: "pocketbase",
         reason: String(reason || "RTDB_ERROR"),
         standardCode: ERROR_CODES.ENGINE_UNAVAILABLE,
-        error: "FIRESTORE_NOT_CONFIGURED",
+        error: "POCKETBASE_NOT_CONFIGURED",
         at: Date.now()
       };
       this._recordFailoverEvent({ ...this.failoverState, ok: false });
-      log.userActionRequired("Auto-failover to Firestore blocked: Firestore not configured", {
+      log.userActionRequired("Auto-failover to PocketBase blocked: PocketBase not configured", {
         code: ERROR_CODES.ENGINE_UNAVAILABLE,
         affectsData: true,
         details: { reason: this.failoverState.reason }
       });
-      this._emitConnection({ connected: false, error: this.failoverState.reason, standardCode: ERROR_CODES.ENGINE_UNAVAILABLE });
+      this._emitConnection({
+        connected: false,
+        error: this.failoverState.reason,
+        standardCode: ERROR_CODES.ENGINE_UNAVAILABLE
+      });
       return false;
     }
 
     this._failoverInFlight = true;
     try {
-      const readRes = await this._readEngineSnapshotRaw("firestore");
+      const readRes = await this._readEngineSnapshotRaw("pocketbase");
       if (readRes.data) {
-        const fsNorm = readRes.data;
+        const pbNorm = readRes.data;
         const localScored = this.countScoredEntries(this._currentData);
-        const fsScored = this.countScoredEntries(fsNorm);
-        const lag = Math.max(0, localScored - fsScored);
+        const pbScored = this.countScoredEntries(pbNorm);
+        const lag = Math.max(0, localScored - pbScored);
 
-        this.globalEngine = "firestore";
+        this.globalEngine = "pocketbase";
         this._lastControlUpdatedAt = this.nowServer();
         this._saveCachedEngineMeta();
         this.failoverState = {
           active: true,
           attempted: true,
           fromEngine: "rtdb",
-          toEngine: "firestore",
+          toEngine: "pocketbase",
           reason: String(reason || "RTDB_ERROR"),
           standardCode: classifyErrorCode(reason),
           error: "",
@@ -204,12 +263,12 @@ export const syncFailoverMixin = {
           at: Date.now()
         };
         this._recordFailoverEvent({ ...this.failoverState, ok: true });
-        log.warn("Auto-failed over from RTDB to Firestore", {
+        log.warn("Auto-failed over from RTDB to PocketBase", {
           code: this.failoverState.standardCode,
           details: { reason: this.failoverState.reason, standbyLagWarning: this.failoverState.standbyLagWarning }
         });
-        this._activateEngine("firestore");
-        if (this.onAutoFailover) this.onAutoFailover("firestore");
+        this._activateEngine("pocketbase");
+        if (this.onAutoFailover) this.onAutoFailover("pocketbase");
         if (typeof this.flushOfflineQueue === "function") {
           this.flushOfflineQueue();
         }
@@ -220,35 +279,36 @@ export const syncFailoverMixin = {
         active: false,
         attempted: true,
         fromEngine: "rtdb",
-        toEngine: "firestore",
+        toEngine: "pocketbase",
         reason: String(reason || "RTDB_ERROR"),
         standardCode: ERROR_CODES.ENGINE_UNAVAILABLE,
-        error: "FIRESTORE_PAYLOAD_MISSING",
+        error: "POCKETBASE_PAYLOAD_MISSING",
         at: Date.now()
       };
       this._recordFailoverEvent({ ...this.failoverState, ok: false });
-      log.error("Auto-failover to Firestore failed: payload missing", {
+      log.error("Auto-failover to PocketBase failed: payload missing", {
         code: ERROR_CODES.ENGINE_UNAVAILABLE,
         affectsData: true
       });
-    } catch (fsErr) {
-      this.lastFirestoreError = fsErr?.code || fsErr?.message || "FIRESTORE_ERROR";
-      const stdCode = classifyErrorCode(fsErr);
+    } catch (pbErr) {
+      this.lastPocketBaseError = pbErr?.standardCode || pbErr?.code || pbErr?.message || "POCKETBASE_ERROR";
+      const stdCode = classifyErrorCode(pbErr);
       this.failoverState = {
         active: false,
         attempted: true,
         fromEngine: "rtdb",
-        toEngine: "firestore",
+        toEngine: "pocketbase",
         reason: String(reason || "RTDB_ERROR"),
         standardCode: stdCode,
-        error: this.lastFirestoreError,
+        error: this.lastPocketBaseError,
         at: Date.now()
       };
       this._recordFailoverEvent({ ...this.failoverState, ok: false });
-      log.logError(fsErr, { code: stdCode, affectsData: true, details: { target: "firestore" } });
+      log.logError(pbErr, { code: stdCode, affectsData: true, details: { target: "pocketbase" } });
     } finally {
       this._failoverInFlight = false;
     }
+
     this._emitConnection({
       connected: false,
       error: String(reason || "RTDB_ERROR"),

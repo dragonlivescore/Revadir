@@ -484,7 +484,7 @@ export const adminTournamentSetupMixin = {
       await DataService.updateSettings(nextSettings);
     } catch (err) {
       log.logError(err, { details: { action: "saveSetupToCurrentTournament" } });
-      const msg = err?.message || "Lỗi lưu cấu hình hoặc đồng bộ mã PIN lên Firestore!";
+      const msg = err?.message || "Lỗi lưu cấu hình hoặc đồng bộ mã PIN lên máy chủ!";
       this.showToast(`⚠️ ${msg}`);
       if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
       return;

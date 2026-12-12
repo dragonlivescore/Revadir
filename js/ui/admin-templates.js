@@ -45,7 +45,7 @@ export const DASHBOARD_VIEW_INNER_HTML = `
             <span class="text-base leading-none">+</span>
             <span>Tạo giải đấu mới</span>
           </button>
-          <button type="button" onclick="App.recoverDashboardTournaments()" title="Quét Firestore/RTDB & bộ nhớ máy để khôi phục giải bị thiếu khỏi danh sách" class="px-3.5 py-3 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs sm:text-sm font-extrabold transition active:scale-95">
+          <button type="button" onclick="App.recoverDashboardTournaments()" title="Quét PocketBase/RTDB & bộ nhớ máy để khôi phục giải bị thiếu khỏi danh sách" class="px-3.5 py-3 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs sm:text-sm font-extrabold transition active:scale-95">
             🔎 Khôi phục giải cũ
           </button>
           <button type="button" onclick="App.recoverTournamentByManualSlug()" title="Nhập đường dẫn (slug) của giải cũ vẫn mở được để đưa lại vào Dashboard" class="px-3 py-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs sm:text-sm font-bold transition active:scale-95">
@@ -275,7 +275,7 @@ export const ADMIN_VIEW_INNER_HTML = `
           </button>
           <div id="acc-panel-backup" class="hidden px-4 pb-4 pt-3 border-t border-slate-100 space-y-3">
             <button type="button" onclick="App.saveManualServerBackup()" class="w-full px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-extrabold text-left">
-              ☁️ + Lưu Mốc Lên Server Ngay (Firestore / RTDB)
+              ☁️ + Lưu Mốc Lên Server Ngay (PocketBase / RTDB)
             </button>
             <button type="button" onclick="App.saveManualSnapshot()" class="w-full px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-extrabold text-left">
               📌 + Lưu Mốc Nhanh Trên Máy Này (0 tốn Quota)
@@ -590,7 +590,7 @@ export const ADMIN_MODALS_HTML = `
       <div class="bg-[#07111e] px-5 sm:px-6 py-4 text-white flex items-center justify-between shrink-0">
         <div>
           <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-300">LỐI TẮT BAN TỔ CHỨC (ALT + D)</span>
-          <h3 class="text-base sm:text-lg font-black mt-0.5">Chuyển Đổi Firestore ⇄ Firebase Realtime DB</h3>
+          <h3 class="text-base sm:text-lg font-black mt-0.5">Chuyển Đổi PocketBase ⇄ Firebase Realtime DB</h3>
         </div>
         <button type="button" onclick="App.closeEngineModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition">✕</button>
       </div>

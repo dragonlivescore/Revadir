@@ -355,11 +355,13 @@ export function classifyErrorCode(err) {
   // 11. Engine unavailable / unconfigured
   if (
     codeUpper === "RTDB_NOT_CONFIGURED" ||
-    codeUpper === "FIRESTORE_NOT_CONFIGURED" ||
+    codeUpper === "POCKETBASE_NOT_CONFIGURED" ||
     codeUpper === "RTDB_PAYLOAD_MISSING" ||
-    codeUpper === "FIRESTORE_PAYLOAD_MISSING" ||
+    codeUpper === "POCKETBASE_PAYLOAD_MISSING" ||
     codeUpper === "RTDB_ERROR" ||
-    codeUpper === "FIRESTORE_ERROR" ||
+    codeUpper === "POCKETBASE_ERROR" ||
+    codeUpper === "POCKETBASE_UNAVAILABLE" ||
+    codeUpper === "PB_ERROR" ||
     codeLower.includes("rtdb_rest_503") ||
     codeLower.includes("service_unavailable") ||
     codeUpper === ERROR_CODES.ENGINE_UNAVAILABLE

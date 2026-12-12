@@ -207,7 +207,7 @@ export const App = {
     tvRankDeltaMap: {},
     prevItemSignatures: {},
     lastEngineErrorDetail: "",
-    connection: { mode: "local", engine: "local", firestoreSyncMode: "eco", connected: true }
+    connection: { mode: "local", engine: "local", connected: true }
   },
 
   toastTimer: null,

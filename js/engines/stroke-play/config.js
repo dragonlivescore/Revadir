@@ -53,7 +53,7 @@ export const COUNTBACK_SHOTGUN_OPTIONS = [
 
 /**
  * Giá trị sentinel lưu trong trường số `hdc` khi Golfer để trống HDC (nhận diện tự tính System 36).
- * Tương thích hoàn toàn với Firestore/RTDB mà phân biệt tuyệt đối với HDC = 0.
+ * Tương thích hoàn toàn với PocketBase/RTDB mà phân biệt tuyệt đối với HDC = 0.
  */
 export const AUTO_SYS36_HDC_SENTINEL = -999;
 

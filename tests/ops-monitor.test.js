@@ -416,10 +416,11 @@ describe("Task P0.1 — Dashboard Giám Sát Vận Hành Giải Đấu", () => {
       tournament: null,
       evaluation: null,
       mode: "firebase",
-      engine: "firestore",
-      firestoreSyncMode: "eco",
+      engine: "pocketbase",
+      pbTransportMode: "edge_rest",
       connected: null,
       isRtdbConfigured: true,
+      isPocketBaseConfigured: true,
       presenceStats: { supported: false, total: 0, caddie: 0, admin: 0, updatedAt: 0, sessions: [] },
       stats: { lastSyncAt: 0 }
     });
@@ -451,7 +452,7 @@ describe("Task P0.1 — Dashboard Giám Sát Vận Hành Giải Đấu", () => {
     expect(localSnap.queue.totalPendingCount).toBe(0);
   });
 
-  it("4. Theo dõi trạng thái failover khi Firestore chạm quota và reset sau khi Admin chuyển DB thủ công", async () => {
+  it("4. Theo dõi trạng thái failover khi PocketBase gặp sự cố và chuyển sang RTDB dự phòng", async () => {
     const rtdbRef = createFakeRtdbRef("tournaments/test-ops");
     rtdbRef.get.mockResolvedValue({
       exists: () => true,
@@ -459,7 +460,7 @@ describe("Task P0.1 — Dashboard Giám Sát Vận Hành Giải Đấu", () => {
     });
 
     DataService.tournamentSlug = "test-ops";
-    DataService.engine = "firestore";
+    DataService.engine = "pocketbase";
     DataService.rtdbRef = rtdbRef;
 
     const ok = await DataService._tryAutoFailoverToRtdb();
@@ -467,9 +468,9 @@ describe("Task P0.1 — Dashboard Giám Sát Vận Hành Giải Đấu", () => {
     expect(DataService.failoverState).toMatchObject({
       active: true,
       attempted: true,
-      fromEngine: "firestore",
+      fromEngine: "pocketbase",
       toEngine: "rtdb",
-      reason: "QUOTA_EXCEEDED"
+      reason: "POCKETBASE_UNAVAILABLE"
     });
 
     const snap = buildOpsMonitorSnapshot({
@@ -477,10 +478,10 @@ describe("Task P0.1 — Dashboard Giám Sát Vận Hành Giải Đấu", () => {
       ...DataService.getOpsMonitorInput()
     });
     expect(snap.failover.severity).toBe("warning");
-    expect(snap.failover.statusLabel).toContain("FIRESTORE → RTDB");
+    expect(snap.failover.statusLabel).toContain("POCKETBASE → RTDB");
 
     // Khi RTDB lỗi -> failover critical
-    DataService.engine = "firestore";
+    DataService.engine = "pocketbase";
     rtdbRef.get.mockRejectedValue(Object.assign(new Error("Denied"), { code: "PERMISSION_DENIED" }));
     const okFail = await DataService._tryAutoFailoverToRtdb();
     expect(okFail).toBe(false);

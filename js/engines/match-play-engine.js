@@ -244,7 +244,7 @@ export const MatchPlayEngine = {
         result[String(h)] = "TIGER";
       } else if (upper === "B" || upper === "LION") {
         result[String(h)] = "LION";
-      } else if (upper === "AS" || upper === "TIED") {
+      } else if (upper === "AS" || upper === "TIED" || upper === "H") {
         result[String(h)] = "TIED";
       }
     }

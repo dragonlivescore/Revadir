@@ -6,7 +6,7 @@ import { clampHoleForCombo, normalizeCourseComboId } from "../../config/courses.
 import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
 import { sanitizeClubName } from "./branding.js";
-import { FIRESTORE_COLLECTION, sanitizeTournamentSlug } from "./constants.js";
+import { sanitizeTournamentSlug } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -98,7 +98,7 @@ export const migrationMixin = {
   /**
    * Đóng gói đầy đủ (kèm PIN) dành riêng cho Backup Admin (`tournament_backups` & xuất JSON).
    */
-  _buildFirestoreDocument(data, { includePins = true } = {}) {
+  _buildTournamentBackupDocument(data, { includePins = true } = {}) {
     const normalized = this.normalizeTournament(data);
     const now = this.nowServer();
     const matchesObj = {};
@@ -148,6 +148,9 @@ export const migrationMixin = {
         bannerThumbUrl: String(publicSettings.bannerThumbUrl || "")
       }
     };
+    if (typeof options.isPublicOnPortal === "boolean") {
+      payload.isPublicOnPortal = options.isPublicOnPortal;
+    }
 
     if (includeEntities) {
       payload.flights = normalized.flights.map((fl) =>
@@ -159,7 +162,7 @@ export const migrationMixin = {
     }
 
     if (includePins) {
-      const vault = this._extractVaultFromNormalized(normalized, cleanSlug);
+      const vault = options.vaultOverride || this._extractVaultFromNormalized(normalized, cleanSlug);
       payload.privatePins = {
         adminPin: vault.adminPin || "",
         flightPins: vault.flightPins || {},
@@ -184,27 +187,30 @@ export const migrationMixin = {
 
     const pbAdapter = await this._loadPocketBaseAdapter();
     const res = await pbAdapter.syncTournamentAdmin(payload);
+    if (res?.pbId && cleanSlug === this.tournamentSlug) {
+      this._pbTournamentId = String(res.pbId);
+    }
     this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+    this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(payload);
+    if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+      this.standbyState.inSync = false;
+      this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+    }
     this._bumpStats();
     return res;
   },
 
   /**
-   * Ghi toàn bộ giải đấu theo chuẩn Sharded v2 lên RTDB (chính), Firestore (dự phòng) hoặc PocketBase.
-   * - Ưu tiên ghi engine yêu cầu (`requiredEngine` hoặc engine đang hoạt động) trước.
-   * - Engine dự phòng được đồng bộ kèm (không chặn luồng nếu engine dự phòng lỗi/hết quota,
-   *   trừ khi caller yêu cầu đích danh engine đó qua `requiredEngine`).
+   * Ghi toàn bộ giải đấu theo chuẩn Sharded v2 lên PocketBase (CHÍNH) hoặc Firebase RTDB (DỰ PHÒNG).
    */
   async _writeFullShardedTournamentRemote(slug, normalizedData, options = {}) {
     const cleanSlug = sanitizeTournamentSlug(slug);
     if (!cleanSlug || this.mode !== "firebase") return;
 
     const requiredEngine =
-      options.requiredEngine === "rtdb" ||
-      options.requiredEngine === "firestore" ||
-      options.requiredEngine === "pocketbase"
+      options.requiredEngine === "rtdb" || options.requiredEngine === "pocketbase"
         ? options.requiredEngine
-        : this.engine === "firestore" || this.engine === "rtdb" || this.engine === "pocketbase"
+        : this.engine === "pocketbase" || this.engine === "rtdb"
           ? this.engine
           : this.getEffectiveEngine();
 
@@ -212,11 +218,14 @@ export const migrationMixin = {
       await this._writeFullTournamentToPocketBase(cleanSlug, normalizedData, options);
       if (cleanSlug === this.tournamentSlug) {
         this.storageLayout = "sharded_v2";
-        this._deltaCursorAt = this.nowServer();
       }
       return;
     }
 
+    // requiredEngine === "rtdb"
+    if (!this.rtdb && this.isRtdbConfigured()) {
+      this.ensureFirebaseReady();
+    }
     await this._ensurePrivateVaultLoaded(cleanSlug);
     const normalized = this.normalizeTournament(normalizedData);
     const now = this.nowServer();
@@ -233,8 +242,9 @@ export const migrationMixin = {
       publicMatchesMap[m.id] = this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now });
     });
 
-    const writeRtdb = async () => {
-      if (!this.rtdb) return false;
+    await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine: "rtdb" });
+
+    if (this.rtdb) {
       const rtdbPublicPayload = {
         schemaVersion: 6,
         storageLayout: "sharded_v2",
@@ -247,85 +257,11 @@ export const migrationMixin = {
       this.stats.rtdbWrites++;
       this.stats.rtdbBytesWritten =
         (this.stats.rtdbBytesWritten || 0) + estimatePayloadBytes(rtdbPublicPayload);
+      if (this.standbyState && this.standbyState.targetEngine === "pocketbase") {
+        this.standbyState.inSync = false;
+        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+      }
       this._bumpStats();
-      return true;
-    };
-
-    const writeFirestore = async () => {
-      if (!this.db) return false;
-      const tRef = this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug);
-      const ops = [
-        {
-          type: "set",
-          ref: tRef,
-          data: {
-            schemaVersion: 6,
-            storageLayout: "sharded_v2",
-            settings: publicSettings,
-            updatedAt: now
-          }
-        }
-      ];
-
-      // Xóa các document flight/match cũ không còn trong danh sách mới
-      try {
-        const [oldFlSnap, oldMchSnap] = await Promise.all([
-          tRef.collection("flights").get(),
-          tRef.collection("matches").get()
-        ]);
-        oldFlSnap.forEach((doc) => {
-          if (!publicFlightsMap[doc.id]) ops.push({ type: "delete", ref: doc.ref });
-        });
-        oldMchSnap.forEach((doc) => {
-          if (!publicMatchesMap[doc.id]) ops.push({ type: "delete", ref: doc.ref });
-        });
-      } catch (e) {}
-
-      Object.entries(publicFlightsMap).forEach(([id, flDoc]) => {
-        ops.push({ type: "set", ref: tRef.collection("flights").doc(id), data: flDoc });
-      });
-      Object.entries(publicMatchesMap).forEach(([id, mDoc]) => {
-        ops.push({ type: "set", ref: tRef.collection("matches").doc(id), data: mDoc });
-      });
-
-      await this._commitFirestoreOpsInChunks(ops);
-      this.stats.firestoreBytesWritten =
-        (this.stats.firestoreBytesWritten || 0) +
-        estimatePayloadBytes({ settings: publicSettings, flights: publicFlightsMap, matches: publicMatchesMap });
-      this._bumpStats();
-      return true;
-    };
-
-    await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine });
-
-    if (requiredEngine === "rtdb") {
-      let rtdbOk = false;
-      if (this.rtdb) {
-        await writeRtdb();
-        rtdbOk = true;
-      }
-      if (this.db) {
-        try {
-          await writeFirestore();
-        } catch (fsErr) {
-          log.warn("Standby Firestore full-sync warning", { details: { code: fsErr?.code || "", message: fsErr?.message || "" } });
-          if (!rtdbOk) throw fsErr;
-        }
-      }
-    } else {
-      let fsOk = false;
-      if (this.db) {
-        await writeFirestore();
-        fsOk = true;
-      }
-      if (this.rtdb) {
-        try {
-          await writeRtdb();
-        } catch (rtdbErr) {
-          log.warn("Standby RTDB full-sync warning", { details: { code: rtdbErr?.code || "", message: rtdbErr?.message || "" } });
-          if (!fsOk) throw rtdbErr;
-        }
-      }
     }
 
     if (cleanSlug === this.tournamentSlug) {
@@ -334,7 +270,6 @@ export const migrationMixin = {
         flights: { ...publicFlightsMap },
         matches: { ...publicMatchesMap }
       };
-      this._deltaCursorAt = now;
     }
   },
 
@@ -356,7 +291,7 @@ export const migrationMixin = {
     if (this.engine === "rtdb") {
       this._refreshRtdbTransport();
     } else {
-      this._refreshFirestoreTransport();
+      this._refreshPocketBaseTransport?.();
     }
     return { ok: true, slug: this.tournamentSlug };
   }

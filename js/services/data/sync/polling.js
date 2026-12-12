@@ -8,7 +8,6 @@ import {
   ECO_SEMI_IDLE_POLL_MS,
   ECO_DEEP_IDLE_PAUSE_MS,
   VISIBILITY_RESUME_GAP_MS,
-  REALTIME_HIDDEN_DETACH_MS,
   RTDB_HIDDEN_OFFLINE_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
   hasValidTournamentPayload
@@ -17,9 +16,8 @@ import {
 export const syncPollingMixin = {
   _isEcoPollingActive() {
     return Boolean(
-      (this.engine === "firestore" && this.firestoreSyncMode === "eco") ||
-        (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") ||
-        (this.engine === "pocketbase" && this._isPublicPocketBaseViewer?.())
+      (this.engine === "pocketbase" && this._isPublicPocketBaseViewer?.()) ||
+        (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest")
     );
   },
 
@@ -65,14 +63,7 @@ export const syncPollingMixin = {
           clearTimeout(this._caddieRestPollTimer);
           this._caddieRestPollTimer = null;
         }
-        if (this.engine === "firestore" && this.firestoreSyncMode === "realtime") {
-          clearTimeout(this._hiddenDetachTimer);
-          this._hiddenDetachTimer = setTimeout(() => {
-            if (document.hidden) {
-              this._detachFirestoreListenersOnly();
-            }
-          }, REALTIME_HIDDEN_DETACH_MS);
-        } else if (this._shouldUseRtdbWebSocket?.() && this.rtdb?.isSocketActive?.()) {
+        if (this._shouldUseRtdbWebSocket?.() && this.rtdb?.isSocketActive?.()) {
           // Ngắt WebSocket RTDB khi tab Admin/WS bị ẩn lâu (>45s) để giải phóng slot kết nối ngay
           clearTimeout(this._rtdbHiddenOfflineTimer);
           this._rtdbHiddenOfflineTimer = setTimeout(() => {
@@ -83,8 +74,6 @@ export const syncPollingMixin = {
           }, RTDB_HIDDEN_OFFLINE_MS);
         }
       } else {
-        clearTimeout(this._hiddenDetachTimer);
-        this._hiddenDetachTimer = null;
         clearTimeout(this._rtdbHiddenOfflineTimer);
         this._rtdbHiddenOfflineTimer = null;
         this._lastUserActivityAt = Date.now();
@@ -98,18 +87,7 @@ export const syncPollingMixin = {
         this.flushOfflineQueue();
         this.flushPendingAuditEvents?.().catch(() => {});
 
-        if (this.engine === "firestore") {
-          if (this.clientContext.view === "caddie") return;
-          if (this.firestoreSyncMode === "realtime") {
-            if (!this.unsubscribeFirestore) this._attachFirestoreRealtime();
-          } else {
-            const elapsed = Date.now() - this._lastFirestoreFetchAt;
-            if (elapsed >= VISIBILITY_RESUME_GAP_MS) {
-              this.fetchFirestoreOnce(false);
-            }
-            this._scheduleNextEcoPoll();
-          }
-        } else if (this.engine === "pocketbase") {
+        if (this.engine === "pocketbase") {
           const elapsed = Date.now() - (Number(this._lastPbFetchAt) || 0);
           if (elapsed >= VISIBILITY_RESUME_GAP_MS) {
             this.fetchPocketBaseOnce?.(false);
@@ -169,10 +147,7 @@ export const syncPollingMixin = {
           this._scheduleNextCaddieRestPoll?.();
           this._writeRtdbPresenceSelf?.().catch(() => {});
         } else if (!document.hidden && this.clientContext.view !== "caddie") {
-          if (this.engine === "firestore") {
-            this.fetchFirestoreOnce(false);
-            if (this.firestoreSyncMode === "eco") this._scheduleNextEcoPoll();
-          } else if (this.engine === "pocketbase") {
+          if (this.engine === "pocketbase") {
             this.fetchPocketBaseOnce?.(false);
             if (this._isPublicPocketBaseViewer?.()) this._scheduleNextEcoPoll();
           } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
@@ -191,13 +166,10 @@ export const syncPollingMixin = {
   },
 
   _pollActiveEngineOnce(isManual = false) {
-    if (this.engine === "pocketbase") {
-      return this.fetchPocketBaseOnce?.(isManual);
-    }
     if (this.engine === "rtdb") {
       return this.fetchRtdbRestOnce(isManual);
     }
-    return this.fetchFirestoreOnce(isManual);
+    return this.fetchPocketBaseOnce?.(isManual);
   },
 
   _scheduleNextEcoPoll() {
@@ -321,14 +293,6 @@ export const syncPollingMixin = {
         this._scheduleNextEcoPoll();
       }
       return { ok: Boolean(ok), throttled: false, error: this.lastPocketBaseError };
-    }
-
-    if (this.engine === "firestore") {
-      const ok = await this.fetchFirestoreOnce(true);
-      if (this.firestoreSyncMode === "eco" && this.clientContext.view !== "caddie") {
-        this._scheduleNextEcoPoll();
-      }
-      return { ok, throttled: false, error: this.lastFirestoreError };
     }
 
     return { ok: true, throttled: false };

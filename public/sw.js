@@ -4,7 +4,7 @@
  * ============================================================================
  * - Giúp Caddie đứng ở các hố vùng trũng mất sóng 4G vẫn mở / reload lại được trang
  *   nhập điểm mà không bị màn hình trắng.
- * - Tuyệt đối KHÔNG cache các API dữ liệu động (`/api/*`, Firestore, RTDB, Firebase Auth).
+ * - Tuyệt đối KHÔNG cache các API dữ liệu động (`/api/*`, PocketBase VPS, RTDB, Firebase Auth).
  * - `/assets/*` (có mã hash của Vite): Cache-First siêu tốc.
  * - Điều hướng trang HTML (`/` hoặc `/<slug>`): Network-First (timeout 4s) -> fallback `/index.html`.
  */
@@ -52,7 +52,6 @@ function shouldBypassCache(url) {
   const host = url.hostname.toLowerCase();
   return (
     host.includes("api.dragonlivescore.com") ||
-    host.includes("firestore.googleapis.com") ||
     host.includes("firebasedatabase.app") ||
     host.includes("firebaseio.com") ||
     host.includes("identitytoolkit.googleapis.com") ||

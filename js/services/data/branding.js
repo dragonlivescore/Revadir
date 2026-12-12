@@ -478,12 +478,12 @@ export const brandingMixin = {
           this.stats.rtdbWrites++;
           this._bumpStats();
         } catch (e) {}
-      } else if (this.docRef && this.isFirestoreConfigured()) {
+      } else if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         try {
-          await this.docRef.set({ settings: cleanPatch }, { merge: true });
-          this.stats.firestoreWrites++;
-          this._bumpStats();
-          this._mirrorRtdbSilently((ref) => ref.child("settings").update(cleanPatch));
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, this._currentData, {
+            includeEntities: false,
+            includePins: false
+          });
         } catch (e) {}
       }
     }
@@ -554,24 +554,12 @@ export const brandingMixin = {
             }
           }
         } catch (e) {}
-      } else if (this.docRef && this.isFirestoreConfigured()) {
+      } else if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         try {
-          if (this.storageLayout === "sharded_v2") {
-            await Promise.all(
-              flightsToPatch.map((fl) => {
-                const curFl = (this._currentData.flights || []).find((x) => x.id === fl.id) || fl;
-                return this.docRef
-                  .collection("flights")
-                  .doc(fl.id)
-                  .set({ players: curFl.players }, { merge: true });
-              })
-            );
-            this.stats.firestoreWrites += flightsToPatch.length;
-          } else {
-            await this.docRef.set({ flights: this._currentData.flights }, { merge: true });
-            this.stats.firestoreWrites++;
-          }
-          this._bumpStats();
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, this._currentData, {
+            includeEntities: true,
+            includePins: false
+          });
         } catch (e) {}
       }
     }

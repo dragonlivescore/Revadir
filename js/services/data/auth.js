@@ -1,14 +1,12 @@
 /**
- * Firebase SDK init, Firebase Authentication (Anonymous & Email/Password) và Quản trị hệ thống.
+ * Khởi tạo kết nối PocketBase (Chính) / Firebase RTDB Auth (Dự phòng) và Quản trị hệ thống.
  */
 
 import { sha256Hex } from "../../utils/dom.js";
 import { createLogger } from "../../utils/logger.js";
 import { firebase } from "../firebase-adapter.js";
 import {
-  SYSTEM_CONFIG_COLLECTION,
   SYSTEM_ADMINS_COLLECTION,
-  ADMIN_BOOTSTRAP_DOC_ID,
   LOCAL_ADMIN_HASH_KEY,
   DEFAULT_ADMIN_EMAIL_DOMAIN,
   DEFAULT_LOCAL_DEMO_PASS
@@ -46,15 +44,15 @@ export const authMixin = {
       return true;
     }
 
-    if (this.isFirebaseConfigured()) {
+    const hasRtdb = this.isRtdbConfigured();
+    const hasPb = this.isPocketBaseConfigured();
+
+    if (hasRtdb) {
       try {
         if (!firebase.apps.length) {
           firebase.initializeApp(window.FIREBASE_CONFIG);
         }
-        if (this.isFirestoreConfigured() && !this.db) {
-          this.db = firebase.firestore();
-        }
-        if (this.isRtdbConfigured() && !this.rtdb) {
+        if (!this.rtdb) {
           this.rtdb = firebase.database();
         }
         if (this.isAuthConfigured() && !this.auth) {
@@ -65,8 +63,19 @@ export const authMixin = {
         this.mode = "firebase";
         return true;
       } catch (err) {
-        log.logError(err, { message: "Firebase init failed, switching to Local mode" });
+        log.logError(err, { message: "Firebase RTDB init failed" });
+        if (hasPb) {
+          this._firebaseInitialized = true;
+          this.mode = "firebase";
+          return true;
+        }
       }
+    }
+
+    if (hasPb) {
+      this._firebaseInitialized = true;
+      this.mode = "firebase";
+      return true;
     }
 
     this.mode = "local";
@@ -113,11 +122,9 @@ export const authMixin = {
 
   async _ensureOrVerifySystemAdminUid(user) {
     if (!user || user.isAnonymous) return false;
-    const preferRtdb = this.getEffectiveEngine() === "rtdb";
 
-    // 1. Ưu tiên kiểm tra `system_admins/{uid}` trên RTDB trước (0 lượt đọc Firestore khi chạy RTDB!)
-    // Dùng REST nếu WebSocket chưa mở để không mở kết nối thừa ở Trang chủ / Dashboard
-    if (preferRtdb && this._canUseAuthenticatedRtdbRest?.() && !this.rtdb?.isSocketActive?.()) {
+    // 1. Kiểm tra `system_admins/{uid}` trên RTDB qua REST trước (0 WebSocket khi ở Trang chủ / Dashboard)
+    if (this._canUseAuthenticatedRtdbRest?.() && !this.rtdb?.isSocketActive?.()) {
       try {
         const val = await this._rtdbRestGet(
           `${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`,
@@ -128,7 +135,7 @@ export const authMixin = {
           return true;
         }
       } catch (e) {}
-    } else if (preferRtdb && this.rtdb) {
+    } else if (this.rtdb) {
       try {
         const rtdbSnap = await this.rtdb
           .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
@@ -141,101 +148,28 @@ export const authMixin = {
       } catch (e) {}
     }
 
-    if (!this.db) {
-      // Nếu không cấu hình Firestore nhưng có RTDB và nhánh `system_admins` còn trống -> tự bootstrap trên RTDB
-      if (this.rtdb) {
-        try {
-          const allSnap = await this.rtdb.ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}`).get();
-          if (!allSnap.exists()) {
-            const now = this.nowServer();
-            await this.rtdb
-              .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
-              .set({ email: user.email || "", role: "owner", createdAt: now });
-            this.stats.rtdbWrites++;
-            this._bumpStats();
-            return true;
-          }
-          return false;
-        } catch (e) {}
+    // 2. Nếu nhánh `system_admins` trên RTDB còn trống -> tự bootstrap tài khoản Owner đầu tiên
+    if (this.rtdb) {
+      try {
+        const allSnap = await this.rtdb.ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}`).get();
+        if (!allSnap.exists()) {
+          const now = this.nowServer();
+          await this.rtdb
+            .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
+            .set({ email: user.email || "", role: "owner", createdAt: now });
+          this.stats.rtdbWrites++;
+          this._bumpStats();
+          return true;
+        }
+        return false;
+      } catch (err) {
+        log.warn("RTDB Admin UID registry check skipped", {
+          details: { code: err?.code || "", message: err?.message || "" }
+        });
+        return true;
       }
-      return true;
     }
-
-    try {
-      const adminDocRef = this.db.collection(SYSTEM_ADMINS_COLLECTION).doc(user.uid);
-      const existingAdminSnap = await adminDocRef.get();
-      this.stats.firestoreReads++;
-      this._bumpStats();
-      if (existingAdminSnap.exists) {
-        // Tự đồng bộ ngược UID Admin sẵn có sang RTDB để các lần sau 0 tốn Firestore read & khớp `database.rules.json`
-        if (this.rtdb) {
-          const data = existingAdminSnap.data() || {};
-          this.rtdb
-            .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
-            .set({
-              email: data.email || user.email || "",
-              role: data.role || "owner",
-              createdAt: Number(data.createdAt) || this.nowServer()
-            })
-            .catch(() => {});
-        }
-        return true;
-      }
-
-      // Kiểm tra bootstrap tài khoản Admin đầu tiên của hệ thống
-      const bootstrapRef = this.db.collection(SYSTEM_CONFIG_COLLECTION).doc(ADMIN_BOOTSTRAP_DOC_ID);
-      const bootSnap = await bootstrapRef.get();
-      this.stats.firestoreReads++;
-      this._bumpStats();
-
-      if (!bootSnap.exists) {
-        const now = this.nowServer();
-        await bootstrapRef.set({
-          ownerUid: user.uid,
-          ownerEmail: user.email || "",
-          createdAt: now
-        });
-        await adminDocRef.set({
-          uid: user.uid,
-          email: user.email || "",
-          role: "owner",
-          createdAt: now
-        });
-        if (this.rtdb) {
-          this.rtdb
-            .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
-            .set({ email: user.email || "", role: "owner", createdAt: now })
-            .catch(() => {});
-        }
-        this.stats.firestoreWrites += 2;
-        this._bumpStats();
-        return true;
-      }
-
-      const bootData = bootSnap.data() || {};
-      if (bootData.ownerUid === user.uid) {
-        const now = this.nowServer();
-        await adminDocRef.set({
-          uid: user.uid,
-          email: user.email || "",
-          role: "owner",
-          createdAt: now
-        });
-        if (this.rtdb) {
-          this.rtdb
-            .ref(`${this.rtdbPath}/${SYSTEM_ADMINS_COLLECTION}/${user.uid}`)
-            .set({ email: user.email || "", role: "owner", createdAt: now })
-            .catch(() => {});
-        }
-        return true;
-      }
-
-      return false;
-    } catch (err) {
-      // Nếu Security Rules chưa được cập nhật cho `system_admins`, vẫn chấp nhận user Email/Password hợp lệ của project
-      log.warn("Admin UID registry check skipped", { details: { code: err?.code || "", message: err?.message || "" } });
-      return true;
-    }
+    return true;
   },
 
   async _ensureAuthUserForPinSession() {
@@ -329,6 +263,10 @@ export const authMixin = {
         this.authStatus.isSystemAdmin = true;
         this.clientContext.adminUnlocked = true;
         this._notifyAuthListeners();
+        // Đăng nhập nền vào Firebase Auth (nếu cùng email/mật khẩu) để RTDB dự phòng sẵn sàng chép nóng tức thì
+        if (this.auth && typeof this.auth.signInWithEmailAndPassword === "function") {
+          this.auth.signInWithEmailAndPassword(email, cleanPass).catch(() => {});
+        }
         if (this.tournamentSlug && this.engine === "pocketbase") {
           this._refreshPocketBaseTransport?.();
           this._loadAdminPinVaultIfUnlocked?.().catch(() => {});

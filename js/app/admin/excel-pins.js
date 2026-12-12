@@ -198,7 +198,7 @@ export const adminExcelPinsMixin = {
       }
     } catch (err) {
       log.logError(err, { details: { action: "applyPendingExcelImport", importKind: pending.importKind } });
-      const msg = err?.message || "Lỗi nạp Excel hoặc đồng bộ bảng mã PIN lên Firestore!";
+      const msg = err?.message || "Lỗi nạp Excel hoặc đồng bộ bảng mã PIN lên máy chủ!";
       this.showToast(`⚠️ ${msg}`);
       if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
     }
@@ -231,7 +231,7 @@ export const adminExcelPinsMixin = {
       this.showToast("🎲 Đã tạo mã PIN 4 chữ số ngẫu nhiên! Bấm 'Tải File Excel Mẫu' hoặc 'Copy Zalo PIN' để phát Caddie.");
     } catch (err) {
       log.logError(err, { details: { action: "randomizeAllPins", count: pairs.length } });
-      const msg = err?.message || "Lỗi đồng bộ mã PIN mới lên Firestore!";
+      const msg = err?.message || "Lỗi đồng bộ mã PIN mới lên máy chủ!";
       this.showToast(`⚠️ ${msg}`);
       if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
     }

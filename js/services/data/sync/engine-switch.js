@@ -1,11 +1,11 @@
 /**
- * Đối chiếu toàn vẹn 2 DB, chép dự phòng, chuyển đổi nóng & Rollback giữa RTDB <-> Cloud Firestore.
+ * Đối chiếu toàn vẹn 2 DB, chép dự phòng, chuyển đổi nóng & Rollback giữa PocketBase (CHÍNH) <-> Firebase RTDB (DỰ PHÒNG).
  */
 
 import { normalizeCourseComboId } from "../../../config/courses.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../../../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat } from "../../../engines/stroke-play-engine.js";
-import { FIRESTORE_COLLECTION, hasValidTournamentPayload } from "../constants.js";
+import { hasValidTournamentPayload } from "../constants.js";
 import {
   computeTournamentParityDigest,
   compareEnginePayloads,
@@ -18,18 +18,30 @@ export const syncEngineSwitchMixin = {
     if (sourceEngine === "pocketbase" && this.isPocketBaseConfigured()) {
       await this.fetchPocketBaseOnce?.(true).catch(() => {});
       if (this._currentData) return this._cloneCurrent();
-    } else if (sourceEngine === "firestore" && this.docRef) {
-      await this.fetchFirestoreOnce(true).catch(() => {});
-      if (this._currentData) return this._cloneCurrent();
-    } else if (sourceEngine === "rtdb" && this.rtdbRef) {
-      try {
-        const snap = await this.rtdbRef.get();
-        this.stats.rtdbEvents++;
-        this._bumpStats();
-        if (hasValidTournamentPayload(snap.val())) {
-          return this.normalizeTournament(snap.val());
-        }
-      } catch (err) {}
+    } else if (sourceEngine === "rtdb") {
+      if (!this.rtdbRef && this.rtdb && this.tournamentSlug) {
+        this._ensureRtdbRefs?.();
+      }
+      if (this.rtdbRef) {
+        try {
+          const snap = await this.rtdbRef.get();
+          this.stats.rtdbEvents++;
+          this._bumpStats();
+          if (hasValidTournamentPayload(snap.val())) {
+            return this.normalizeTournament(snap.val());
+          }
+        } catch (err) {}
+      } else if (this.getRtdbDatabaseUrl() && this.tournamentSlug) {
+        try {
+          const val = await this._rtdbRestGet(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`, {
+            requireAuth: false,
+            timeoutMs: 8000
+          });
+          if (hasValidTournamentPayload(val)) {
+            return this.normalizeTournament(val);
+          }
+        } catch (err) {}
+      }
     }
     return this._currentData || this.loadLocal();
   },
@@ -65,12 +77,15 @@ export const syncEngineSwitchMixin = {
       const pbAdapter = await this._loadPocketBaseAdapter();
       try {
         const res = await pbAdapter.fetchPublicTournament(this.tournamentSlug);
+        this.stats.pbHits = (this.stats.pbHits || 0) + 1;
+        this.stats.pbBytesRead = (this.stats.pbBytesRead || 0) + estimatePayloadBytes(res?.data);
+        this._bumpStats();
         if (!res?.ok || !hasValidTournamentPayload(res.data)) {
           return { supported: true, data: null };
         }
         return { supported: true, data: this.normalizeTournament(res.data) };
       } catch (err) {
-        if (err?.cause?.status === 404) {
+        if (err?.cause?.status === 404 || String(err?.legacyCode || "").includes("404")) {
           return { supported: true, data: null };
         }
         throw err;
@@ -78,69 +93,37 @@ export const syncEngineSwitchMixin = {
     }
 
     if (targetEngine === "rtdb") {
-      if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
-        this._ensureRtdbRefs?.();
-      }
-      const ref =
-        this.rtdbRef ||
-        (this.rtdb && this.tournamentSlug
-          ? this.rtdb.ref(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`)
-          : null);
-      if (!ref || typeof ref.get !== "function") {
+      if (!this.isRtdbConfigured() && !this.rtdb && !this.rtdbRef) {
         return { supported: false, data: null };
       }
-      const snap = await ref.get();
-      const val = snap && typeof snap.val === "function" ? snap.val() : null;
-      this.stats.rtdbEvents++;
-      this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(val);
-      this._bumpStats();
-      if (!hasValidTournamentPayload(val)) {
-        return { supported: true, data: null };
+      if (this.rtdbRef || (this.rtdb && this.tournamentSlug)) {
+        const ref = this.rtdbRef || this.rtdb.ref(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`);
+        if (ref && typeof ref.get === "function") {
+          const snap = await ref.get();
+          const val = snap && typeof snap.val === "function" ? snap.val() : null;
+          this.stats.rtdbEvents++;
+          this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(val);
+          this._bumpStats();
+          if (!hasValidTournamentPayload(val)) {
+            return { supported: true, data: null };
+          }
+          return { supported: true, data: this.normalizeTournament(val) };
+        }
       }
-      return { supported: true, data: this.normalizeTournament(val) };
-    }
-
-    if (targetEngine === "firestore") {
-      const docRef =
-        this.docRef ||
-        (this.db && this.tournamentSlug
-          ? this.db.collection(FIRESTORE_COLLECTION).doc(this.tournamentSlug)
-          : null);
-      if (!docRef || typeof docRef.get !== "function") {
-        return { supported: false, data: null };
-      }
-      const snap = await docRef.get();
-      this.stats.firestoreReads++;
-      if (!snap || !snap.exists) {
-        this._bumpStats();
-        return { supported: true, data: null };
-      }
-      const root = snap.data() || {};
-      if (!hasValidTournamentPayload(root)) {
-        this._bumpStats();
-        return { supported: true, data: null };
-      }
-      let fullRaw = root;
-      let bytesRead = estimatePayloadBytes(root);
-      if (root.storageLayout === "sharded_v2" && typeof docRef.collection === "function") {
-        const isStroke = isStrokePlayFormat(root.settings?.formatType);
-        const subName = isStroke ? "flights" : "matches";
-        const subSnap = await docRef.collection(subName).get();
-        this.stats.firestoreReads += Math.max(1, subSnap.size || 0);
-        const map = {};
-        subSnap.forEach((d) => {
-          map[d.id] = { id: d.id, ...d.data() };
+      const baseUrl = this.getRtdbDatabaseUrl();
+      if (baseUrl && this.tournamentSlug && typeof fetch === "function") {
+        const val = await this._rtdbRestGet(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`, {
+          requireAuth: false,
+          timeoutMs: 8000
         });
-        bytesRead += estimatePayloadBytes(map);
-        fullRaw = {
-          ...root,
-          flights: isStroke ? map : {},
-          matches: isStroke ? {} : map
-        };
+        this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(val);
+        this._bumpStats();
+        if (!hasValidTournamentPayload(val)) {
+          return { supported: true, data: null };
+        }
+        return { supported: true, data: this.normalizeTournament(val) };
       }
-      this.stats.firestoreBytesRead = (this.stats.firestoreBytesRead || 0) + bytesRead;
-      this._bumpStats();
-      return { supported: true, data: this.normalizeTournament(fullRaw) };
+      return { supported: false, data: null };
     }
 
     return { supported: false, data: null };
@@ -162,8 +145,8 @@ export const syncEngineSwitchMixin = {
 
   async verifyEngineParity() {
     this._requireAdmin("kiểm tra khớp dữ liệu giữa 2 Database");
-    const activeEngine = this.engine === "firestore" ? "firestore" : "rtdb";
-    const standbyEngine = activeEngine === "rtdb" ? "firestore" : "rtdb";
+    const activeEngine = this.engine === "rtdb" ? "rtdb" : "pocketbase";
+    const standbyEngine = activeEngine === "pocketbase" ? "rtdb" : "pocketbase";
 
     let sourceNorm = null;
     try {
@@ -208,8 +191,8 @@ export const syncEngineSwitchMixin = {
     if (typeof this.flushOfflineQueue === "function") {
       await this.flushOfflineQueue().catch(() => {});
     }
-    const sourceEngine = this.engine === "firestore" ? "firestore" : "rtdb";
-    const targetEngine = sourceEngine === "firestore" ? "rtdb" : "firestore";
+    const sourceEngine = this.engine === "rtdb" ? "rtdb" : "pocketbase";
+    const targetEngine = sourceEngine === "pocketbase" ? "rtdb" : "pocketbase";
     const latest = currentTournament
       ? this.normalizeTournament(currentTournament)
       : await this._readLatestFromEngine(sourceEngine);
@@ -302,10 +285,24 @@ export const syncEngineSwitchMixin = {
 
   async switchDatabaseEngine(targetEngine, scope = "global", options = {}) {
     this._requireAdmin("chuyển đổi Database");
-    if (targetEngine !== "firestore" && targetEngine !== "rtdb" && targetEngine !== "pocketbase") {
+    if (targetEngine !== "rtdb" && targetEngine !== "pocketbase") {
       throw createAppError(ERROR_CODES.VALIDATION, {
-        message: "Engine không hợp lệ.",
+        message: "Engine không hợp lệ (chỉ hỗ trợ pocketbase hoặc rtdb).",
         userMessage: "Engine cơ sở dữ liệu không hợp lệ.",
+        affectsData: false
+      });
+    }
+    if (targetEngine === "pocketbase" && !this.isPocketBaseConfigured()) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Chưa cấu hình máy chủ PocketBase.",
+        userMessage: "Chưa cấu hình địa chỉ máy chủ PocketBase.",
+        affectsData: false
+      });
+    }
+    if (targetEngine === "rtdb" && !this.isRtdbConfigured() && !this.rtdb && !this.rtdbRef) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Chưa cấu hình Firebase RTDB dự phòng.",
+        userMessage: "Chưa cấu hình Firebase RTDB dự phòng.",
         affectsData: false
       });
     }
@@ -324,12 +321,7 @@ export const syncEngineSwitchMixin = {
         await this.flushOfflineQueue().catch(() => {});
       }
 
-      const previousEngine =
-        this.engine === "pocketbase"
-          ? "pocketbase"
-          : this.engine === "firestore"
-            ? "firestore"
-            : "rtdb";
+      const previousEngine = this.engine === "rtdb" ? "rtdb" : "pocketbase";
       const sourceData = await this._readLatestFromEngine(this.engine);
       if (!sourceData) {
         throw createAppError(ERROR_CODES.VALIDATION, {
@@ -363,7 +355,6 @@ export const syncEngineSwitchMixin = {
           ...(scope === "global"
             ? {
                 preferredEngine: targetEngine,
-                firestoreSyncMode: this.firestoreSyncMode,
                 engineUpdatedAt: now
               }
             : {})
@@ -430,7 +421,6 @@ export const syncEngineSwitchMixin = {
           await this.rtdbControlRef
             .update({
               activeEngine: targetEngine,
-              firestoreSyncMode: this.firestoreSyncMode,
               updatedAt: now
             })
             .catch(() => {});
@@ -448,7 +438,7 @@ export const syncEngineSwitchMixin = {
         scoredEntries: sourceScored
       };
 
-      const newStandby = targetEngine === "firestore" ? "rtdb" : "firestore";
+      const newStandby = targetEngine === "pocketbase" ? "rtdb" : "pocketbase";
       this.standbyState = {
         targetEngine: newStandby,
         lastSyncedAt: now,
@@ -488,7 +478,7 @@ export const syncEngineSwitchMixin = {
   async rollbackLastEngineSwitch() {
     this._requireAdmin("hoàn tác (rollback) chuyển đổi Database");
     const targetEngine =
-      this.lastSwitchRecord?.fromEngine || (this.engine === "firestore" ? "rtdb" : "firestore");
+      this.lastSwitchRecord?.fromEngine || (this.engine === "rtdb" ? "pocketbase" : "rtdb");
     const scope = this.lastSwitchRecord?.scope || "global";
     const res = await this.switchDatabaseEngine(targetEngine, scope);
     return { ...res, rolledBack: true };
@@ -505,28 +495,5 @@ export const syncEngineSwitchMixin = {
     } else {
       this._emitConnection({ connected: this.connected });
     }
-  },
-
-  async setFirestoreReadMode(newSyncMode, broadcastGlobal = true) {
-    if (newSyncMode !== "eco" && newSyncMode !== "realtime") return;
-    this.firestoreSyncMode = newSyncMode;
-    const now = this.nowServer();
-    this._lastControlUpdatedAt = now;
-    this._saveCachedEngineMeta();
-
-    if (broadcastGlobal && this.rtdbControlRef && this.clientContext.adminUnlocked) {
-      this.rtdbControlRef
-        .update({
-          activeEngine: this.globalEngine,
-          firestoreSyncMode: newSyncMode,
-          updatedAt: now
-        })
-        .catch(() => {});
-    }
-
-    if (this.engine === "firestore") {
-      this._refreshFirestoreTransport();
-    }
-    this._emitConnection({ connected: this.connected });
   }
 };

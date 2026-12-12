@@ -7,9 +7,7 @@ import { sha256Hex } from "../../utils/dom.js";
 import { ERROR_CODES, createAppError } from "../../utils/errors.js";
 import { createLogger } from "../../utils/logger.js";
 import {
-  FIRESTORE_COLLECTION,
   PIN_HASH_NAMESPACE,
-  FIRESTORE_BATCH_CHUNK_LIMIT,
   sanitizeTournamentSlug,
   isTransientNetworkError
 } from "./constants.js";
@@ -85,35 +83,12 @@ export const pinMixin = {
       }
     }
 
-    // 1. Kiểm tra qua `pin_claims/{pinHash}` trên Firebase (chuẩn Sharded v2)
+    // 1. Kiểm tra qua `pin_claims/{pinHash}` trên Firebase RTDB (chuẩn Sharded v2)
     if (this.mode === "firebase" && pinHash) {
       const authRes = await this._ensureAuthUserForPinSession();
       const authUser = authRes?.user || null;
       let claim = null;
-      let fsLookupError = null;
       let rtdbLookupError = null;
-
-      const lookupFirestoreClaim = async () => {
-        if (!this.db) return null;
-        try {
-          const claimSnap = await this.db
-            .collection(FIRESTORE_COLLECTION)
-            .doc(slug)
-            .collection("pin_claims")
-            .doc(pinHash)
-            .get();
-          this.stats.firestoreReads++;
-          this._bumpStats();
-          return claimSnap.exists ? claimSnap.data() || null : null;
-        } catch (err) {
-          fsLookupError = {
-            code: String(err?.code || "FIRESTORE_ERR"),
-            message: String(err?.message || "")
-          };
-          log.warn("Firestore pin_claims lookup error", { details: fsLookupError });
-          return null;
-        }
-      };
 
       const useRtdbRest = this._canUseAuthenticatedRtdbRest?.() && !this.rtdb?.isSocketActive?.();
 
@@ -151,14 +126,7 @@ export const pinMixin = {
         }
       };
 
-      // Tra pin_claims trên engine đang hoạt động trước; chỉ fallback sang engine còn lại khi không tìm thấy/lỗi
-      if (this.engine === "rtdb") {
-        claim = await lookupRtdbClaim();
-        if (!claim) claim = await lookupFirestoreClaim();
-      } else {
-        claim = await lookupFirestoreClaim();
-        if (!claim) claim = await lookupRtdbClaim();
-      }
+      claim = await lookupRtdbClaim();
 
       if (claim && typeof claim === "object") {
         if (targetRole === "admin" && claim.role !== "admin") {
@@ -198,43 +166,21 @@ export const pinMixin = {
           updatedAt: this.nowServer()
         };
 
-        let fsSessionErr = null;
         let rtdbSessionErr = null;
-
-        const writeFirestoreSession = async () => {
-          if (!this.db) return;
+        if (useRtdbRest) {
           try {
-            await this.db
-              .collection(FIRESTORE_COLLECTION)
-              .doc(slug)
-              .collection("caddie_sessions")
-              .doc(authUser.uid)
-              .set(sessionDoc);
-            this.stats.firestoreWrites++;
+            await this._rtdbRestPut(`${this.rtdbPath}/caddie_sessions/${slug}/${authUser.uid}`, sessionDoc, {
+              requireAuth: true,
+              silent: true,
+              timeoutMs: 8000
+            });
+            this.stats.rtdbWrites++;
             this._bumpStats();
           } catch (e) {
-            fsSessionErr = { code: String(e?.code || "SESSION_WRITE_ERR"), message: String(e?.message || "") };
-            log.warn("Firestore caddie_session write error", { details: fsSessionErr });
+            rtdbSessionErr = { code: String(e?.code || "RTDB_SESSION_ERR"), message: String(e?.message || "") };
+            log.warn("RTDB REST caddie_session write error", { details: rtdbSessionErr });
           }
-        };
-
-        const writeRtdbSession = async () => {
-          if (useRtdbRest) {
-            try {
-              await this._rtdbRestPut(`${this.rtdbPath}/caddie_sessions/${slug}/${authUser.uid}`, sessionDoc, {
-                requireAuth: true,
-                silent: true,
-                timeoutMs: 8000
-              });
-              this.stats.rtdbWrites++;
-              this._bumpStats();
-            } catch (e) {
-              rtdbSessionErr = { code: String(e?.code || "RTDB_SESSION_ERR"), message: String(e?.message || "") };
-              log.warn("RTDB REST caddie_session write error", { details: rtdbSessionErr });
-            }
-            return;
-          }
-          if (!this.rtdb) return;
+        } else if (this.rtdb) {
           try {
             await this.rtdb
               .ref(`${this.rtdbPath}/caddie_sessions/${slug}/${authUser.uid}`)
@@ -245,55 +191,24 @@ export const pinMixin = {
             rtdbSessionErr = { code: String(e?.code || "RTDB_SESSION_ERR"), message: String(e?.message || "") };
             log.warn("RTDB caddie_session write error", { details: rtdbSessionErr });
           }
-        };
-
-        // Ghi phiên lên engine đang hoạt động trước (await để phát hiện lỗi ngay);
-        // engine còn lại ghi nền không await để loại bỏ độ trễ nối tiếp.
-        const hasRtdbTarget = Boolean(useRtdbRest || this.rtdb);
-        if (this.engine === "rtdb" && hasRtdbTarget) {
-          await writeRtdbSession();
-          if (this.db) {
-            writeFirestoreSession().catch((e) => {
-              log.warn("Firestore background caddie_session write error", { details: { code: e?.code || "", message: e?.message || "" } });
-            });
-          }
-        } else if (this.db) {
-          await writeFirestoreSession();
-          if (hasRtdbTarget) {
-            writeRtdbSession().catch((e) => {
-              log.warn("RTDB background caddie_session write error", { details: { code: e?.code || "", message: e?.message || "" } });
-            });
-          }
-        } else if (hasRtdbTarget) {
-          await writeRtdbSession();
         }
 
-        // Nếu đang là Caddie thường (chưa đăng nhập System Admin) mà không ghi được phiên caddie_sessions -> báo lỗi ngay thay vì vào màn hình rồi lỗi ghi điểm!
-        if (!this.authStatus.isSystemAdmin) {
-          const activeErr =
-            this.engine === "rtdb"
-              ? hasRtdbTarget
-                ? rtdbSessionErr
-                : fsSessionErr
-              : this.db
-                ? fsSessionErr
-                : rtdbSessionErr;
-          if (activeErr) {
-            const codeLower = activeErr.code.toLowerCase();
-            if (codeLower.includes("permission") || codeLower.includes("unauthenticated")) {
-              return {
-                ok: false,
-                code: "RULES_DENIED",
-                error: `[RULES_DENIED] Không thể tạo phiên Caddie trên ${this.engine === "rtdb" ? "RTDB" : "Firestore"} (${activeErr.code}). Kiểm tra Security Rules cho caddie_sessions!`
-              };
-            }
-            if (isTransientNetworkError(activeErr)) {
-              return {
-                ok: false,
-                code: "NETWORK_ERR",
-                error: `[NETWORK_ERR] Mất kết nối khi tạo phiên Caddie (${activeErr.code}). Vui lòng kiểm tra sóng 4G/Wi-Fi và thử lại!`
-              };
-            }
+        // Nếu đang là Caddie thường (chưa đăng nhập System Admin) mà không ghi được phiên caddie_sessions -> báo lỗi ngay
+        if (!this.authStatus.isSystemAdmin && rtdbSessionErr) {
+          const codeLower = rtdbSessionErr.code.toLowerCase();
+          if (codeLower.includes("permission") || codeLower.includes("unauthenticated")) {
+            return {
+              ok: false,
+              code: "RULES_DENIED",
+              error: `[RULES_DENIED] Không thể tạo phiên Caddie trên RTDB (${rtdbSessionErr.code}). Kiểm tra Security Rules cho caddie_sessions!`
+            };
+          }
+          if (isTransientNetworkError(rtdbSessionErr)) {
+            return {
+              ok: false,
+              code: "NETWORK_ERR",
+              error: `[NETWORK_ERR] Mất kết nối khi tạo phiên Caddie (${rtdbSessionErr.code}). Vui lòng kiểm tra sóng 4G/Wi-Fi và thử lại!`
+            };
           }
         }
 
@@ -313,7 +228,7 @@ export const pinMixin = {
         };
       }
 
-      // Nếu giải đã ở chuẩn `sharded_v2` và không tìm được `pin_claims` -> phân loại chính xác nguyên nhân lỗi để chẩn đoán ngay trên điện thoại
+      // Nếu giải đã ở chuẩn `sharded_v2` và không tìm được `pin_claims` -> phân loại chính xác nguyên nhân lỗi
       if (this.storageLayout === "sharded_v2") {
         if (!authUser?.uid) {
           const authCode = authRes?.errorCode || "ANON_DISABLED";
@@ -324,21 +239,20 @@ export const pinMixin = {
           };
         }
 
-        const primaryErr = this.engine === "rtdb" ? rtdbLookupError || fsLookupError : fsLookupError || rtdbLookupError;
-        if (primaryErr) {
-          const errLower = primaryErr.code.toLowerCase();
+        if (rtdbLookupError) {
+          const errLower = rtdbLookupError.code.toLowerCase();
           if (errLower.includes("permission") || errLower.includes("unauthenticated")) {
             return {
               ok: false,
               code: "RULES_DENIED",
-              error: `[RULES_DENIED] Bị từ chối quyền kiểm tra mã PIN (${primaryErr.code}). Kiểm tra lại Firestore/RTDB Rules cho mục pin_claims!`
+              error: `[RULES_DENIED] Bị từ chối quyền kiểm tra mã PIN (${rtdbLookupError.code}). Kiểm tra lại RTDB Rules cho mục pin_claims!`
             };
           }
-          if (isTransientNetworkError(primaryErr)) {
+          if (isTransientNetworkError(rtdbLookupError)) {
             return {
               ok: false,
               code: "NETWORK_ERR",
-              error: `[NETWORK_ERR] Không thể kết nối máy chủ kiểm tra PIN (${primaryErr.code}). Kiểm tra sóng 4G/Wi-Fi rồi thử lại!`
+              error: `[NETWORK_ERR] Không thể kết nối máy chủ kiểm tra PIN (${rtdbLookupError.code}). Kiểm tra sóng 4G/Wi-Fi rồi thử lại!`
             };
           }
         }
@@ -413,13 +327,15 @@ export const pinMixin = {
   },
 
   async _readPrivateVaultRemote(cleanSlug) {
-    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+    const readPocketBase = async () => {
+      if (!this.isPocketBaseConfigured()) return null;
       try {
         const pbAdapter = await this._loadPocketBaseAdapter();
-        const vault = await pbAdapter.getPrivatePins(cleanSlug);
-        if (vault) return vault;
-      } catch (_) {}
-    }
+        return await pbAdapter.getPrivatePins(cleanSlug);
+      } catch (_) {
+        return null;
+      }
+    };
 
     const readRtdb = async () => {
       if (!this.rtdb) return null;
@@ -433,28 +349,10 @@ export const pinMixin = {
       }
     };
 
-    const readFirestore = async () => {
-      if (!this.db) return null;
-      try {
-        const snap = await this.db
-          .collection(FIRESTORE_COLLECTION)
-          .doc(cleanSlug)
-          .collection("private_pins")
-          .doc("vault")
-          .get();
-        this.stats.firestoreReads++;
-        this._bumpStats();
-        return snap.exists ? snap.data() || null : null;
-      } catch (e) {
-        return null;
-      }
-    };
-
-    // Ưu tiên đọc từ engine đang chạy trước (tránh tốn Firestore read khi chạy RTDB!)
-    const preferRtdb = this.engine === "rtdb" || (this.engine !== "firestore" && this.getEffectiveEngine() === "rtdb");
-    let vault = preferRtdb ? await readRtdb() : await readFirestore();
+    const preferPb = this.engine === "pocketbase" || (this.engine !== "rtdb" && this.getEffectiveEngine() === "pocketbase");
+    let vault = preferPb ? await readPocketBase() : await readRtdb();
     if (!vault) {
-      vault = preferRtdb ? await readFirestore() : await readRtdb();
+      vault = preferPb ? await readRtdb() : await readPocketBase();
     }
     return vault;
   },
@@ -502,8 +400,8 @@ export const pinMixin = {
         this._deliverData(merged, true);
       }
 
-      // Tự động kiểm tra 1 mã PIN đại diện trong `pin_claims` trên engine đang chạy: nếu thiếu -> tự đồng bộ bù!
-      if (this.storageLayout === "sharded_v2") {
+      // Tự động kiểm tra 1 mã PIN đại diện trong `pin_claims` khi chạy RTDB: nếu thiếu -> tự đồng bộ bù!
+      if (this.storageLayout === "sharded_v2" && this.engine === "rtdb" && this.rtdb) {
         const samplePin =
           Object.values(norm.flightPins)[0] ||
           Object.values(norm.matchPins)[0] ||
@@ -513,31 +411,17 @@ export const pinMixin = {
           try {
             const sampleHash = await this.computePinHash(slug, samplePin);
             if (sampleHash) {
-              let claimExists = true;
-              if (this.engine === "rtdb" && this.rtdb) {
-                const checkSnap = await this.rtdb.ref(`${this.rtdbPath}/pin_claims/${slug}/${sampleHash}`).get();
-                this.stats.rtdbEvents++;
-                this._bumpStats();
-                claimExists = checkSnap.exists();
-              } else if (this.db) {
-                const checkSnap = await this.db
-                  .collection(FIRESTORE_COLLECTION)
-                  .doc(slug)
-                  .collection("pin_claims")
-                  .doc(sampleHash)
-                  .get();
-                this.stats.firestoreReads++;
-                this._bumpStats();
-                claimExists = checkSnap.exists;
-              }
-              if (!claimExists) {
-                log.warn(`Detected missing pin_claims for /${slug} (${this.engine}), auto-healing from private_pins`);
+              const checkSnap = await this.rtdb.ref(`${this.rtdbPath}/pin_claims/${slug}/${sampleHash}`).get();
+              this.stats.rtdbEvents++;
+              this._bumpStats();
+              if (!checkSnap.exists()) {
+                log.warn(`Detected missing pin_claims for /${slug} (rtdb), auto-healing from private_pins`);
                 await this._syncPinVaultAndClaims(slug, {
                   adminPin: norm.adminPin,
                   flightPins: norm.flightPins,
                   matchPins: norm.matchPins,
                   updatedAt: this.nowServer()
-                });
+                }, { requiredEngine: "rtdb" });
               }
             }
           } catch (healErr) {
@@ -632,30 +516,14 @@ export const pinMixin = {
     return claims;
   },
 
-  async _commitFirestoreOpsInChunks(ops) {
-    if (!this.db || !Array.isArray(ops) || ops.length === 0) return;
-    for (let i = 0; i < ops.length; i += FIRESTORE_BATCH_CHUNK_LIMIT) {
-      const slice = ops.slice(i, i + FIRESTORE_BATCH_CHUNK_LIMIT);
-      const batch = this.db.batch();
-      slice.forEach((op) => {
-        if (op.type === "set") batch.set(op.ref, op.data, op.options || {});
-        else if (op.type === "update") batch.update(op.ref, op.data);
-        else if (op.type === "delete") batch.delete(op.ref);
-      });
-      await batch.commit();
-      this.stats.firestoreWrites += slice.length;
-    }
-    this._bumpStats();
-  },
-
   async _syncPinVaultAndClaims(slug, vault, options = {}) {
     const cleanSlug = sanitizeTournamentSlug(slug);
     if (!cleanSlug || this.mode !== "firebase") return { ok: true, count: 0 };
 
     const requiredEngine =
-      options.requiredEngine === "rtdb" || options.requiredEngine === "firestore"
+      options.requiredEngine === "rtdb" || options.requiredEngine === "pocketbase"
         ? options.requiredEngine
-        : this.engine === "firestore" || this.engine === "rtdb"
+        : this.engine === "pocketbase" || this.engine === "rtdb"
           ? this.engine
           : this.getEffectiveEngine();
 
@@ -668,18 +536,6 @@ export const pinMixin = {
     };
 
     const newClaims = await this._buildPinClaimsMap(cleanSlug, cleanVaultPayload);
-    const oldHashesSet = new Set();
-
-    if (this._privateVaultCache && this._privateVaultCache.slug === cleanSlug) {
-      const oldClaims = await this._buildPinClaimsMap(cleanSlug, this._privateVaultCache);
-      Object.keys(oldClaims).forEach((h) => oldHashesSet.add(h));
-    } else {
-      const prevVault = await this._readPrivateVaultRemote(cleanSlug);
-      if (prevVault && typeof prevVault === "object") {
-        const prevClaims = await this._buildPinClaimsMap(cleanSlug, prevVault);
-        Object.keys(prevClaims).forEach((h) => oldHashesSet.add(h));
-      }
-    }
 
     this._privateVaultCache = {
       slug: cleanSlug,
@@ -688,8 +544,28 @@ export const pinMixin = {
       matchPins: { ...cleanVaultPayload.matchPins }
     };
 
+    let pbSyncErr = null;
+    if (requiredEngine === "pocketbase" && this.isPocketBaseConfigured()) {
+      try {
+        const baseTournament =
+          this._currentData && cleanSlug === this.tournamentSlug
+            ? this._cloneCurrent()
+            : { settings: {}, flights: [], matches: [] };
+        await this._writeFullTournamentToPocketBase(cleanSlug, baseTournament, {
+          includeEntities: false,
+          includePins: true,
+          vaultOverride: cleanVaultPayload
+        });
+      } catch (err) {
+        pbSyncErr = err;
+        log.warn("PocketBase _syncPinVaultAndClaims warning", {
+          details: { code: err?.code || err?.standardCode || "", message: err?.message || "" }
+        });
+      }
+    }
+
     let rtdbSyncErr = null;
-    if (this.rtdb) {
+    if (this.rtdb && (requiredEngine === "rtdb" || options.mirrorRtdb === true)) {
       try {
         await Promise.all([
           this.rtdb.ref(`${this.rtdbPath}/private_pins/${cleanSlug}`).set(cleanVaultPayload),
@@ -699,46 +575,19 @@ export const pinMixin = {
         this._bumpStats();
       } catch (err) {
         rtdbSyncErr = err;
-        log.warn("RTDB _syncPinVaultAndClaims warning", { details: { code: err?.code || "", message: err?.message || "" } });
+        log.warn("RTDB _syncPinVaultAndClaims warning", {
+          details: { code: err?.code || "", message: err?.message || "" }
+        });
       }
     }
 
-    let firestoreSyncErr = null;
-    if (this.db) {
-      const tRef = this.db.collection(FIRESTORE_COLLECTION).doc(cleanSlug);
-      const ops = [
-        {
-          type: "set",
-          ref: tRef.collection("private_pins").doc("vault"),
-          data: cleanVaultPayload
-        }
-      ];
-
-      oldHashesSet.forEach((oldH) => {
-        if (!newClaims[oldH]) {
-          ops.push({ type: "delete", ref: tRef.collection("pin_claims").doc(oldH) });
-        }
-      });
-
-      Object.entries(newClaims).forEach(([hash, claimDoc]) => {
-        ops.push({ type: "set", ref: tRef.collection("pin_claims").doc(hash), data: claimDoc });
-      });
-
-      try {
-        await this._commitFirestoreOpsInChunks(ops);
-      } catch (err) {
-        firestoreSyncErr = err;
-        log.warn("Firestore _syncPinVaultAndClaims warning", { details: { code: err?.code || "", message: err?.message || "" } });
-      }
-    }
-
-    if (rtdbSyncErr && (requiredEngine === "rtdb" || firestoreSyncErr)) {
-      const code = String(rtdbSyncErr?.code || "RTDB_PIN_SYNC_ERROR");
+    if (pbSyncErr && requiredEngine === "pocketbase") {
+      const code = String(pbSyncErr?.standardCode || pbSyncErr?.code || "PB_PIN_SYNC_ERROR");
       const wrapped = createAppError(ERROR_CODES.PIN_SYNC_FAILED, {
         legacyCode: "PIN_SYNC_FAILED",
-        message: `Không thể đồng bộ bảng mã PIN (pin_claims) lên RTDB (${code}).`,
-        details: { originalCode: code, target: "rtdb" },
-        cause: rtdbSyncErr,
+        message: `Không thể đồng bộ bảng mã PIN (pin_claims) lên PocketBase (${code}).`,
+        details: { originalCode: code, target: "pocketbase" },
+        cause: pbSyncErr,
         retryable: true,
         affectsData: true
       });
@@ -746,13 +595,13 @@ export const pinMixin = {
       throw wrapped;
     }
 
-    if (firestoreSyncErr && (requiredEngine === "firestore" || rtdbSyncErr)) {
-      const code = String(firestoreSyncErr?.code || "FIRESTORE_PIN_SYNC_ERROR");
+    if (rtdbSyncErr && requiredEngine === "rtdb") {
+      const code = String(rtdbSyncErr?.code || "RTDB_PIN_SYNC_ERROR");
       const wrapped = createAppError(ERROR_CODES.PIN_SYNC_FAILED, {
         legacyCode: "PIN_SYNC_FAILED",
-        message: `Không thể đồng bộ bảng mã PIN (pin_claims) lên Firestore (${code}). Caddie sẽ không thể đăng nhập bằng mã PIN cho tới khi khắc phục quyền ghi Rules!`,
-        details: { originalCode: code, target: "firestore" },
-        cause: firestoreSyncErr,
+        message: `Không thể đồng bộ bảng mã PIN (pin_claims) lên RTDB (${code}).`,
+        details: { originalCode: code, target: "rtdb" },
+        cause: rtdbSyncErr,
         retryable: true,
         affectsData: true
       });

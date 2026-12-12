@@ -135,7 +135,7 @@ export const adminScoreEntryMixin = {
         : conn.connected
           ? conn.engine === "rtdb"
             ? "RTDB Online"
-            : "Firestore Online"
+            : "PocketBase Online"
           : "Mất kết nối";
       const dotCls = !isFb
         ? "bg-amber-400"

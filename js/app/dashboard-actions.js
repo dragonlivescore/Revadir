@@ -294,7 +294,7 @@ export const dashboardActionsMixin = {
     } catch (err) {
       target.isPublicOnPortal = !nextPublic;
       this.renderDashboardTournaments();
-      this.showToast("Lỗi lưu trạng thái công khai! Kiểm tra mạng hoặc Rules Firestore.");
+      this.showToast("Lỗi lưu trạng thái công khai! Kiểm tra mạng hoặc quyền quản trị máy chủ.");
     }
   },
 

@@ -1,6 +1,6 @@
 /**
  * Mixin Audit Log bất biến & Chuyển đổi trạng thái kết quả giải đấu (Task P0.2).
- * - Ghi append-only lên RTDB (`audit_logs/{slug}/{eventId}`), Firestore (`tournaments/{slug}/audit_logs/{eventId}`),
+ * - Ghi append-only lên PocketBase (`audit_logs`) hoặc Firebase RTDB (`audit_logs/{slug}/{eventId}`)
  *   và bộ nhớ cục bộ.
  * - Idempotent theo `eventId` (retry không tạo event trùng).
  * - Fail-safe: khi ghi audit thất bại, phát cảnh báo `onAuditWriteWarning` và đưa vào hàng đợi retry nếu lỗi mạng tạm.
@@ -167,6 +167,10 @@ export const auditMixin = {
     const cleanRecord = { ...record };
     if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
       const pbAdapter = await this._loadPocketBaseAdapter();
+      if (!this._pbTournamentId && this.tournamentSlug) {
+        const pub = await pbAdapter.fetchPublicTournament(this.tournamentSlug).catch(() => null);
+        if (pub?.data?.pbId) this._pbTournamentId = String(pub.data.pbId);
+      }
       const authState = pbAdapter.getAuthState();
       if (this._pbTournamentId && authState.isAuthenticated) {
         await this._runRemoteWriteWithOfflineGuard(() =>
@@ -190,7 +194,7 @@ export const auditMixin = {
       }
     }
 
-    if (this.engine === "rtdb") {
+    if (this.engine === "rtdb" || this.rtdbAuditRef || this.rtdb) {
       if (this._isCaddieRestMode?.()) {
         await this._runRemoteWriteWithOfflineGuard(() =>
           this._rtdbRestPut(
@@ -222,44 +226,6 @@ export const auditMixin = {
         this._bumpStats();
         return "rtdb";
       }
-    }
-
-    if (this.docRef) {
-      const fsTimestamp =
-        firebase?.firestore?.FieldValue?.serverTimestamp?.() ?? this.nowServer();
-      const docPayload = {
-        ...cleanRecord,
-        serverTimestamp: fsTimestamp
-      };
-      await this._runRemoteWriteWithOfflineGuard(() =>
-        this.docRef.collection("audit_logs").doc(cleanRecord.eventId).set(docPayload)
-      );
-      this.stats.firestoreWrites++;
-      this._bumpStats();
-
-      if (this.isRtdbConfigured()) {
-        if (this.rtdbAuditRef) {
-          try {
-            const svTimestamp = firebase?.database?.ServerValue?.TIMESTAMP ?? this.nowServer();
-            Promise.resolve(
-              this.rtdbAuditRef.child(cleanRecord.eventId).set({
-                ...cleanRecord,
-                serverTimestamp: svTimestamp
-              })
-            ).catch(() => {});
-          } catch (_) {}
-        } else if (this._canUseAuthenticatedRtdbRest?.() && this.tournamentSlug) {
-          this._rtdbRestPut(
-            `${this.rtdbPath}/audit_logs/${this.tournamentSlug}/${cleanRecord.eventId}`,
-            {
-              ...cleanRecord,
-              serverTimestamp: { ".sv": "timestamp" }
-            },
-            { requireAuth: true, silent: true, timeoutMs: 6000 }
-          ).catch(() => {});
-        }
-      }
-      return "firestore";
     }
 
     throw createAppError(ERROR_CODES.OFFLINE, {
@@ -431,22 +397,32 @@ export const auditMixin = {
       if (ev && ev.eventId) byId.set(ev.eventId, ev);
     });
 
-    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
-      try {
-        const pbAdapter = await this._loadPocketBaseAdapter();
-        const res = await pbAdapter.listAuditLogs(cleanSlug, { limit: limitCount });
-        const items = Array.isArray(res?.items) ? res.items : [];
-        items.forEach((row) => {
-          const ev = row?.payload && typeof row.payload === "object" ? row.payload : row;
-          if (ev && ev.eventId) byId.set(ev.eventId, ev);
-        });
-      } catch (_) {}
-    }
-
     if (this.mode === "firebase") {
-      if (this.engine === "rtdb" && this.rtdbAuditRef) {
+      if (this.isPocketBaseConfigured()) {
         try {
-          const snap = await this.rtdbAuditRef
+          const pbAdapter = await this._loadPocketBaseAdapter();
+          const res = await pbAdapter.listAuditLogs(cleanSlug, { limit: limitCount });
+          const items = Array.isArray(res?.items) ? res.items : [];
+          items.forEach((row) => {
+            const ev = row?.payload && typeof row.payload === "object" ? row.payload : row;
+            if (ev && ev.eventId) byId.set(ev.eventId, buildAuditEventRecord(ev));
+          });
+        } catch (err) {
+          log.warn("listAuditLogs PocketBase error", {
+            code: classifyErrorCode(err),
+            details: { rawCode: err?.code || "", error: err?.message || "" }
+          });
+        }
+      }
+
+      const rtdbAuditTarget =
+        this.rtdbAuditRef ||
+        (this.engine === "rtdb" && this.rtdb && cleanSlug
+          ? this.rtdb.ref(`${this.rtdbPath}/audit_logs/${cleanSlug}`)
+          : null);
+      if (rtdbAuditTarget) {
+        try {
+          const snap = await rtdbAuditTarget
             .orderByChild("clientTimestamp")
             .limitToLast(limitCount)
             .get();
@@ -462,35 +438,6 @@ export const auditMixin = {
           }
         } catch (err) {
           log.warn("listAuditLogs RTDB error", {
-            code: classifyErrorCode(err),
-            details: { rawCode: err?.code || "", error: err?.message || "" }
-          });
-        }
-      } else if (this.docRef) {
-        try {
-          const snap = await this.docRef
-            .collection("audit_logs")
-            .orderBy("clientTimestamp", "desc")
-            .limit(limitCount)
-            .get();
-          this.stats.firestoreReads += snap.size || 1;
-          this._bumpStats();
-          snap.forEach((doc) => {
-            const data = doc.data() || {};
-            const rawServerTs = data.serverTimestamp;
-            const serverTsMs =
-              rawServerTs && typeof rawServerTs.toMillis === "function"
-                ? rawServerTs.toMillis()
-                : Number(rawServerTs) || null;
-            const rec = buildAuditEventRecord({
-              ...data,
-              eventId: data.eventId || doc.id,
-              serverTimestamp: serverTsMs
-            });
-            byId.set(rec.eventId, rec);
-          });
-        } catch (err) {
-          log.warn("listAuditLogs Firestore error", {
             code: classifyErrorCode(err),
             details: { rawCode: err?.code || "", error: err?.message || "" }
           });
@@ -568,36 +515,21 @@ export const auditMixin = {
       "settings/scoringLocked": nextScoringLocked,
       updatedAt: now
     };
-    const fsLegacyUpdates = {
-      "settings.resultStatus": toStatus,
-      "settings.resultStatusUpdatedAt": now,
-      "settings.resultStatusUpdatedBy": current.settings.resultStatusUpdatedBy,
-      "settings.resultStatusReason": cleanReason,
-      "settings.scoringLocked": nextScoringLocked,
-      updatedAt: now
-    };
     const controlUpdates = {
       resultStatus: toStatus,
       scoringLocked: nextScoringLocked,
       lockUpdatedAt: now
     };
 
-    const subOps = [];
+    let clearedAnyOverride = false;
     if (toStatus === "OFFICIAL" || toStatus === "ARCHIVED") {
       const clearOverrides = (list, subCol, lockMapKey) => {
         list.forEach((item) => {
           if (item.adminUnlockedOverride) {
             item.adminUnlockedOverride = false;
+            clearedAnyOverride = true;
             rtdbUpdates[`${subCol}/${item.id}/adminUnlockedOverride`] = false;
-            fsLegacyUpdates[`${subCol}.${item.id}.adminUnlockedOverride`] = false;
             controlUpdates[`${lockMapKey}/${item.id}/adminUnlockedOverride`] = false;
-            if (this.docRef) {
-              subOps.push({
-                type: "update",
-                ref: this.docRef.collection(subCol).doc(item.id),
-                data: { adminUnlockedOverride: false, updatedAt: now }
-              });
-            }
           }
         });
       };
@@ -609,27 +541,21 @@ export const auditMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "rtdb" && this.rtdbRef) {
-        await this.rtdbRef.update(rtdbUpdates);
-        this.stats.rtdbWrites++;
-        this._bumpStats();
-      } else if (this.storageLayout === "sharded_v2" && this.docRef) {
-        subOps.unshift({
-          type: "update",
-          ref: this.docRef,
-          data: fsLegacyUpdates
+      if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: clearedAnyOverride,
+          includePins: false
         });
-        await this._commitFirestoreOpsInChunks(subOps);
-        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
-      } else if (this.docRef) {
-        await this.docRef.update(fsLegacyUpdates);
-        this.stats.firestoreWrites++;
-        this._bumpStats();
-        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
-      }
-
-      if (this.rtdbControlRef) {
-        this.rtdbControlRef.update(controlUpdates).catch(() => {});
+      } else {
+        if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+        if (this.rtdbRef) {
+          await this.rtdbRef.update(rtdbUpdates);
+          this.stats.rtdbWrites++;
+          this._bumpStats();
+        }
+        if (this.rtdbControlRef) {
+          this.rtdbControlRef.update(controlUpdates).catch(() => {});
+        }
       }
     }
 

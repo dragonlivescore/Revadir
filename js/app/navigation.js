@@ -268,9 +268,9 @@ export const navigationMixin = {
       },
       onAutoFailover: (newEngine) => {
         this.showToast(
-          newEngine === "firestore"
-            ? "⚡ Firebase RTDB gặp sự cố — Đã tự động chuyển nóng sang Cloud Firestore dự phòng an toàn!"
-            : "⚡ Cloud Firestore chạm giới hạn đọc ngày — Đã tự động chuyển nóng sang Firebase Realtime DB an toàn!"
+          newEngine === "rtdb"
+            ? "⚡ PocketBase VPS gián đoạn — Đã tự động chuyển nóng sang Firebase RTDB dự phòng an toàn!"
+            : "⚡ Firebase RTDB gặp sự cố — Đã tự động chuyển nóng về PocketBase VPS an toàn!"
         );
         getAdminUI()?.renderEngineControlUI(this);
         if (this.state.view === "admin" || this.state.opsDashboardOpen) {
@@ -480,7 +480,7 @@ export const navigationMixin = {
     if (adminQuickBtn) {
       adminQuickBtn.innerHTML =
         conn.mode === "firebase"
-          ? `<span>⚡ Chuyển đổi DB (${conn.engine === "rtdb" ? "RTDB" : "Firestore"})</span>`
+          ? `<span>⚡ Chuyển đổi DB (${conn.engine === "rtdb" ? "RTDB" : "PocketBase"})</span>`
           : `<span>⚡ Chuyển đổi DB</span>`;
     }
 
@@ -521,7 +521,7 @@ export const navigationMixin = {
             "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-bold shrink-0 hover:brightness-110 active:scale-95 transition";
           if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot";
           caddieSyncText.textContent = "Đã lưu";
-          caddieSyncPill.title = `Đã đồng bộ (${isRtdb ? "RTDB" : "Firestore"}) — bấm để làm mới`;
+          caddieSyncPill.title = `Đã đồng bộ (${isRtdb ? "RTDB" : "PocketBase"}) — bấm để làm mới`;
         } else if (conn.error) {
           caddieSyncPill.className =
             "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/25 text-rose-200 text-[11px] font-bold shrink-0";

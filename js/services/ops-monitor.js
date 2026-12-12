@@ -36,24 +36,25 @@ export function formatRelativeAgeVN(ts, now = Date.now()) {
 }
 
 function resolveEngineLabel(engine, mode) {
+  if (engine === "pocketbase") return "PocketBase (VPS)";
   if (engine === "rtdb") return "Firebase RTDB";
-  if (engine === "firestore") return "Cloud Firestore";
   if (engine === "local" || mode === "local") return "Local Mode";
   return UNKNOWN_LABEL;
 }
 
-function resolveTransportLabel(engine, mode, rtdbTransportMode, firestoreSyncMode) {
+function resolveTransportLabel(engine, mode, rtdbTransportMode, pbTransportMode) {
   if (engine === "local" || mode === "local") return "Lưu cục bộ trên trình duyệt";
+  if (engine === "pocketbase") {
+    if (pbTransportMode === "admin_sse") return "Admin SSE Realtime";
+    if (pbTransportMode === "caddie_sse") return "Caddie SSE nhánh hẹp";
+    if (pbTransportMode === "edge_rest") return "Edge/REST (0 SSE)";
+    return "PocketBase HTTP/SSE";
+  }
   if (engine === "rtdb") {
     if (rtdbTransportMode === "full_realtime") return "Admin Realtime";
     if (rtdbTransportMode === "caddie_rest") return "Caddie HTTP REST (0 WebSocket)";
     if (rtdbTransportMode === "caddie_narrow") return "Caddie nhánh hẹp";
     if (rtdbTransportMode === "edge_rest") return "Edge/REST (0 WebSocket)";
-    return UNKNOWN_LABEL;
-  }
-  if (engine === "firestore") {
-    if (firestoreSyncMode === "eco") return "Eco Read-Saver";
-    if (firestoreSyncMode === "realtime") return "Realtime (onSnapshot)";
     return UNKNOWN_LABEL;
   }
   return UNKNOWN_LABEL;
@@ -161,7 +162,7 @@ function resolveFailoverSummary(failoverState) {
     statusLabel = "Failover thất bại (cần kiểm tra ngay)";
   } else if (active) {
     severity = "warning";
-    statusLabel = `Đã tự động failover: ${(fromEngine || "FIRESTORE").toUpperCase()} → ${(toEngine || "RTDB").toUpperCase()}`;
+    statusLabel = `Đã tự động failover: ${(fromEngine || "POCKETBASE").toUpperCase()} → ${(toEngine || "RTDB").toUpperCase()}`;
   }
 
   return {
@@ -186,13 +187,14 @@ export function buildOpsMonitorSnapshot(input = {}) {
     globalEngine = "",
     deviceOverrideEngine = "",
     urlOverrideEngine = "",
-    firestoreSyncMode = "",
+    pbTransportMode = "",
     rtdbTransportMode = "",
     storageLayout = "",
     connected = null,
+    isPocketBaseConfigured = false,
     isRtdbConfigured = false,
+    lastPocketBaseError = "",
     lastRtdbError = "",
-    lastFirestoreError = "",
     stats = null,
     presenceStats = null,
     lastSeenByEntity = null,
@@ -213,7 +215,7 @@ export function buildOpsMonitorSnapshot(input = {}) {
 
   const presenceSupported = Boolean(
     mode === "firebase" &&
-      isRtdbConfigured &&
+      (isRtdbConfigured || isPocketBaseConfigured) &&
       presenceStats &&
       presenceStats.supported === true
   );
@@ -222,9 +224,9 @@ export function buildOpsMonitorSnapshot(input = {}) {
   const effectiveStorageLayout = storageLayout || tournament?.storageLayout || "";
   const connBool = typeof connected === "boolean" ? connected : null;
   const lastError =
-    engine === "firestore"
-      ? String(lastFirestoreError || lastRtdbError || "")
-      : String(lastRtdbError || lastFirestoreError || "");
+    engine === "pocketbase"
+      ? String(lastPocketBaseError || lastRtdbError || "")
+      : String(lastRtdbError || lastPocketBaseError || "");
 
   const connection = {
     mode: mode || "",
@@ -233,9 +235,9 @@ export function buildOpsMonitorSnapshot(input = {}) {
     globalEngine: globalEngine || "",
     deviceOverrideEngine: deviceOverrideEngine || "",
     urlOverrideEngine: urlOverrideEngine || "",
-    firestoreSyncMode: firestoreSyncMode || "",
+    pbTransportMode: pbTransportMode || "",
     rtdbTransportMode: rtdbTransportMode || "",
-    transportLabel: resolveTransportLabel(engine, mode, rtdbTransportMode, firestoreSyncMode),
+    transportLabel: resolveTransportLabel(engine, mode, rtdbTransportMode, pbTransportMode),
     storageLayout: effectiveStorageLayout,
     storageLayoutLabel: resolveStorageLayoutLabel(effectiveStorageLayout),
     connected: connBool,

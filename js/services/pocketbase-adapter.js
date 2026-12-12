@@ -5,7 +5,7 @@
  * Giao diện chuẩn hóa kết nối PocketBase cho toàn bộ tầng `js/services/data/*`:
  *   - Tương thích PocketBase JS SDK ^0.29.0 (`authStore.record`, `autoCancellation(false)`).
  *   - Chuẩn hóa lỗi HTTP/hook về `ERROR_CODES` của ứng dụng để `isTransientNetworkError`
- *     và `offline-queue.js` hoạt động đồng nhất giữa RTDB, Firestore và PocketBase.
+ *     và `offline-queue.js` hoạt động đồng nhất giữa PocketBase (chính) và RTDB (dự phòng).
  *   - Hỗ trợ SSE Realtime hẹp: Caddie chỉ subscribe đúng 1 bản ghi flight/match + settings;
  *     khán giả không mở kết nối SSE trực tiếp vào VPS (đi qua Cloudflare `_worker.js`).
  */
@@ -28,13 +28,10 @@ export function getPocketBaseConfig() {
     ? window.APP_CONFIG
     : {};
   const rawUrl = String(cfg.pocketbaseUrl || "").trim().replace(/\/+$/, "");
-  const defaultEngine = String(cfg.defaultEngine || "rtdb").trim().toLowerCase();
+  const defaultEngine = String(cfg.defaultEngine || "pocketbase").trim().toLowerCase();
   return {
     pocketbaseUrl: rawUrl,
-    defaultEngine:
-      defaultEngine === "pocketbase" || defaultEngine === "firestore" || defaultEngine === "rtdb"
-        ? defaultEngine
-        : "rtdb"
+    defaultEngine: defaultEngine === "rtdb" ? "rtdb" : "pocketbase"
   };
 }
 
@@ -573,6 +570,44 @@ export async function deleteBackup(recordId, options = {}) {
   );
 }
 
+export async function deleteTournamentBySlug(slug, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(async (signal) => {
+    try {
+      const rec = await pb.collection("tournaments").getFirstListItem(
+        pb.filter("slug = {:slug}", { slug }),
+        { signal, requestKey: null }
+      );
+      if (!rec?.id) return { ok: true, deleted: false };
+      await pb.collection("tournaments").delete(rec.id, { signal, requestKey: null });
+      return { ok: true, deleted: true, id: rec.id };
+    } catch (err) {
+      if (err?.status === 404) return { ok: true, deleted: false };
+      throw err;
+    }
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
+export async function updateTournamentPortalMeta(slug, patch = {}, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(async (signal) => {
+    const rec = await pb.collection("tournaments").getFirstListItem(
+      pb.filter("slug = {:slug}", { slug }),
+      { signal, requestKey: null }
+    );
+    const body = {};
+    if (typeof patch.isPublicOnPortal === "boolean") {
+      body.isPublicOnPortal = patch.isPublicOnPortal;
+    }
+    if (patch.meta && typeof patch.meta === "object") {
+      body.meta = { ...(rec.meta && typeof rec.meta === "object" ? rec.meta : {}), ...patch.meta };
+    }
+    if (Object.keys(body).length === 0) return rec;
+    body.updatedAt = Date.now();
+    return pb.collection("tournaments").update(rec.id, body, { signal, requestKey: null });
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
+}
+
 export async function upsertPresence(payload, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   return _withTimeout(async (signal) => {
@@ -753,6 +788,8 @@ export const PocketBaseAdapter = Object.freeze({
   listBackups,
   createBackup,
   deleteBackup,
+  deleteTournamentBySlug,
+  updateTournamentPortalMeta,
   upsertPresence,
   deletePresence,
   subscribeTournamentSettings,

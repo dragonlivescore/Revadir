@@ -72,7 +72,7 @@ export function formatDivShortLabel(divName) {
 export const adminBrandingMixin = {
   /**
    * Nén & thu nhỏ ảnh logo tải từ máy xuống tối đa 160x160px (WebP/JPEG chất lượng 0.82)
-   * thành chuỗi `data:image/...` siêu nhẹ để lưu Firestore và khớp CSP `img-src`.
+   * thành chuỗi `data:image/...` siêu nhẹ để lưu cấu hình giải và khớp CSP `img-src`.
    */
   compressImageFileToDataUrl(file, maxDim = 160, quality = 0.82) {
     return new Promise((resolve, reject) => {
@@ -211,7 +211,7 @@ export const adminBrandingMixin = {
             const origH = img.naturalHeight || img.height || 720;
             const aspectRatio = normalizeBannerAspectRatio(origW / Math.max(1, origH));
 
-            // 1. Bản HD cho Leaderboard & TV Mode (giữ an toàn dưới ngưỡng Firestore)
+            // 1. Bản HD cho Leaderboard & TV Mode (giữ gọn nhẹ dưới ngưỡng lưu trữ)
             const hdAttempts = [
               { maxW: 1280, maxH: 900, q: 0.8 },
               { maxW: 1280, maxH: 900, q: 0.72 },

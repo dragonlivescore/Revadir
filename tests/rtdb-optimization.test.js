@@ -96,6 +96,10 @@ describe("RTDB-First Architecture & Optimizations", () => {
       removeItem: (k) => store.delete(k)
     });
     vi.stubGlobal("window", {
+      APP_CONFIG: {
+        defaultEngine: "pocketbase",
+        pocketbaseUrl: "https://api.dragonlivescore.com"
+      },
       FIREBASE_CONFIG: {
         apiKey: "AIzaSyTestKey123456",
         projectId: "dragon-livescore",
@@ -114,7 +118,7 @@ describe("RTDB-First Architecture & Optimizations", () => {
     DataService.disconnectTournament();
     DataService.mode = "firebase";
     DataService.engine = "rtdb";
-    DataService.globalEngine = DEFAULT_PRIMARY_ENGINE;
+    DataService.globalEngine = "rtdb";
     DataService.urlOverrideEngine = "";
     DataService.deviceOverrideEngine = "";
     DataService.storageLayout = "sharded_v2";
@@ -136,11 +140,13 @@ describe("RTDB-First Architecture & Optimizations", () => {
       caddieEntityId: ""
     };
     DataService.stats = {
-      firestoreReads: 0,
-      firestoreWrites: 0,
       rtdbEvents: 0,
       rtdbWrites: 0,
       rtdbRestHits: 0,
+      pbHits: 0,
+      pbWrites: 0,
+      pbBytesRead: 0,
+      pbBytesWritten: 0,
       edgeHits: 0,
       lastSyncAt: 0
     };
@@ -152,21 +158,22 @@ describe("RTDB-First Architecture & Optimizations", () => {
     vi.restoreAllMocks();
   });
 
-  it("chọn RTDB làm engine mặc định và vẫn tôn trọng chuyển nóng sang Firestore", () => {
-    expect(DEFAULT_PRIMARY_ENGINE).toBe("rtdb");
-    expect(DataService.getEffectiveEngine()).toBe("rtdb");
-
-    DataService.globalEngine = "firestore";
-    expect(DataService.getEffectiveEngine()).toBe("firestore");
+  it("chọn PocketBase làm engine mặc định và vẫn tôn trọng chuyển nóng sang RTDB dự phòng", () => {
+    DataService.globalEngine = DEFAULT_PRIMARY_ENGINE;
+    expect(DEFAULT_PRIMARY_ENGINE).toBe("pocketbase");
+    expect(DataService.getEffectiveEngine()).toBe("pocketbase");
 
     DataService.globalEngine = "rtdb";
-    DataService.urlOverrideEngine = "firestore";
-    expect(DataService.getEffectiveEngine()).toBe("firestore");
+    expect(DataService.getEffectiveEngine()).toBe("rtdb");
 
-    // Nếu RTDB không cấu hình -> tự lùi sang Firestore
+    DataService.globalEngine = "pocketbase";
+    DataService.urlOverrideEngine = "rtdb";
+    expect(DataService.getEffectiveEngine()).toBe("rtdb");
+
+    // Nếu PocketBase không cấu hình -> tự lùi sang RTDB dự phòng
     DataService.urlOverrideEngine = "";
-    globalThis.window.FIREBASE_CONFIG.databaseURL = "";
-    expect(DataService.getEffectiveEngine()).toBe("firestore");
+    globalThis.window.APP_CONFIG.pocketbaseUrl = "";
+    expect(DataService.getEffectiveEngine()).toBe("rtdb");
   });
 
   it("Khán giả trên RTDB dùng HTTP REST fallback và KHÔNG mở bất kỳ WebSocket RTDB nào (0 kết nối đồng thời)", async () => {
@@ -201,7 +208,7 @@ describe("RTDB-First Architecture & Optimizations", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toContain("/dragon_livescore_tournament/tournaments/test-rtdb.json");
     expect(DataService.stats.rtdbRestHits).toBe(1);
-    expect(DataService.stats.firestoreReads).toBe(0);
+    expect(DataService.stats.pbHits).toBe(0);
     expect(received.length).toBe(1);
     expect(received[0].flights).toHaveLength(2);
     expect(received[0].flights[0].players[0].club).toBe("Dragon Club");
@@ -393,8 +400,8 @@ describe("RTDB-First Architecture & Optimizations", () => {
     };
 
     DataService.rtdb = fakeRtdb;
-    DataService.db = null;
     DataService._firebaseInitialized = true;
+    globalThis.window.APP_CONFIG.defaultEngine = "rtdb";
     DataService.clientContext = {
       view: "leaderboard",
       tvMode: false,

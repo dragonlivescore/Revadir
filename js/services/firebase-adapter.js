@@ -2,9 +2,9 @@
  * ============================================================================
  * FIREBASE MODULAR SDK ADAPTER (v11+ ESM, TREE-SHAKABLE)
  * ============================================================================
- * Bọc các hàm modular (`firebase/app`, `firebase/auth`, `firebase/firestore`,
- * `firebase/database`) thành giao diện gọn nhẹ tương thích 100% với các lời gọi
- * trong `data-service.js` mà không cần tải 4 file compat từ CDN `gstatic.com`.
+ * Bọc các hàm modular (`firebase/app`, `firebase/auth`, `firebase/database`)
+ * thành giao diện gọn nhẹ tương thích 100% với `data-service.js` cho vai trò
+ * Firebase RTDB dự phòng (đã loại bỏ hoàn toàn Cloud Firestore).
  */
 
 import { initializeApp as modularInitializeApp, getApps, getApp } from "firebase/app";
@@ -19,25 +19,6 @@ import {
   browserLocalPersistence,
   browserSessionPersistence
 } from "firebase/auth";
-import {
-  getFirestore,
-  collection as fsCollection,
-  doc as fsDoc,
-  getDoc as fsGetDoc,
-  getDocs as fsGetDocs,
-  setDoc as fsSetDoc,
-  updateDoc as fsUpdateDoc,
-  deleteDoc as fsDeleteDoc,
-  addDoc as fsAddDoc,
-  onSnapshot as fsOnSnapshot,
-  writeBatch as fsWriteBatch,
-  query as fsQuery,
-  where as fsWhere,
-  orderBy as fsOrderBy,
-  limit as fsLimit,
-  deleteField,
-  serverTimestamp
-} from "firebase/firestore";
 import {
   getDatabase,
   ref as rtdbRef,
@@ -59,7 +40,6 @@ import {
 } from "firebase/database";
 
 let _cachedAuth = null;
-let _cachedDb = null;
 let _cachedRtdb = null;
 
 function _ensureApp() {
@@ -68,153 +48,6 @@ function _ensureApp() {
     throw new Error("Firebase App chưa được khởi tạo (initializeApp).");
   }
   return getApp();
-}
-
-function _unwrapDocRef(docRef) {
-  return docRef && docRef._raw ? docRef._raw : docRef;
-}
-
-function _hasOptions(options) {
-  return Boolean(options && typeof options === "object" && Object.keys(options).length > 0);
-}
-
-// ============================================================================
-// FIRESTORE ADAPTER
-// ============================================================================
-function _wrapDocSnapshot(rawSnap) {
-  return {
-    id: rawSnap.id,
-    exists: typeof rawSnap.exists === "function" ? rawSnap.exists() : Boolean(rawSnap.exists),
-    metadata: rawSnap.metadata,
-    ref: _wrapDocRef(rawSnap.ref),
-    data: () => rawSnap.data(),
-    get: (fieldPath) => rawSnap.get(fieldPath)
-  };
-}
-
-function _wrapQuerySnapshot(rawSnap) {
-  const docs = rawSnap.docs.map((d) => _wrapDocSnapshot(d));
-  return {
-    docs,
-    size: rawSnap.size,
-    empty: rawSnap.empty,
-    metadata: rawSnap.metadata,
-    forEach: (cb) => docs.forEach(cb),
-    docChanges: () =>
-      rawSnap.docChanges().map((chg) => ({
-        type: chg.type,
-        doc: _wrapDocSnapshot(chg.doc),
-        oldIndex: chg.oldIndex,
-        newIndex: chg.newIndex
-      }))
-  };
-}
-
-function _wrapDocRef(rawDocRef) {
-  return {
-    _raw: rawDocRef,
-    id: rawDocRef.id,
-    path: rawDocRef.path,
-    collection(subPath) {
-      return _wrapCollectionOrQuery(fsCollection(rawDocRef, subPath), [], true);
-    },
-    async get() {
-      const snap = await fsGetDoc(rawDocRef);
-      return _wrapDocSnapshot(snap);
-    },
-    set(data, options) {
-      return _hasOptions(options) ? fsSetDoc(rawDocRef, data, options) : fsSetDoc(rawDocRef, data);
-    },
-    update(data) {
-      return fsUpdateDoc(rawDocRef, data);
-    },
-    delete() {
-      return fsDeleteDoc(rawDocRef);
-    },
-    onSnapshot(onNext, onError) {
-      const wrappedNext = (snap) => onNext(_wrapDocSnapshot(snap));
-      return typeof onError === "function"
-        ? fsOnSnapshot(rawDocRef, wrappedNext, onError)
-        : fsOnSnapshot(rawDocRef, wrappedNext);
-    }
-  };
-}
-
-function _wrapCollectionOrQuery(rawColRef, constraints = [], isBaseCollection = false) {
-  const buildTarget = () =>
-    constraints.length > 0 ? fsQuery(rawColRef, ...constraints) : rawColRef;
-
-  const wrapper = {
-    _raw: rawColRef,
-    where(field, opStr, value) {
-      return _wrapCollectionOrQuery(rawColRef, [...constraints, fsWhere(field, opStr, value)], false);
-    },
-    orderBy(field, directionStr) {
-      const constraint = directionStr ? fsOrderBy(field, directionStr) : fsOrderBy(field);
-      return _wrapCollectionOrQuery(rawColRef, [...constraints, constraint], false);
-    },
-    limit(count) {
-      return _wrapCollectionOrQuery(rawColRef, [...constraints, fsLimit(count)], false);
-    },
-    async get() {
-      const snap = await fsGetDocs(buildTarget());
-      return _wrapQuerySnapshot(snap);
-    },
-    onSnapshot(onNext, onError) {
-      const wrappedNext = (snap) => onNext(_wrapQuerySnapshot(snap));
-      return typeof onError === "function"
-        ? fsOnSnapshot(buildTarget(), wrappedNext, onError)
-        : fsOnSnapshot(buildTarget(), wrappedNext);
-    }
-  };
-
-  if (isBaseCollection) {
-    wrapper.id = rawColRef.id;
-    wrapper.path = rawColRef.path;
-    wrapper.doc = (docId) =>
-      docId !== undefined ? _wrapDocRef(fsDoc(rawColRef, String(docId))) : _wrapDocRef(fsDoc(rawColRef));
-    wrapper.add = async (data) => {
-      const addedRef = await fsAddDoc(rawColRef, data);
-      return _wrapDocRef(addedRef);
-    };
-  }
-
-  return wrapper;
-}
-
-function _createFirestoreAdapter(rawDb) {
-  return {
-    _raw: rawDb,
-    collection(path) {
-      return _wrapCollectionOrQuery(fsCollection(rawDb, path), [], true);
-    },
-    doc(path) {
-      return _wrapDocRef(fsDoc(rawDb, path));
-    },
-    batch() {
-      const rawBatch = fsWriteBatch(rawDb);
-      const batchWrapper = {
-        set(docRef, data, options) {
-          const target = _unwrapDocRef(docRef);
-          if (_hasOptions(options)) rawBatch.set(target, data, options);
-          else rawBatch.set(target, data);
-          return batchWrapper;
-        },
-        update(docRef, data) {
-          rawBatch.update(_unwrapDocRef(docRef), data);
-          return batchWrapper;
-        },
-        delete(docRef) {
-          rawBatch.delete(_unwrapDocRef(docRef));
-          return batchWrapper;
-        },
-        commit() {
-          return rawBatch.commit();
-        }
-      };
-      return batchWrapper;
-    }
-  };
 }
 
 // ============================================================================
@@ -402,19 +235,8 @@ function _createAuthAdapter(rawAuth) {
 }
 
 // ============================================================================
-// EXPORT ADAPTER TƯƠNG THÍCH `firebase`
+// EXPORT ADAPTER TƯƠNG THÍCH `firebase` (RTDB + Auth)
 // ============================================================================
-function firestore() {
-  if (!_cachedDb) {
-    _cachedDb = _createFirestoreAdapter(getFirestore(_ensureApp()));
-  }
-  return _cachedDb;
-}
-firestore.FieldValue = {
-  delete: () => deleteField(),
-  serverTimestamp: () => serverTimestamp()
-};
-
 function database() {
   if (!_cachedRtdb) {
     _cachedRtdb = _createRtdbAdapter(getDatabase(_ensureApp()));
@@ -447,7 +269,6 @@ export const firebase = {
     if (getApps().length > 0) return getApp();
     return modularInitializeApp(config);
   },
-  firestore,
   database,
   auth
 };

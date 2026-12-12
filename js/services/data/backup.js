@@ -1,12 +1,10 @@
 /**
- * Sao lưu & khôi phục dữ liệu giải đấu trên Firestore / RTDB.
+ * Sao lưu & khôi phục dữ liệu giải đấu trên PocketBase (CHÍNH) / Firebase RTDB (DỰ PHÒNG).
  */
 
 import { normalizeCourseComboId } from "../../config/courses.js";
 import { MatchPlayEngine } from "../../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
-import { firebase } from "../firebase-adapter.js";
-import { FIRESTORE_BACKUP_COLLECTION } from "./constants.js";
 
 function isInlineDataImageUrl(val) {
   return typeof val === "string" && /^data:image\//i.test(val.trim());
@@ -15,7 +13,7 @@ function isInlineDataImageUrl(val) {
 export const backupMixin = {
   /**
    * Lược bỏ chuỗi ảnh base64 (`data:image/...`) khỏi bản sao lưu/snapshot để tránh
-   * vượt trần 1 MiB/doc của Firestore và 5 MiB `localStorage` trên điện thoại.
+   * phình dung lượng gói tin trên máy chủ và vượt trần 5 MiB `localStorage` trên điện thoại.
    * Các đường dẫn URL ảnh tĩnh (`/logo-...`, `https://...`) vẫn được giữ nguyên.
    */
   stripInlineBase64Logos(tournamentData) {
@@ -192,27 +190,33 @@ export const backupMixin = {
       label: String(label || "Sao lưu server").trim(),
       isAuto: Boolean(isAuto),
       summary: this.buildSummaryForBackup(normalized),
-      tournament: this.stripInlineBase64Logos(this._buildFirestoreDocument(normalized, { includePins: true }))
+      tournament: this.stripInlineBase64Logos(this._buildTournamentBackupDocument(normalized, { includePins: true }))
     };
 
-    if (this.engine === "pocketbase" && this.isPocketBaseConfigured() && this._pbTournamentId) {
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
       const pbAdapter = await this._loadPocketBaseAdapter();
-      const backupId = `bkp_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const created = await pbAdapter.createBackup({
-        tournament: this._pbTournamentId,
-        slug: this.tournamentSlug,
-        backupId,
-        label: docPayload.label,
-        createdAt: now,
-        createdBy: this.authStatus?.email || "admin",
-        snapshot: docPayload
-      });
-      this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
-      this._bumpStats();
-      return { id: created?.id || backupId, ...docPayload };
+      if (!this._pbTournamentId && this.tournamentSlug) {
+        const pub = await pbAdapter.fetchPublicTournament(this.tournamentSlug).catch(() => null);
+        if (pub?.data?.pbId) this._pbTournamentId = String(pub.data.pbId);
+      }
+      if (this._pbTournamentId) {
+        const backupId = `bkp_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        const created = await pbAdapter.createBackup({
+          tournament: this._pbTournamentId,
+          slug: this.tournamentSlug,
+          backupId,
+          label: docPayload.label,
+          createdAt: now,
+          createdBy: this.authStatus?.email || "admin",
+          snapshot: docPayload
+        });
+        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+        this._bumpStats();
+        return { id: created?.id || backupId, ...docPayload };
+      }
     }
 
-    if (this.engine === "rtdb") {
+    if (this.isRtdbConfigured() || this.rtdbBackupRef) {
       // Nếu tab Admin đang ẩn (WebSocket tạm ngắt qua goOffline) -> vẫn lưu thành công qua RTDB REST!
       if (this._rtdbSocketOfflineByIdle && this._canUseAuthenticatedRtdbRest?.() && this.tournamentSlug) {
         const backupId = `bkp_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -225,7 +229,7 @@ export const backupMixin = {
         this._bumpStats();
         return { id: backupId, ...docPayload };
       }
-      if (!this.rtdbBackupRef) {
+      if (!this.rtdbBackupRef && this.rtdb) {
         this._ensureRtdbRefs?.();
       }
       if (this.rtdbBackupRef) {
@@ -236,16 +240,6 @@ export const backupMixin = {
         return { id: pushed.key, ...docPayload };
       }
     }
-
-    if (this.db) {
-      const added = await this.db.collection(FIRESTORE_BACKUP_COLLECTION).add(docPayload);
-      this.stats.firestoreWrites++;
-      this._bumpStats();
-      if (this.rtdbBackupRef) {
-        this.rtdbBackupRef.push(docPayload).catch(() => {});
-      }
-      return { id: added.id, ...docPayload };
-    }
     return null;
   },
 
@@ -254,25 +248,25 @@ export const backupMixin = {
     this._requireAdmin("đọc danh sách sao lưu Server");
     const currentSlug = this.tournamentSlug || "default";
 
-    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
-      try {
-        const pbAdapter = await this._loadPocketBaseAdapter();
-        const res = await pbAdapter.listBackups(currentSlug, { limit: limitCount });
-        const items = Array.isArray(res?.items) ? res.items : [];
-        return items.map((row) => ({
-          id: row.id,
-          ...(row.snapshot && typeof row.snapshot === "object" ? row.snapshot : {}),
-          label: row.label || row.snapshot?.label || "Sao lưu PocketBase",
-          createdAt: Number(row.createdAt) || Number(row.snapshot?.createdAt) || 0
-        }));
-      } catch (_) {
-        return [];
-      }
-    }
+    const readFromPocketBase = async () => {
+      if (!this.isPocketBaseConfigured()) return [];
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const res = await pbAdapter.listBackups(currentSlug, { limit: limitCount });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return items.map((row) => ({
+        id: row.id,
+        ...(row.snapshot && typeof row.snapshot === "object" ? row.snapshot : {}),
+        label: row.label || row.snapshot?.label || "Sao lưu PocketBase",
+        createdAt: Number(row.createdAt) || Number(row.snapshot?.createdAt) || 0
+      }));
+    };
 
     const readFromRtdb = async () => {
-      if (!this.rtdbBackupRef) return [];
-      const snap = await this.rtdbBackupRef.orderByChild("createdAt").limitToLast(limitCount).get();
+      const bkpRef =
+        this.rtdbBackupRef ||
+        (this.rtdb && currentSlug ? this.rtdb.ref(`${this.rtdbPath}/tournament_backups/${currentSlug}`) : null);
+      if (!bkpRef) return [];
+      const snap = await bkpRef.orderByChild("createdAt").limitToLast(limitCount).get();
       this.stats.rtdbEvents++;
       this._bumpStats();
       const raw = snap.val() || {};
@@ -281,48 +275,24 @@ export const backupMixin = {
         .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
     };
 
-    const readFromFirestore = async () => {
-      if (!this.db) return [];
-      const fetchLimit = Math.max(25, limitCount * 3);
-      const snap = await this.db
-        .collection(FIRESTORE_BACKUP_COLLECTION)
-        .orderBy("createdAt", "desc")
-        .limit(fetchLimit)
-        .get();
-      this.stats.firestoreReads += snap.size || 1;
-      this._bumpStats();
-      const list = [];
-      snap.forEach((doc) => {
-        const data = doc.data() || {};
-        if (!data.tournamentSlug || data.tournamentSlug === currentSlug) {
-          list.push({ id: doc.id, ...data });
-        }
-      });
-      return list.slice(0, limitCount);
-    };
-
     if (this.engine === "rtdb") {
       try {
         const rtdbList = await readFromRtdb();
         if (rtdbList.length > 0) return rtdbList;
       } catch (e) {}
-      if (this.db) {
-        try {
-          return await readFromFirestore();
-        } catch (e) {}
-      }
+      try {
+        return await readFromPocketBase();
+      } catch (e) {}
       return [];
     }
 
     try {
-      const fsList = await readFromFirestore();
-      if (fsList.length > 0) return fsList;
+      const pbList = await readFromPocketBase();
+      if (pbList.length > 0) return pbList;
     } catch (e) {}
-    if (this.rtdbBackupRef) {
-      try {
-        return await readFromRtdb();
-      } catch (e) {}
-    }
+    try {
+      return await readFromRtdb();
+    } catch (e) {}
     return [];
   },
 
@@ -332,8 +302,6 @@ export const backupMixin = {
     const isStroke = isStrokePlayFormat(current.settings.formatType);
     const now = this.nowServer();
     const rtdbUpdates = { updatedAt: now };
-    const fsLegacyUpdates = { updatedAt: now };
-    const subOps = [];
     let restoredCount = 0;
 
     if (isStroke) {
@@ -352,19 +320,6 @@ export const backupMixin = {
         rtdbUpdates[`flights/${fl.id}/locked`] = false;
         rtdbUpdates[`flights/${fl.id}/finishedAt`] = null;
         rtdbUpdates[`flights/${fl.id}/updatedAt`] = now;
-        fsLegacyUpdates[`flights.${fl.id}.scores`] = cleanedScores;
-        if (this.docRef) {
-          subOps.push({
-            type: "update",
-            ref: this.docRef.collection("flights").doc(fl.id),
-            data: {
-              scores: cleanedScores,
-              locked: false,
-              finishedAt: firebase.firestore.FieldValue.delete(),
-              updatedAt: now
-            }
-          });
-        }
         return { ...fl, scores: cleanedScores, locked: false, finishedAt: null };
       });
     } else {
@@ -378,19 +333,6 @@ export const backupMixin = {
         rtdbUpdates[`matches/${m.id}/locked`] = false;
         rtdbUpdates[`matches/${m.id}/finishedAt`] = null;
         rtdbUpdates[`matches/${m.id}/updatedAt`] = now;
-        fsLegacyUpdates[`matches.${m.id}.holes`] = normHoles;
-        if (this.docRef) {
-          subOps.push({
-            type: "update",
-            ref: this.docRef.collection("matches").doc(m.id),
-            data: {
-              holes: normHoles,
-              locked: false,
-              finishedAt: firebase.firestore.FieldValue.delete(),
-              updatedAt: now
-            }
-          });
-        }
         return { ...m, holes: normHoles, locked: false, finishedAt: null };
       });
     }
@@ -402,29 +344,27 @@ export const backupMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "rtdb" && this.rtdbRef) {
-        await this.rtdbRef.update(rtdbUpdates);
-        this.stats.rtdbWrites++;
-        this._bumpStats();
-      } else if (this.storageLayout === "sharded_v2" && this.docRef) {
-        subOps.unshift({ type: "update", ref: this.docRef, data: { updatedAt: now } });
-        await this._commitFirestoreOpsInChunks(subOps);
-        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
-      } else if (this.docRef) {
-        await this.docRef.update(fsLegacyUpdates);
-        this.stats.firestoreWrites++;
-        this._bumpStats();
-        this._mirrorRtdbSilently((ref) => ref.update(rtdbUpdates));
-      }
-
-      if (this.rtdbControlRef) {
-        this.rtdbControlRef
-          .update({
-            matchLocks: null,
-            flightLocks: null,
-            lockUpdatedAt: now
-          })
-          .catch(() => {});
+      if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: true,
+          includePins: false
+        });
+      } else {
+        if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+        if (this.rtdbRef) {
+          await this.rtdbRef.update(rtdbUpdates);
+          this.stats.rtdbWrites++;
+          this._bumpStats();
+        }
+        if (this.rtdbControlRef) {
+          this.rtdbControlRef
+            .update({
+              matchLocks: null,
+              flightLocks: null,
+              lockUpdatedAt: now
+            })
+            .catch(() => {});
+        }
       }
     }
     return restoredCount;

@@ -22,7 +22,7 @@ describe("DataService PocketBase Engine Integration (Bước B & C)", () => {
 
     vi.stubGlobal("window", {
       APP_CONFIG: {
-        defaultEngine: "rtdb",
+        defaultEngine: "pocketbase",
         pocketbaseUrl: "https://api.dragonlivescore.com"
       },
       FIREBASE_CONFIG: {
@@ -79,15 +79,15 @@ describe("DataService PocketBase Engine Integration (Bước B & C)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps default engine as rtdb and switches to pocketbase on URL override", () => {
+  it("keeps default engine as pocketbase and switches to rtdb on URL override", () => {
     DataService.urlOverrideEngine = "";
     DataService.deviceOverrideEngine = "";
     DataService.globalEngine = "";
     expect(DataService.isPocketBaseConfigured()).toBe(true);
-    expect(DataService.getEffectiveEngine()).toBe("rtdb");
-
-    DataService.urlOverrideEngine = "pocketbase";
     expect(DataService.getEffectiveEngine()).toBe("pocketbase");
+
+    DataService.urlOverrideEngine = "rtdb";
+    expect(DataService.getEffectiveEngine()).toBe("rtdb");
   });
 
   it("keeps public PocketBase viewers in zero-SSE mode while enabling SSE for Caddie/Admin", () => {

@@ -632,7 +632,7 @@ body.tv-mode #hero-strokeplay-inner .hero-stroke-spotlight-grid > div {
 body.tv-mode #hero-strokeplay-inner .hero-stroke-spotlight-grid *,
 body.tv-mode #hero-strokeplay-inner .hero-stroke-stats-bar * {
   font-size: calc(19px * var(--tv-scale)) !important;
-  line-height: 1.2 !important;
+  line-height: 1.45 !important;
 }
 
 body.tv-mode #hero-strokeplay-inner .hero-stroke-stats-bar {
