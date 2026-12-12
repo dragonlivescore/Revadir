@@ -195,6 +195,23 @@ export const backupMixin = {
       tournament: this.stripInlineBase64Logos(this._buildFirestoreDocument(normalized, { includePins: true }))
     };
 
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured() && this._pbTournamentId) {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const backupId = `bkp_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const created = await pbAdapter.createBackup({
+        tournament: this._pbTournamentId,
+        slug: this.tournamentSlug,
+        backupId,
+        label: docPayload.label,
+        createdAt: now,
+        createdBy: this.authStatus?.email || "admin",
+        snapshot: docPayload
+      });
+      this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      this._bumpStats();
+      return { id: created?.id || backupId, ...docPayload };
+    }
+
     if (this.engine === "rtdb") {
       // Nếu tab Admin đang ẩn (WebSocket tạm ngắt qua goOffline) -> vẫn lưu thành công qua RTDB REST!
       if (this._rtdbSocketOfflineByIdle && this._canUseAuthenticatedRtdbRest?.() && this.tournamentSlug) {
@@ -236,6 +253,22 @@ export const backupMixin = {
     if (this.mode !== "firebase") return [];
     this._requireAdmin("đọc danh sách sao lưu Server");
     const currentSlug = this.tournamentSlug || "default";
+
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.listBackups(currentSlug, { limit: limitCount });
+        const items = Array.isArray(res?.items) ? res.items : [];
+        return items.map((row) => ({
+          id: row.id,
+          ...(row.snapshot && typeof row.snapshot === "object" ? row.snapshot : {}),
+          label: row.label || row.snapshot?.label || "Sao lưu PocketBase",
+          createdAt: Number(row.createdAt) || Number(row.snapshot?.createdAt) || 0
+        }));
+      } catch (_) {
+        return [];
+      }
+    }
 
     const readFromRtdb = async () => {
       if (!this.rtdbBackupRef) return [];

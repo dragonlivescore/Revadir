@@ -176,6 +176,16 @@ export const DataService = {
   rtdbControlOk: false,
   lastRtdbError: "",
   lastFirestoreError: "",
+  lastPocketBaseError: "",
+  _pbTournamentId: "",
+  _pbEntityIdMap: { flights: {}, matches: {} },
+  _pbPresenceRecordId: "",
+  _pbPresenceTimer: null,
+  _pbStatsTimer: null,
+  _pbTransportMode: "",
+  _pbNarrowTargetKey: "",
+  _lastPbFetchAt: 0,
+  _fetchingPbPromise: null,
   _serverTimeOffsetMs: 0,
   _lastControlUpdatedAt: 0,
   _lastLockControlAt: 0,
@@ -227,6 +237,9 @@ export const DataService = {
     rtdbRestHits: 0,
     rtdbBytesRead: 0,
     rtdbBytesWritten: 0,
+    pbHits: 0,
+    pbWrites: 0,
+    pbSseEvents: 0,
     edgeHits: 0,
     edgeCacheHits: 0,
     edgeCacheMisses: 0,
@@ -244,6 +257,7 @@ export const DataService = {
     wsCaddie: 0,
     wsAdmin: 0,
     restCaddie: 0,
+    sseClients: 0,
     peakTotal: 0,
     peakCaddie: 0,
     peakAdmin: 0,
@@ -406,16 +420,37 @@ export const DataService = {
     return this.isRtdbConfigured() || this.isFirestoreConfigured();
   },
 
+  isPocketBaseConfigured() {
+    const url = String(
+      (typeof window !== "undefined" ? window.APP_CONFIG?.pocketbaseUrl : "") || ""
+    ).trim();
+    return /^https?:\/\/.+/i.test(url);
+  },
+
+  getConfiguredDefaultEngine() {
+    const raw = String(
+      (typeof window !== "undefined" ? window.APP_CONFIG?.defaultEngine : "") || ""
+    )
+      .trim()
+      .toLowerCase();
+    if (raw === "pocketbase" && this.isPocketBaseConfigured()) return "pocketbase";
+    if (raw === "firestore" && this.isFirestoreConfigured()) return "firestore";
+    if (raw === "rtdb" && this.isRtdbConfigured()) return "rtdb";
+    return DEFAULT_PRIMARY_ENGINE;
+  },
+
   getEffectiveEngine() {
     const pick =
       this.urlOverrideEngine ||
       this.deviceOverrideEngine ||
       this.globalEngine ||
-      DEFAULT_PRIMARY_ENGINE;
+      this.getConfiguredDefaultEngine();
+    if (pick === "pocketbase" && this.isPocketBaseConfigured()) return "pocketbase";
     if (pick === "rtdb" && this.isRtdbConfigured()) return "rtdb";
     if (pick === "firestore" && this.isFirestoreConfigured()) return "firestore";
     if (this.isRtdbConfigured()) return "rtdb";
     if (this.isFirestoreConfigured()) return "firestore";
+    if (this.isPocketBaseConfigured()) return "pocketbase";
     return "local";
   },
 

@@ -363,6 +363,19 @@ export const adminToolsMixin = {
     const pill = document.getElementById("admin-rtdb-presence-pill");
     if (!pill) return;
 
+    if (DataService.engine === "pocketbase" && DataService.isPocketBaseConfigured()) {
+      const p = DataService.presenceStats || { sseClients: 0, caddie: 0, admin: 0 };
+      const sse = Math.max(0, Number(p.sseClients ?? p.wsTotal) || 0);
+      const caddie = Math.max(0, Number(p.caddie) || 0);
+      const admin = Math.max(0, Number(p.admin) || 0);
+      pill.classList.remove("hidden");
+      pill.className =
+        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums border border-violet-300 bg-violet-50 text-violet-900 transition hover:brightness-95 active:scale-95";
+      pill.title = `PocketBase VPS Realtime: ${sse} SSE đang mở (${caddie} Caddie • ${admin} Admin). Khán giả xem qua Cloudflare Edge Cache (0 SSE).`;
+      pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-violet-500 live-dot"></span><span>${sse} SSE • PB</span>`;
+      return;
+    }
+
     if (DataService.mode !== "firebase" || !DataService.isRtdbConfigured()) {
       pill.classList.add("hidden");
       return;
@@ -667,6 +680,50 @@ export const adminToolsMixin = {
                 : ""
             }
           </div>
+          ${
+            DataService.isPocketBaseConfigured()
+              ? (() => {
+                  const pbAuth = DataService.getPocketBaseAuthSummary?.() || { isAdmin: false, email: "" };
+                  return `<div class="rounded-xl border border-violet-200 bg-violet-50/70 p-2.5 space-y-2 mt-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[11px] font-black text-violet-950">🚀 PocketBase (VPS tự chủ)</span>
+                      <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        DataService.engine === "pocketbase"
+                          ? "bg-violet-600 text-white"
+                          : pbAuth.isAdmin
+                            ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                            : "bg-white text-violet-700 border border-violet-200"
+                      }">${
+                        DataService.engine === "pocketbase"
+                          ? "ĐANG CHẠY"
+                          : pbAuth.isAdmin
+                            ? `Đã login PB`
+                            : "Chưa login PB"
+                      }</span>
+                    </div>
+                    ${
+                      pbAuth.isAdmin
+                        ? `<div class="text-[10px] text-violet-800 font-semibold truncate">🔑 ${escapeHtml(pbAuth.email || "Admin PocketBase")}</div>`
+                        : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <input id="pb-admin-email" type="email" autocomplete="username" placeholder="Email Admin/Superuser PB" value="${escapeHtml(DataService.authStatus?.email || "")}" class="px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-400" />
+                            <div class="flex gap-1.5">
+                              <input id="pb-admin-password" type="password" autocomplete="current-password" placeholder="Mật khẩu PB" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-400" />
+                              <button type="button" onclick="App.loginPocketBaseAdminUI()" class="px-2.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-extrabold shrink-0">Đăng nhập</button>
+                            </div>
+                          </div>`
+                    }
+                    <div class="grid grid-cols-2 gap-1.5">
+                      <button type="button" onclick="App.syncToPocketBaseNow()" class="py-1.5 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-extrabold transition">
+                        ⬆️ Chép giải → PocketBase
+                      </button>
+                      <button type="button" onclick="App.switchDeviceOnlyEngine('${DataService.engine === "pocketbase" ? "rtdb" : "pocketbase"}')" class="py-1.5 px-2.5 rounded-lg bg-white hover:bg-violet-100 border border-violet-300 text-violet-900 text-[11px] font-extrabold transition">
+                        ${DataService.engine === "pocketbase" ? "↩️ Về RTDB máy này" : "📱 Thử máy này (PB)"}
+                      </button>
+                    </div>
+                  </div>`;
+                })()
+              : ""
+          }
         </div>
       </div>
     `;

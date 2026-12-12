@@ -165,6 +165,31 @@ export const auditMixin = {
 
   async _persistAuditEventRemote(record) {
     const cleanRecord = { ...record };
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const authState = pbAdapter.getAuthState();
+      if (this._pbTournamentId && authState.isAuthenticated) {
+        await this._runRemoteWriteWithOfflineGuard(() =>
+          pbAdapter.appendAuditLog({
+            tournament: this._pbTournamentId,
+            slug: this.tournamentSlug,
+            eventId: cleanRecord.eventId,
+            actorUid: authState.uid || cleanRecord.actorUid || "pb_actor",
+            actorLabel: cleanRecord.actorLabel || authState.email || "",
+            role: cleanRecord.role === "admin" ? "admin" : "caddie",
+            action: String(cleanRecord.action || ""),
+            entityType: String(cleanRecord.entityType || ""),
+            entityId: String(cleanRecord.entityId || ""),
+            clientTimestamp: Number(cleanRecord.clientTimestamp) || Date.now(),
+            payload: cleanRecord
+          })
+        );
+        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+        this._bumpStats();
+        return "pocketbase";
+      }
+    }
+
     if (this.engine === "rtdb") {
       if (this._isCaddieRestMode?.()) {
         await this._runRemoteWriteWithOfflineGuard(() =>
@@ -405,6 +430,18 @@ export const auditMixin = {
     this.getLocalAuditLogs(cleanSlug).forEach((ev) => {
       if (ev && ev.eventId) byId.set(ev.eventId, ev);
     });
+
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.listAuditLogs(cleanSlug, { limit: limitCount });
+        const items = Array.isArray(res?.items) ? res.items : [];
+        items.forEach((row) => {
+          const ev = row?.payload && typeof row.payload === "object" ? row.payload : row;
+          if (ev && ev.eventId) byId.set(ev.eventId, ev);
+        });
+      } catch (_) {}
+    }
 
     if (this.mode === "firebase") {
       if (this.engine === "rtdb" && this.rtdbAuditRef) {

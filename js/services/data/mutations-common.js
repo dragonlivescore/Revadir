@@ -451,6 +451,28 @@ export const mutationsCommonMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const pbLockPayload = {
+          slug: this.tournamentSlug,
+          entityType: subCollection === "matches" ? "match" : "flight",
+          entityId
+        };
+        if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
+          pbLockPayload.locked = Boolean(lockPatch.locked);
+        }
+        if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride")) {
+          pbLockPayload.adminUnlockedOverride = Boolean(lockPatch.adminUnlockedOverride);
+        }
+        if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
+          pbLockPayload.finishedAt = Number(lockPatch.finishedAt) > 0 ? Number(lockPatch.finishedAt) : null;
+        }
+        await pbAdapter.writeEntityLock(pbLockPayload);
+        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+        this._bumpStats();
+        return;
+      }
+
       await this._writeEntityPatchRemote({
         subCollection,
         entityId,
@@ -494,6 +516,13 @@ export const mutationsCommonMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+          includeEntities: false,
+          includePins: incomingPin !== undefined && Boolean(incomingPin)
+        });
+        return;
+      }
       const now = this.nowServer();
       const publicPatch = this._sanitizeSettingsForPublic(newSettings);
       const fsUpdates = { updatedAt: now };

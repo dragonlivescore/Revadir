@@ -374,7 +374,12 @@ export const backupToolsMixin = {
   },
 
   async switchGlobalEngine(targetEngine) {
-    const targetName = targetEngine === "rtdb" ? "Firebase Realtime DB" : "Cloud Firestore";
+    const targetName =
+      targetEngine === "pocketbase"
+        ? "PocketBase (VPS)"
+        : targetEngine === "rtdb"
+          ? "Firebase Realtime DB"
+          : "Cloud Firestore";
     if (!window.confirm(`Chuyển TOÀN HỆ THỐNG sang ${targetName}? (Tự đồng bộ, kiểm chứng checksum 100% điểm số rồi mới chuyển)`)) return;
     this.state.lastEngineErrorDetail = "";
     this.captureSnapshot(`Tự lưu trước khi chuyển DB sang ${targetEngine.toUpperCase()}`, true);
@@ -392,6 +397,11 @@ export const backupToolsMixin = {
   },
 
   async switchDeviceOnlyEngine(targetEngine) {
+    if (targetEngine === "pocketbase" && !DataService.getPocketBaseAuthSummary?.().isAdmin) {
+      this.showToast("🔑 Vui lòng đăng nhập tài khoản Admin/Superuser PocketBase trước khi chuyển sang PocketBase!");
+      document.getElementById("pb-admin-email")?.focus();
+      return;
+    }
     this.state.lastEngineErrorDetail = "";
     try {
       await DataService.switchDatabaseEngine(targetEngine, "device");
@@ -413,6 +423,50 @@ export const backupToolsMixin = {
     await DataService.setFirestoreReadMode(mode, true);
     getAdminUI()?.renderEngineControlUI(this);
     this.showToast(mode === "eco" ? "🌱 Đã bật Eco Read-Saver!" : "⚡ Đã bật Realtime onSnapshot!");
+  },
+
+  async loginPocketBaseAdminUI() {
+    const emailEl = document.getElementById("pb-admin-email");
+    const passEl = document.getElementById("pb-admin-password");
+    const email = String(emailEl?.value || "").trim();
+    const pass = String(passEl?.value || "");
+    if (!email || !pass) {
+      this.showToast("Vui lòng nhập Email và Mật khẩu tài khoản Admin/Superuser PocketBase!");
+      emailEl?.focus();
+      return;
+    }
+    this.state.lastEngineErrorDetail = "";
+    const res = await DataService.loginPocketBaseAdmin(email, pass);
+    if (!res.ok) {
+      this.state.lastEngineErrorDetail = res.error;
+      getAdminUI()?.renderEngineControlUI(this);
+      this.showToast(`Đăng nhập PocketBase thất bại: ${res.error}`);
+      return;
+    }
+    if (passEl) passEl.value = "";
+    getAdminUI()?.renderEngineControlUI(this);
+    this.showToast(`🔑 Đã đăng nhập PocketBase (${res.email})! Bấm "Chép giải → PocketBase" để đồng bộ.`);
+  },
+
+  async syncToPocketBaseNow() {
+    if (!this.state.tournament) return;
+    const pbAuth = DataService.getPocketBaseAuthSummary();
+    if (!pbAuth.isAdmin) {
+      this.showToast("🔑 Vui lòng đăng nhập tài khoản Admin/Superuser PocketBase ở khung bên dưới trước khi chép giải!");
+      document.getElementById("pb-admin-email")?.focus();
+      return;
+    }
+    this.state.lastEngineErrorDetail = "";
+    try {
+      const res = await DataService.syncTournamentToPocketBase(this.state.tournament);
+      getAdminUI()?.renderEngineControlUI(this);
+      this.showToast(`🚀 Đã chép giải (${res.itemCount} nhóm/trận + PIN) sang PocketBase!`);
+    } catch (err) {
+      const msg = String(err?.userMessage || err?.message || "Lỗi kết nối PocketBase");
+      this.state.lastEngineErrorDetail = msg;
+      getAdminUI()?.renderEngineControlUI(this);
+      this.showToast(`Không thể chép sang PocketBase: ${msg}`);
+    }
   },
 
   async syncStandbyNow() {

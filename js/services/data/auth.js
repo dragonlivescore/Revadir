@@ -314,6 +314,34 @@ export const authMixin = {
       return { ok: false, error: "Vui lòng nhập đầy đủ Email/Tài khoản và Mật khẩu!" };
     }
 
+    if (this.getEffectiveEngine() === "pocketbase" && this.isPocketBaseConfigured()) {
+      const defaultDomain = String(window.FIREBASE_ADMIN_EMAIL_DOMAIN || DEFAULT_ADMIN_EMAIL_DOMAIN).trim();
+      const email = rawUser.includes("@") ? rawUser : `${rawUser}@${defaultDomain}`;
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const pbLogin = await pbAdapter.loginAdminWithPassword(email, cleanPass, {
+          allowSuperuser: true
+        });
+        this.authStatus.initialized = true;
+        this.authStatus.uid = pbLogin.authState.uid || "pb_admin";
+        this.authStatus.email = pbLogin.authState.email || email;
+        this.authStatus.isAnonymous = false;
+        this.authStatus.isSystemAdmin = true;
+        this.clientContext.adminUnlocked = true;
+        this._notifyAuthListeners();
+        if (this.tournamentSlug && this.engine === "pocketbase") {
+          this._refreshPocketBaseTransport?.();
+          this._loadAdminPinVaultIfUnlocked?.().catch(() => {});
+        }
+        return { ok: true, username: this.authStatus.email };
+      } catch (pbErr) {
+        return {
+          ok: false,
+          error: pbErr?.userMessage || `Sai Email quản trị PocketBase (${email}) hoặc mật khẩu!`
+        };
+      }
+    }
+
     if (this.mode === "firebase" && this.auth) {
       const defaultDomain = String(window.FIREBASE_ADMIN_EMAIL_DOMAIN || DEFAULT_ADMIN_EMAIL_DOMAIN).trim();
       const email = rawUser.includes("@") ? rawUser : `${rawUser}@${defaultDomain}`;
@@ -338,6 +366,9 @@ export const authMixin = {
         this.authStatus.isAnonymous = false;
         this.authStatus.isSystemAdmin = true;
         this.clientContext.adminUnlocked = true;
+        if (this.isPocketBaseConfigured()) {
+          this.loginPocketBaseAdmin?.(this.authStatus.email, cleanPass).catch(() => {});
+        }
         return { ok: true, username: user.email || rawUser };
       } catch (err) {
         const code = String(err?.code || "");
@@ -401,7 +432,13 @@ export const authMixin = {
     this._stopRtdbPresenceWatch?.();
     this._stopRtdbControlChannel?.();
     this._detachRtdbListenersOnly?.();
+    this._detachPocketBaseListenersOnly?.();
     this._releaseRtdbSocketIfIdle?.();
+    if (this.isPocketBaseConfigured()) {
+      this._loadPocketBaseAdapter?.()
+        .then((pbAdapter) => pbAdapter.logout())
+        .catch(() => {});
+    }
     if (this.mode === "firebase" && this.auth && this.auth.currentUser && !this.auth.currentUser.isAnonymous) {
       try {
         await this.auth.signOut();

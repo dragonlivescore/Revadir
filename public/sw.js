@@ -51,6 +51,7 @@ function shouldBypassCache(url) {
   if (url.pathname.startsWith("/api/")) return true;
   const host = url.hostname.toLowerCase();
   return (
+    host.includes("api.dragonlivescore.com") ||
     host.includes("firestore.googleapis.com") ||
     host.includes("firebasedatabase.app") ||
     host.includes("firebaseio.com") ||

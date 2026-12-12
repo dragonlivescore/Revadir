@@ -394,6 +394,22 @@ export const portalIndexMixin = {
       seedIctIfFirstTime || forceServer || this.authStatus.isSystemAdmin || this.clientContext.adminUnlocked
     );
 
+    if (this.getEffectiveEngine() === "pocketbase" && this.isPocketBaseConfigured()) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.fetchPortalIndex();
+        if (res?.ok && Array.isArray(res.tournaments)) {
+          const list = this._normalizeIndexList(res.tournaments);
+          this.saveLocalIndex(list);
+          return list;
+        }
+      } catch (pbErr) {
+        log.warn("PocketBase portal-index fallback to Firebase/local", {
+          details: { error: pbErr?.message || String(pbErr) }
+        });
+      }
+    }
+
     // Khán giả mở Trang chủ `/` trên Cloudflare Pages -> ưu tiên Edge Cache `/api/portal-index` (0 Firestore Read!)
     if (this.mode === "firebase" && !isAdminViewer && this._edgeApiSupported !== false) {
       try {

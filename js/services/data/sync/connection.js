@@ -22,6 +22,7 @@ export const syncConnectionMixin = {
 
   _shouldUseRtdbWebSocket() {
     if (this.mode !== "firebase" || !this.isRtdbConfigured()) return false;
+    if (this.getEffectiveEngine() === "pocketbase" || this.engine === "pocketbase") return false;
     if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) return true;
     // Caddie chỉ dùng WebSocket fallback khi môi trường không hỗ trợ REST có auth (VD: unit test giả lập hoặc ?rtdb=ws)
     if (this.clientContext.view === "caddie" && !this._isCaddieRestMode()) {
@@ -145,6 +146,13 @@ export const syncConnectionMixin = {
     this.rtdbControlOk = false;
     this._rtdbTransportMode = "";
     this._rtdbNarrowTargetKey = "";
+    this._pbTournamentId = "";
+    this._pbEntityIdMap = { flights: {}, matches: {} };
+    this._pbTransportMode = "";
+    this._pbNarrowTargetKey = "";
+    this._lastPbFetchAt = 0;
+    this._fetchingPbPromise = null;
+    this.lastPocketBaseError = "";
     this._lastRtdbPresenceRaw = null;
     this._lastSeenPresenceByEntity = {};
     this._failoverInFlight = false;
@@ -208,7 +216,9 @@ export const syncConnectionMixin = {
   },
 
   _loadCachedEngineMeta() {
-    this.globalEngine = DEFAULT_PRIMARY_ENGINE;
+    this.globalEngine = this.getConfiguredDefaultEngine
+      ? this.getConfiguredDefaultEngine()
+      : DEFAULT_PRIMARY_ENGINE;
     this.deviceOverrideEngine = "";
     this.urlOverrideEngine = "";
     this.firestoreSyncMode = "eco";
@@ -218,7 +228,11 @@ export const syncConnectionMixin = {
       const raw = localStorage.getItem(this.getEngineGlobalCacheKey());
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.activeEngine === "rtdb" || parsed.activeEngine === "firestore") {
+        if (
+          parsed.activeEngine === "rtdb" ||
+          parsed.activeEngine === "firestore" ||
+          parsed.activeEngine === "pocketbase"
+        ) {
           this.globalEngine = parsed.activeEngine;
         }
         if (parsed.firestoreSyncMode === "eco" || parsed.firestoreSyncMode === "realtime") {
@@ -230,7 +244,7 @@ export const syncConnectionMixin = {
 
     try {
       const dev = localStorage.getItem(this.getEngineOverrideKey()) || "";
-      if (dev === "rtdb" || dev === "firestore") {
+      if (dev === "rtdb" || dev === "firestore" || dev === "pocketbase") {
         this.deviceOverrideEngine = dev;
       }
     } catch (e) {}
@@ -240,6 +254,7 @@ export const syncConnectionMixin = {
       const dbParam = (params.get("db") || "").trim().toLowerCase();
       if (dbParam === "rtdb" || dbParam === "realtime") this.urlOverrideEngine = "rtdb";
       else if (dbParam === "firestore" || dbParam === "fs") this.urlOverrideEngine = "firestore";
+      else if (dbParam === "pocketbase" || dbParam === "pb") this.urlOverrideEngine = "pocketbase";
 
       const syncParam = (params.get("sync") || "").trim().toLowerCase();
       if (syncParam === "realtime" || syncParam === "live") this.firestoreSyncMode = "realtime";
@@ -400,6 +415,8 @@ export const syncConnectionMixin = {
 
       if (this.engine === "rtdb" && contextChanged) {
         this._refreshRtdbTransport();
+      } else if (this.engine === "pocketbase" && contextChanged) {
+        this._refreshPocketBaseTransport?.();
       } else if (this.engine === "firestore" && (prevView !== this.clientContext.view || prevTv !== this.clientContext.tvMode)) {
         this._refreshFirestoreTransport();
       }
@@ -413,6 +430,7 @@ export const syncConnectionMixin = {
   _teardownActiveTransport() {
     this._detachFirestoreListenersOnly();
     this._detachRtdbListenersOnly();
+    this._detachPocketBaseListenersOnly?.();
     if (this._ecoPollTimer) {
       clearTimeout(this._ecoPollTimer);
       this._ecoPollTimer = null;
@@ -433,13 +451,16 @@ export const syncConnectionMixin = {
   },
 
   _activateEngine(targetEngine) {
-    if (targetEngine !== "firestore" && targetEngine !== "rtdb") return;
+    if (targetEngine !== "firestore" && targetEngine !== "rtdb" && targetEngine !== "pocketbase") return;
     this._teardownActiveTransport();
     this.engine = targetEngine;
     this.mode = "firebase";
     this._ecoPausedByIdle = false;
 
-    if (targetEngine === "rtdb") {
+    if (targetEngine === "pocketbase") {
+      this._releaseRtdbSocketIfIdle();
+      this._refreshPocketBaseTransport?.();
+    } else if (targetEngine === "rtdb") {
       this._refreshRtdbTransport();
     } else {
       this._refreshFirestoreTransport();

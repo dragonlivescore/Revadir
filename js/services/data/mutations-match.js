@@ -235,7 +235,23 @@ export const mutationsMatchMixin = {
     });
   },
 
-  async _writeMatchStartHoleRemote(matchId, cleanHole, now) {
+  async _writeMatchStartHoleRemote(matchId, cleanHole, now, opId = "") {
+    if (this.engine === "pocketbase") {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      await this._runRemoteWriteWithOfflineGuard(() =>
+        pbAdapter.writeStartHole({
+          slug: this.tournamentSlug,
+          entityType: "match",
+          entityId: matchId,
+          startHole: cleanHole,
+          opId: opId || undefined
+        })
+      );
+      this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      this._bumpStats();
+      return;
+    }
+
     // Chỉ ghi đúng nhánh con `matches/{matchId}/*` để khớp quyền Caddie trong `database.rules.json`
     const rtdbUpdates = {
       [`matches/${matchId}/startHole`]: cleanHole,
@@ -342,7 +358,31 @@ export const mutationsMatchMixin = {
     }
   },
 
-  async _writeMatchHoleRemote(matchId, holeKey, cleanVal, autoStartHole, resetStartHole, nextFinishedAt, now) {
+  async _writeMatchHoleRemote(matchId, holeKey, cleanVal, autoStartHole, resetStartHole, nextFinishedAt, now, opId = "") {
+    if (this.engine === "pocketbase") {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const body = {
+        slug: this.tournamentSlug,
+        matchId,
+        holeKey: String(holeKey),
+        value: cleanVal !== undefined ? cleanVal : null,
+        opId: opId || undefined
+      };
+      if (autoStartHole !== null && autoStartHole !== undefined) {
+        body.autoStartHole = autoStartHole;
+      }
+      if (resetStartHole !== null && resetStartHole !== undefined) {
+        body.resetStartHole = resetStartHole;
+      }
+      if (nextFinishedAt !== undefined) {
+        body.nextFinishedAt = nextFinishedAt;
+      }
+      await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeMatchHole(body));
+      this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      this._bumpStats();
+      return;
+    }
+
     // Chỉ ghi đúng nhánh con `matches/{matchId}/*` để khớp quyền Caddie trong `database.rules.json`
     const nextStart = autoStartHole !== null ? autoStartHole : resetStartHole !== null ? resetStartHole : null;
     const rtdbUpdates = {

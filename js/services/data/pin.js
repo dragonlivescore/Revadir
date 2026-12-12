@@ -52,6 +52,39 @@ export const pinMixin = {
 
     const pinHash = await this.computePinHash(slug, cleanPin);
 
+    // 0. PocketBase engine: xác thực trực tiếp qua POST /api/dgl/pin-login (1 HTTP call, cấp JWT token)
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.loginWithPin(slug, cleanPin, targetRole);
+        const claim = res?.claim || {};
+        if (claim.entityPbId) {
+          if (!this._pbEntityIdMap) this._pbEntityIdMap = { flights: {}, matches: {} };
+          if (claim.entityType === "match") {
+            this._pbEntityIdMap.matches[claim.entityId] = String(claim.entityPbId);
+          } else if (claim.entityType === "flight") {
+            this._pbEntityIdMap.flights[claim.entityId] = String(claim.entityPbId);
+          }
+        }
+        if (claim.tournamentPbId) {
+          this._pbTournamentId = String(claim.tournamentPbId);
+        }
+        return {
+          ok: true,
+          role: claim.role || targetRole,
+          entityType: claim.entityType || (targetRole === "admin" ? "tournament" : "flight"),
+          entityId: claim.entityId || (targetRole === "admin" ? "admin" : ""),
+          pinHash: claim.pinHash || pinHash
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          code: err?.legacyCode || err?.standardCode || "PIN_INVALID",
+          error: err?.userMessage || err?.message || "Mã PIN không chính xác!"
+        };
+      }
+    }
+
     // 1. Kiểm tra qua `pin_claims/{pinHash}` trên Firebase (chuẩn Sharded v2)
     if (this.mode === "firebase" && pinHash) {
       const authRes = await this._ensureAuthUserForPinSession();
@@ -380,6 +413,14 @@ export const pinMixin = {
   },
 
   async _readPrivateVaultRemote(cleanSlug) {
+    if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const vault = await pbAdapter.getPrivatePins(cleanSlug);
+        if (vault) return vault;
+      } catch (_) {}
+    }
+
     const readRtdb = async () => {
       if (!this.rtdb) return null;
       try {

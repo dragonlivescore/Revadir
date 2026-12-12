@@ -15,6 +15,7 @@
 const DEFAULT_FIREBASE_PROJECT_ID = "dragon-livescore";
 const DEFAULT_RTDB_URL = "https://dragon-livescore-default-rtdb.asia-southeast1.firebasedatabase.app";
 const DEFAULT_RTDB_PATH = "dragon_livescore_tournament";
+const DEFAULT_POCKETBASE_URL = "https://api.dragonlivescore.com";
 
 const EDGE_TTL_SECONDS = 15;
 const EDGE_SWR_SECONDS = 30;
@@ -179,13 +180,33 @@ async function loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug) {
   return val;
 }
 
+async function loadTournamentFromPocketBase(pbUrl, slug) {
+  const base = String(pbUrl || "").trim().replace(/\/+$/, "");
+  if (!base) return null;
+  const endpoint = `${base}/api/dgl/public/${encodeURIComponent(slug)}`;
+  const resp = await fetch(endpoint, { headers: { Accept: "application/json" } });
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    throw new Error(`PB_HTTP_${resp.status}`);
+  }
+  const json = await resp.json();
+  if (!json?.ok || !json?.data || typeof json.data !== "object") return null;
+  return json.data;
+}
+
 async function handleLeaderboardRequest(request, env, ctx, url) {
   const slug = sanitizeSlug(url.searchParams.get("slug"));
   if (!slug) {
     return jsonResponse({ ok: false, error: "INVALID_SLUG" }, 400, { "Cache-Control": "no-store" });
   }
 
-  const engineHint = url.searchParams.get("engine") === "firestore" ? "firestore" : "rtdb";
+  const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
+  const engineHint =
+    rawEngineParam === "pocketbase" || rawEngineParam === "pb"
+      ? "pocketbase"
+      : rawEngineParam === "firestore"
+        ? "firestore"
+        : "rtdb";
   const cacheKeyUrl = new URL(url.origin + "/api/leaderboard");
   cacheKeyUrl.searchParams.set("slug", slug);
   cacheKeyUrl.searchParams.set("engine", engineHint);
@@ -206,12 +227,25 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
   const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
   const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL).trim();
   const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || DEFAULT_RTDB_PATH).trim();
+  const pbUrl = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL).trim();
 
   let rawTournament = null;
   let sourceEngine = engineHint;
 
   try {
-    if (engineHint === "rtdb") {
+    if (engineHint === "pocketbase") {
+      try {
+        rawTournament = await loadTournamentFromPocketBase(pbUrl, slug);
+      } catch (pbErr) {
+        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+        if (rawTournament) sourceEngine = "rtdb";
+        else throw pbErr;
+      }
+      if (!rawTournament) {
+        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+        if (rawTournament) sourceEngine = "rtdb";
+      }
+    } else if (engineHint === "rtdb") {
       rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
       if (!rawTournament) {
         rawTournament = await loadTournamentFromFirestore(projectId, slug);

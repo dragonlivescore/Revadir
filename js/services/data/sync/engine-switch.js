@@ -15,7 +15,10 @@ import { ERROR_CODES, createAppError } from "../../../utils/errors.js";
 
 export const syncEngineSwitchMixin = {
   async _readLatestFromEngine(sourceEngine) {
-    if (sourceEngine === "firestore" && this.docRef) {
+    if (sourceEngine === "pocketbase" && this.isPocketBaseConfigured()) {
+      await this.fetchPocketBaseOnce?.(true).catch(() => {});
+      if (this._currentData) return this._cloneCurrent();
+    } else if (sourceEngine === "firestore" && this.docRef) {
       await this.fetchFirestoreOnce(true).catch(() => {});
       if (this._currentData) return this._cloneCurrent();
     } else if (sourceEngine === "rtdb" && this.rtdbRef) {
@@ -55,6 +58,25 @@ export const syncEngineSwitchMixin = {
   },
 
   async _readEngineSnapshotRaw(targetEngine) {
+    if (targetEngine === "pocketbase") {
+      if (!this.isPocketBaseConfigured() || !this.tournamentSlug) {
+        return { supported: false, data: null };
+      }
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      try {
+        const res = await pbAdapter.fetchPublicTournament(this.tournamentSlug);
+        if (!res?.ok || !hasValidTournamentPayload(res.data)) {
+          return { supported: true, data: null };
+        }
+        return { supported: true, data: this.normalizeTournament(res.data) };
+      } catch (err) {
+        if (err?.cause?.status === 404) {
+          return { supported: true, data: null };
+        }
+        throw err;
+      }
+    }
+
     if (targetEngine === "rtdb") {
       if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
         this._ensureRtdbRefs?.();
@@ -249,9 +271,38 @@ export const syncEngineSwitchMixin = {
     return { targetEngine, itemCount, parity };
   },
 
+  async syncTournamentToPocketBase(currentTournament) {
+    this._requireAdmin("chép giải đấu sang PocketBase");
+    if (!this.isPocketBaseConfigured()) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Chưa cấu hình URL PocketBase (window.APP_CONFIG.pocketbaseUrl).",
+        userMessage: "Chưa cấu hình địa chỉ máy chủ PocketBase.",
+        affectsData: false
+      });
+    }
+    if (typeof this.flushOfflineQueue === "function") {
+      await this.flushOfflineQueue().catch(() => {});
+    }
+    const latest = currentTournament
+      ? this.normalizeTournament(currentTournament)
+      : await this._readLatestFromEngine(this.engine);
+    if (!latest) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Không có dữ liệu giải đấu để chép sang PocketBase.",
+        userMessage: "Không có dữ liệu giải đấu để chép sang PocketBase.",
+        affectsData: false
+      });
+    }
+    const res = await this._writeFullTournamentToPocketBase(this.tournamentSlug, latest);
+    const itemCount = isStrokePlayFormat(latest.settings.formatType)
+      ? latest.flights.length
+      : latest.matches.length;
+    return { targetEngine: "pocketbase", itemCount, result: res };
+  },
+
   async switchDatabaseEngine(targetEngine, scope = "global", options = {}) {
     this._requireAdmin("chuyển đổi Database");
-    if (targetEngine !== "firestore" && targetEngine !== "rtdb") {
+    if (targetEngine !== "firestore" && targetEngine !== "rtdb" && targetEngine !== "pocketbase") {
       throw createAppError(ERROR_CODES.VALIDATION, {
         message: "Engine không hợp lệ.",
         userMessage: "Engine cơ sở dữ liệu không hợp lệ.",
@@ -273,7 +324,12 @@ export const syncEngineSwitchMixin = {
         await this.flushOfflineQueue().catch(() => {});
       }
 
-      const previousEngine = this.engine === "firestore" ? "firestore" : "rtdb";
+      const previousEngine =
+        this.engine === "pocketbase"
+          ? "pocketbase"
+          : this.engine === "firestore"
+            ? "firestore"
+            : "rtdb";
       const sourceData = await this._readLatestFromEngine(this.engine);
       if (!sourceData) {
         throw createAppError(ERROR_CODES.VALIDATION, {

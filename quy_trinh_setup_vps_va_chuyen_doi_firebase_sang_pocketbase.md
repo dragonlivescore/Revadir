@@ -330,5 +330,6 @@ chmod +x /opt/backups/backup-pb.sh
 - [ ] Upload `pocketbase/pb_migrations/` & `pocketbase/pb_hooks/` lên VPS (Bước A ✅ đã code xong & pass E2E)
 - [ ] Lấy RTDB Database secret → tạo `/opt/pocketbase/.env` (mục 4)
 - [ ] Tạo bucket R2 + bật Backups (mục 6.1)
-- [ ] Giao Antigravity làm Bước B → C → D, deploy `dist/`, chạy kiểm thử mục 7
+- [x] Giao Antigravity làm Bước B → C (đã nối toàn bộ frontend, `_worker.js`, `_headers`, `sw.js`, bảng `Alt+D`)
+- [ ] Deploy `dist/`, chạy kiểm thử mục 7
 - [ ] Chạy thử 1–2 giải nội bộ với `?db=pocketbase` → Bước E đổi mặc định

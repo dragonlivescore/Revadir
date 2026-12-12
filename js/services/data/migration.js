@@ -119,8 +119,78 @@ export const migrationMixin = {
     };
   },
 
+  async _writeFullTournamentToPocketBase(slug, normalizedData, options = {}) {
+    const cleanSlug = sanitizeTournamentSlug(slug);
+    if (!cleanSlug || !this.isPocketBaseConfigured()) return null;
+
+    await this._ensurePrivateVaultLoaded(cleanSlug);
+    const normalized = this.normalizeTournament(normalizedData);
+    const now = this.nowServer();
+    const publicSettings = this._sanitizeSettingsForPublic(normalized.settings);
+    const includeEntities = options.includeEntities !== false;
+    const includePins = options.includePins !== false;
+
+    const payload = {
+      slug: cleanSlug,
+      schemaVersion: 6,
+      storageLayout: "sharded_v2",
+      settings: publicSettings,
+      meta: {
+        name: String(publicSettings.name || publicSettings.tournamentName || cleanSlug),
+        subtitle: String(publicSettings.subtitle || "Dragon Golf Links"),
+        startDate: String(publicSettings.startDate || ""),
+        endDate: String(publicSettings.endDate || ""),
+        formatType: String(publicSettings.formatType || "stroke_net"),
+        courseCombo: String(publicSettings.courseCombo || "AB"),
+        activeCourseCombos: Array.isArray(publicSettings.activeCourseCombos)
+          ? publicSettings.activeCourseCombos
+          : [String(publicSettings.courseCombo || "AB")],
+        bannerThumbUrl: String(publicSettings.bannerThumbUrl || "")
+      }
+    };
+
+    if (includeEntities) {
+      payload.flights = normalized.flights.map((fl) =>
+        this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
+      );
+      payload.matches = normalized.matches.map((m) =>
+        this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
+      );
+    }
+
+    if (includePins) {
+      const vault = this._extractVaultFromNormalized(normalized, cleanSlug);
+      payload.privatePins = {
+        adminPin: vault.adminPin || "",
+        flightPins: vault.flightPins || {},
+        matchPins: vault.matchPins || {},
+        updatedAt: now
+      };
+      const pinClaims = {};
+      if (vault.adminPin) {
+        const h = await this.computePinHash(cleanSlug, vault.adminPin);
+        if (h) pinClaims[h] = { role: "admin", entityType: "tournament", entityId: "admin" };
+      }
+      for (const [fid, rawP] of Object.entries(vault.flightPins || {})) {
+        const h = await this.computePinHash(cleanSlug, rawP);
+        if (h) pinClaims[h] = { role: "caddie", entityType: "flight", entityId: fid };
+      }
+      for (const [mid, rawP] of Object.entries(vault.matchPins || {})) {
+        const h = await this.computePinHash(cleanSlug, rawP);
+        if (h) pinClaims[h] = { role: "caddie", entityType: "match", entityId: mid };
+      }
+      payload.pinClaims = pinClaims;
+    }
+
+    const pbAdapter = await this._loadPocketBaseAdapter();
+    const res = await pbAdapter.syncTournamentAdmin(payload);
+    this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+    this._bumpStats();
+    return res;
+  },
+
   /**
-   * Ghi toàn bộ giải đấu theo chuẩn Sharded v2 lên RTDB (chính) và Firestore (dự phòng).
+   * Ghi toàn bộ giải đấu theo chuẩn Sharded v2 lên RTDB (chính), Firestore (dự phòng) hoặc PocketBase.
    * - Ưu tiên ghi engine yêu cầu (`requiredEngine` hoặc engine đang hoạt động) trước.
    * - Engine dự phòng được đồng bộ kèm (không chặn luồng nếu engine dự phòng lỗi/hết quota,
    *   trừ khi caller yêu cầu đích danh engine đó qua `requiredEngine`).
@@ -130,11 +200,22 @@ export const migrationMixin = {
     if (!cleanSlug || this.mode !== "firebase") return;
 
     const requiredEngine =
-      options.requiredEngine === "rtdb" || options.requiredEngine === "firestore"
+      options.requiredEngine === "rtdb" ||
+      options.requiredEngine === "firestore" ||
+      options.requiredEngine === "pocketbase"
         ? options.requiredEngine
-        : this.engine === "firestore" || this.engine === "rtdb"
+        : this.engine === "firestore" || this.engine === "rtdb" || this.engine === "pocketbase"
           ? this.engine
           : this.getEffectiveEngine();
+
+    if (requiredEngine === "pocketbase") {
+      await this._writeFullTournamentToPocketBase(cleanSlug, normalizedData, options);
+      if (cleanSlug === this.tournamentSlug) {
+        this.storageLayout = "sharded_v2";
+        this._deltaCursorAt = this.nowServer();
+      }
+      return;
+    }
 
     await this._ensurePrivateVaultLoaded(cleanSlug);
     const normalized = this.normalizeTournament(normalizedData);

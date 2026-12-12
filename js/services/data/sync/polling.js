@@ -18,7 +18,8 @@ export const syncPollingMixin = {
   _isEcoPollingActive() {
     return Boolean(
       (this.engine === "firestore" && this.firestoreSyncMode === "eco") ||
-        (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest")
+        (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") ||
+        (this.engine === "pocketbase" && this._isPublicPocketBaseViewer?.())
     );
   },
 
@@ -108,6 +109,14 @@ export const syncPollingMixin = {
             }
             this._scheduleNextEcoPoll();
           }
+        } else if (this.engine === "pocketbase") {
+          const elapsed = Date.now() - (Number(this._lastPbFetchAt) || 0);
+          if (elapsed >= VISIBILITY_RESUME_GAP_MS) {
+            this.fetchPocketBaseOnce?.(false);
+          }
+          if (this._isPublicPocketBaseViewer?.()) {
+            this._scheduleNextEcoPoll();
+          }
         } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
           const elapsed = Date.now() - this._lastRtdbRestFetchAt;
           if (elapsed >= VISIBILITY_RESUME_GAP_MS) {
@@ -163,6 +172,9 @@ export const syncPollingMixin = {
           if (this.engine === "firestore") {
             this.fetchFirestoreOnce(false);
             if (this.firestoreSyncMode === "eco") this._scheduleNextEcoPoll();
+          } else if (this.engine === "pocketbase") {
+            this.fetchPocketBaseOnce?.(false);
+            if (this._isPublicPocketBaseViewer?.()) this._scheduleNextEcoPoll();
           } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
             this.fetchRtdbRestOnce(false);
             this._scheduleNextEcoPoll();
@@ -179,6 +191,9 @@ export const syncPollingMixin = {
   },
 
   _pollActiveEngineOnce(isManual = false) {
+    if (this.engine === "pocketbase") {
+      return this.fetchPocketBaseOnce?.(isManual);
+    }
     if (this.engine === "rtdb") {
       return this.fetchRtdbRestOnce(isManual);
     }
@@ -298,6 +313,14 @@ export const syncPollingMixin = {
           return { ok: false, error: this.lastRtdbError };
         }
       }
+    }
+
+    if (this.engine === "pocketbase") {
+      const ok = await this.fetchPocketBaseOnce?.(true);
+      if (this._isPublicPocketBaseViewer?.()) {
+        this._scheduleNextEcoPoll();
+      }
+      return { ok: Boolean(ok), throttled: false, error: this.lastPocketBaseError };
     }
 
     if (this.engine === "firestore") {

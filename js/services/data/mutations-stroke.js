@@ -507,7 +507,23 @@ export const mutationsStrokeMixin = {
     }
   },
 
-  async _writeFlightStartHoleRemote(flightId, cleanHole, now) {
+  async _writeFlightStartHoleRemote(flightId, cleanHole, now, opId = "") {
+    if (this.engine === "pocketbase") {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      await this._runRemoteWriteWithOfflineGuard(() =>
+        pbAdapter.writeStartHole({
+          slug: this.tournamentSlug,
+          entityType: "flight",
+          entityId: flightId,
+          startHole: cleanHole,
+          opId: opId || undefined
+        })
+      );
+      this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      this._bumpStats();
+      return;
+    }
+
     // Chỉ ghi đúng nhánh con `flights/{flightId}/*` mà Caddie có quyền trong `database.rules.json`
     const rtdbUpdates = {
       [`flights/${flightId}/startHole`]: cleanHole,
@@ -609,7 +625,28 @@ export const mutationsStrokeMixin = {
     }
   },
 
-  async _writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now) {
+  async _writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now, opId = "") {
+    if (this.engine === "pocketbase") {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const body = {
+        slug: this.tournamentSlug,
+        flightId,
+        holeKey: String(holeKey),
+        playerStrokeMap: cleanPatch,
+        opId: opId || undefined
+      };
+      if (autoStartHole !== null && autoStartHole !== undefined) {
+        body.autoStartHole = autoStartHole;
+      }
+      if (nextFinishedAt !== undefined) {
+        body.nextFinishedAt = nextFinishedAt;
+      }
+      await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
+      this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+      this._bumpStats();
+      return;
+    }
+
     // Chỉ ghi đúng nhánh con `flights/{flightId}/*` để khớp tuyệt đối quyền Caddie trong `database.rules.json`
     const rtdbUpdates = { [`flights/${flightId}/updatedAt`]: now };
     const shardedPatch = { updatedAt: now };

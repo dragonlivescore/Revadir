@@ -754,6 +754,7 @@ export const offlineQueueMixin = {
 
   async _executeQueuedMutationRemote(op) {
     const now = this.nowServer();
+    const opId = op.opId || "";
     if (op.kind === "flight_hole") {
       await this._writeFlightHoleRemote(
         op.flightId,
@@ -761,11 +762,12 @@ export const offlineQueueMixin = {
         op.playerStrokeMap || {},
         op.autoStartHole ?? null,
         op.nextFinishedAt,
-        now
+        now,
+        opId
       );
       this._recordEntityWriteWatermark("flight", op.flightId, now);
     } else if (op.kind === "flight_start_hole") {
-      await this._writeFlightStartHoleRemote(op.flightId, op.startHole, now);
+      await this._writeFlightStartHoleRemote(op.flightId, op.startHole, now, opId);
       this._recordEntityWriteWatermark("flight", op.flightId, now);
     } else if (op.kind === "match_hole") {
       await this._writeMatchHoleRemote(
@@ -775,11 +777,12 @@ export const offlineQueueMixin = {
         op.autoStartHole ?? null,
         op.resetStartHole ?? null,
         op.nextFinishedAt,
-        now
+        now,
+        opId
       );
       this._recordEntityWriteWatermark("match", op.matchId, now);
     } else if (op.kind === "match_start_hole") {
-      await this._writeMatchStartHoleRemote(op.matchId, op.startHole, now);
+      await this._writeMatchStartHoleRemote(op.matchId, op.startHole, now, opId);
       this._recordEntityWriteWatermark("match", op.matchId, now);
     }
   }

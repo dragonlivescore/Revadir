@@ -155,7 +155,12 @@ export const syncFirestoreMixin = {
     try {
       const q = new URLSearchParams({
         slug: slugAtFetch,
-        engine: this.engine === "rtdb" ? "rtdb" : "firestore"
+        engine:
+          this.engine === "pocketbase"
+            ? "pocketbase"
+            : this.engine === "rtdb"
+              ? "rtdb"
+              : "firestore"
       });
       const resp = await fetch(`/api/leaderboard?${q.toString()}`, {
         headers: { Accept: "application/json" }
