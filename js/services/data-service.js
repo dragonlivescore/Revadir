@@ -465,6 +465,9 @@ export const DataService = {
       storageDirty: typeof this.isOfflineQueueStorageDirty === "function"
         ? this.isOfflineQueueStorageDirty()
         : false,
+      rejectedCount: typeof this.getRejectedOfflineMutations === "function"
+        ? this.getRejectedOfflineMutations().length
+        : 0,
       ...extra
     };
     if (this.onConnectionChange) {

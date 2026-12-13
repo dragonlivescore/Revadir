@@ -10,6 +10,8 @@ import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("offline-queue");
 const MAX_REJECTED_HISTORY = 20;
+const OFFLINE_QUEUE_MAX_RETRY_DELAY_MS = 60 * 1000;
+const OFFLINE_QUEUE_JITTER_RATIO = 0.2;
 
 function mergeQueuedAuditMeta(prevMeta, incomingMeta) {
   if (!prevMeta && !incomingMeta) return undefined;
@@ -56,10 +58,22 @@ export const offlineQueueMixin = {
         .forEach((k) => {
           try {
             const parsed = JSON.parse(localStorage.getItem(k) || "[]");
-            if (Array.isArray(parsed) && parsed.length > 2) {
-              localStorage.setItem(k, JSON.stringify(parsed.slice(0, 2)));
-            } else {
+            if (!Array.isArray(parsed)) {
               localStorage.removeItem(k);
+              return;
+            }
+            if (parsed.length > 2) {
+              const kept = parsed
+                .slice()
+                .sort(
+                  (a, b) =>
+                    Number(b?.updatedAt || b?.savedAt || 0) - Number(a?.updatedAt || a?.savedAt || 0)
+                )
+                .slice(0, 2);
+              localStorage.setItem(k, JSON.stringify(kept));
+              log.info?.("Evicted stale local snapshots", {
+                details: { key: k, before: parsed.length, after: kept.length, reason: "storage_quota" }
+              });
             }
           } catch (e) {
             try {
@@ -249,6 +263,7 @@ export const offlineQueueMixin = {
     if (slug === this.tournamentSlug) {
       try {
         this._schedulePresenceTelemetrySync?.();
+        this._emitConnection({ connected: this.connected, error: "OFFLINE_MUTATION_REJECTED" });
       } catch (e) {}
     }
     return { record, count: next.length };
@@ -558,15 +573,24 @@ export const offlineQueueMixin = {
     this._deliverData(saved, true);
   },
 
-  _scheduleOfflineQueueFlush(delayMs = OFFLINE_QUEUE_RETRY_MS) {
+  _computeOfflineQueueRetryDelay(retryCount = 0) {
+    const attempt = Math.max(0, Number(retryCount) || 0);
+    const base = Math.min(OFFLINE_QUEUE_MAX_RETRY_DELAY_MS, OFFLINE_QUEUE_RETRY_MS * 2 ** Math.min(attempt, 8));
+    const jitter = base * OFFLINE_QUEUE_JITTER_RATIO * (Math.random() * 2 - 1);
+    return Math.max(250, Math.round(base + jitter));
+  },
+
+  _scheduleOfflineQueueFlush(delayMs = OFFLINE_QUEUE_RETRY_MS, { reason = "scheduled" } = {}) {
     if (this._offlineFlushTimer) clearTimeout(this._offlineFlushTimer);
     if (!this.tournamentSlug || this.mode !== "firebase") return;
     if (this.getOfflineQueueCount() === 0) return;
 
+    const safeDelay = Math.max(250, Number(delayMs) || OFFLINE_QUEUE_RETRY_MS);
     this._offlineFlushTimer = setTimeout(() => {
       this._offlineFlushTimer = null;
       this.flushOfflineQueue();
-    }, delayMs);
+    }, safeDelay);
+    this._offlineFlushTimerReason = reason;
   },
 
   _removeProcessedOpFromFreshQueue(op, slug) {
@@ -668,7 +692,10 @@ export const offlineQueueMixin = {
                 };
                 this._writeOfflineQueue(latestQ, slugAtStart);
               }
-              this._scheduleOfflineQueueFlush();
+              this._scheduleOfflineQueueFlush(
+                this._computeOfflineQueueRetryDelay((Number(latestQ[retryIdx]?.retryCount) || 1) - 1),
+                { reason: "transient_error" }
+              );
               break;
             }
             // Lỗi cứng từ Server (VD: PERMISSION_DENIED / giải đã bị khóa) -> lưu vết lỗi + hoàn tác ngay về bản xác nhận của Server + cảnh báo Caddie!
@@ -703,7 +730,16 @@ export const offlineQueueMixin = {
           }
         }
 
-      if (flushed > 0) {
+      const queueStillHasItems =
+        this.tournamentSlug === slugAtStart && this._readOfflineQueue(slugAtStart).length > 0;
+      if (queueStillHasItems && safetyIterations >= 200) {
+        const nextOp = this._readOfflineQueue(slugAtStart)[0];
+        this._scheduleOfflineQueueFlush(
+          this._computeOfflineQueueRetryDelay(Number(nextOp?.retryCount) || 0),
+          { reason: "limit_reached" }
+        );
+      }
+      if (flushed > 0 || queueStillHasItems) {
         this._emitConnection({ connected: true });
       }
       if (typeof this.flushPendingAuditEvents === "function") {

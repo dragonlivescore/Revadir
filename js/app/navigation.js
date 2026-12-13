@@ -489,9 +489,16 @@ export const navigationMixin = {
       const isRtdb = conn.engine === "rtdb";
       const pendingCount = Number(conn.pendingQueueCount) || 0;
       const isStorageDirty = Boolean(conn.storageDirty);
+      const rejectedCount = Number(conn.rejectedCount) || 0;
       const isOnline = Boolean(conn.connected) && (typeof navigator === "undefined" || navigator.onLine !== false);
       if (caddieSyncPill && caddieSyncText) {
-        if (this._savingHoleKeys.size > 0) {
+        if (rejectedCount > 0 && !conn.error && !this._savingHoleKeys.size && pendingCount === 0) {
+          caddieSyncPill.className =
+            "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600/35 text-rose-100 text-[11px] font-extrabold shrink-0 hover:brightness-110 active:scale-95 transition";
+          if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-rose-300";
+          caddieSyncText.textContent = `Bị từ chối: ${rejectedCount}`;
+          caddieSyncPill.title = "Có thao tác bị máy chủ từ chối — mở Admin/Audit để kiểm tra";
+        } else if (this._savingHoleKeys.size > 0) {
           caddieSyncPill.className =
             "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/25 text-sky-200 text-[11px] font-bold shrink-0";
           if (caddieSyncDot) caddieSyncDot.className = "w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse";

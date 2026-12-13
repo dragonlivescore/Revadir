@@ -756,6 +756,57 @@ describe("Offline Queue & Caddie Reliability Fixes (#1 - #8)", () => {
     expect(DataService._readOfflineQueue()[0].retryCount).toBe(1);
   });
 
+  it("#17: eviction giữ nguyên 0/1/2 snapshot và chỉ cắt snapshot cũ nhất khi vượt giới hạn", () => {
+    const snapshots = [
+      { id: "old", updatedAt: 100 },
+      { id: "new", updatedAt: 300 },
+      { id: "mid", updatedAt: 200 }
+    ];
+    memStorage._raw.set("dragon_ls_snapshots_one", JSON.stringify([snapshots[0]]));
+    memStorage._raw.set("dragon_ls_snapshots_two", JSON.stringify([snapshots[0], snapshots[1]]));
+    memStorage._raw.set("dragon_ls_snapshots_many", JSON.stringify(snapshots));
+
+    DataService._evictStaleLocalStorage();
+
+    expect(JSON.parse(memStorage.getItem("dragon_ls_snapshots_one"))).toEqual([snapshots[0]]);
+    expect(JSON.parse(memStorage.getItem("dragon_ls_snapshots_two"))).toEqual([snapshots[0], snapshots[1]]);
+    expect(JSON.parse(memStorage.getItem("dragon_ls_snapshots_many"))).toEqual([snapshots[1], snapshots[2]]);
+  });
+
+  it("#18: queue còn backlog sau 200 vòng sẽ được schedule flush tiếp theo", async () => {
+    vi.useFakeTimers();
+    const queue = Array.from({ length: 201 }, (_, index) => ({
+      opId: `bulk_${index}`,
+      kind: "match_hole",
+      dedupKey: `bulk_${index}`,
+      matchId: "d1_m01",
+      holeNumber: index + 1,
+      cleanVal: "TIGER",
+      queuedAt: index + 1
+    }));
+    DataService._writeOfflineQueue(queue);
+    vi.spyOn(DataService, "_executeQueuedMutationRemote").mockResolvedValue(undefined);
+    const scheduleSpy = vi.spyOn(DataService, "_scheduleOfflineQueueFlush");
+
+    const result = await DataService.flushOfflineQueue();
+
+    expect(result.flushed).toBe(200);
+    expect(DataService.getOfflineQueueCount()).toBe(1);
+    expect(scheduleSpy).toHaveBeenCalledWith(expect.any(Number), { reason: "limit_reached" });
+    vi.useRealTimers();
+  });
+
+  it("#19: trạng thái kết nối báo số mutation bị từ chối", () => {
+    DataService._appendRejectedOfflineMutation(
+      { kind: "flight_hole", flightId: "fl_01", holeNumber: 3 },
+      Object.assign(new Error("locked"), { code: "MATCH_LOCKED" })
+    );
+    const onConnectionChange = vi.fn();
+    DataService.onConnectionChange = onConnectionChange;
+    DataService._emitConnection({ connected: true });
+    expect(onConnectionChange).toHaveBeenCalledWith(expect.objectContaining({ rejectedCount: 1 }));
+  });
+
   it("#16: _guardAgainstStaleSnapshot chặn snapshot cũ làm nhảy lùi điểm vừa nhập", async () => {
     vi.spyOn(DataService, "nowServer").mockReturnValue(20000);
     await DataService.setFlightHoleScores("fl_01", 1, { p1: 4 });
