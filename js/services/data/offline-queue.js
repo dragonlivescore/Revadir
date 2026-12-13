@@ -6,6 +6,7 @@
 import { OFFLINE_QUEUE_RETRY_MS, isTransientNetworkError } from "./constants.js";
 import { hasScoreValueChanged } from "../audit-service.js";
 import { ERROR_CODES, createAppError, normalizeError } from "../../utils/errors.js";
+import { appScheduler } from "../lifecycle-scheduler.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("offline-queue");
@@ -594,15 +595,23 @@ export const offlineQueueMixin = {
   },
 
   _scheduleOfflineQueueFlush(delayMs = OFFLINE_QUEUE_RETRY_MS, { reason = "scheduled" } = {}) {
-    if (this._offlineFlushTimer) clearTimeout(this._offlineFlushTimer);
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("offline:flush");
+    this._offlineFlushTimer = null;
     if (!this.tournamentSlug || this.mode !== "firebase") return;
     if (this.getOfflineQueueCount() === 0) return;
 
     const safeDelay = Math.max(250, Number(delayMs) || OFFLINE_QUEUE_RETRY_MS);
-    this._offlineFlushTimer = setTimeout(() => {
-      this._offlineFlushTimer = null;
-      this.flushOfflineQueue();
-    }, safeDelay);
+    scheduler.scheduleTimeout(
+      "offline:flush",
+      () => {
+        this._offlineFlushTimer = null;
+        this.flushOfflineQueue();
+      },
+      safeDelay,
+      { group: "offline" }
+    );
+    this._offlineFlushTimer = scheduler.getHandle("offline:flush");
     this._offlineFlushTimerReason = reason;
   },
 

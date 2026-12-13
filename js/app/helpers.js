@@ -106,3 +106,20 @@ export function toggleElHidden(id, hide) {
   const el = document.getElementById(id);
   if (el) el.classList.toggle("hidden", Boolean(hide));
 }
+
+export function syncCaddieUiFlagFromUrl() {
+  try {
+    if (typeof window === "undefined" || !window.location?.search) return null;
+    const params = new URLSearchParams(window.location.search);
+    const raw = String(params.get("caddieUi") || "").trim().toLowerCase();
+    if (raw === "v1" || raw === "v2") {
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem("dgl_caddie_ui", raw);
+        }
+      } catch (_) {}
+      return raw;
+    }
+  } catch (_) {}
+  return null;
+}

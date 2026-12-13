@@ -110,6 +110,9 @@ export const pinMixin = {
             return null;
           }
         }
+        if (!this.rtdb && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
         if (!this.rtdb) return null;
         try {
           const snap = await this.rtdb.ref(`${this.rtdbPath}/pin_claims/${slug}/${pinHash}`).get();
@@ -338,6 +341,9 @@ export const pinMixin = {
     };
 
     const readRtdb = async () => {
+      if (!this.rtdb && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.rtdb) return null;
       try {
         const snap = await this.rtdb.ref(`${this.rtdbPath}/private_pins/${cleanSlug}`).get();
@@ -565,6 +571,9 @@ export const pinMixin = {
     }
 
     let rtdbSyncErr = null;
+    if ((requiredEngine === "rtdb" || options.mirrorRtdb === true) && !this.rtdb && this.isRtdbConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
     if (this.rtdb && (requiredEngine === "rtdb" || options.mirrorRtdb === true)) {
       try {
         await Promise.all([

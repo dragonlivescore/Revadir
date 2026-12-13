@@ -6,6 +6,7 @@
  */
 
 import { hasValidTournamentPayload } from "./constants.js";
+import { appScheduler } from "../lifecycle-scheduler.js";
 
 function _perfNow() {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -20,6 +21,8 @@ export const syncEdgeMixin = {
     }
     const slugAtFetch = this.tournamentSlug;
     const t0 = _perfNow();
+    const scheduler = this._scheduler || appScheduler;
+    const abortCtrl = scheduler.createAbortController("edge:fetch", { group: "sync" });
     try {
       const isRtdb = this.engine === "rtdb";
       const isTvMode = Boolean(this.clientContext?.tvMode === true);
@@ -45,11 +48,15 @@ export const syncEdgeMixin = {
       }
 
       const fetchOpts = { headers };
+      if (abortCtrl?.signal) {
+        fetchOpts.signal = abortCtrl.signal;
+      }
       if (!isRtdb || forceFresh) {
         fetchOpts.cache = "no-store";
       }
 
       const resp = await fetch(`/api/leaderboard?${q.toString()}`, fetchOpts);
+      scheduler.releaseAbortController("edge:fetch", abortCtrl);
       const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
 
       const getHeader = (name) =>
@@ -194,6 +201,10 @@ export const syncEdgeMixin = {
       this._recordEngineSuccess?.(this.engine);
       return { handled: true, ok: true };
     } catch (err) {
+      scheduler.releaseAbortController("edge:fetch", abortCtrl);
+      if (err?.name === "AbortError") {
+        return { handled: true, ok: false, aborted: true };
+      }
       if (this._edgeApiSupported === null) {
         this._edgeApiSupported = false;
       }

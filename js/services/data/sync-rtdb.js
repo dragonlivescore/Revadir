@@ -15,6 +15,7 @@ import {
 } from "./constants.js";
 import { normalizeResultStatus } from "../audit-service.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
+import { appScheduler } from "../lifecycle-scheduler.js";
 
 const PRESENCE_HEARTBEAT_MS = 30 * 1000;
 const PRESENCE_SESSION_STORAGE_KEY = "dragon_ls_presence_sid_v1";
@@ -253,13 +254,15 @@ export const syncRtdbMixin = {
     ) {
       return;
     }
-    if (this._rtdbPresenceSyncTimer) {
-      clearTimeout(this._rtdbPresenceSyncTimer);
-    }
-    this._rtdbPresenceSyncTimer = setTimeout(() => {
-      this._rtdbPresenceSyncTimer = null;
-      this._writeRtdbPresenceSelf().catch(() => {});
-    }, delayMs);
+    this._rtdbPresenceSyncTimer = (this._scheduler || appScheduler).scheduleTimeout(
+      "rtdb:presence-sync",
+      () => {
+        this._rtdbPresenceSyncTimer = null;
+        this._writeRtdbPresenceSelf().catch(() => {});
+      },
+      delayMs,
+      { group: "presence" }
+    );
   },
 
   _startRtdbPresenceHeartbeat() {
@@ -271,22 +274,24 @@ export const syncRtdbMixin = {
     ) {
       return;
     }
-    this._rtdbPresenceHeartbeatTimer = setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      this._writeRtdbPresenceSelf().catch(() => {});
-    }, PRESENCE_HEARTBEAT_MS);
+    this._rtdbPresenceHeartbeatTimer = (this._scheduler || appScheduler).scheduleInterval(
+      "rtdb:presence-heartbeat",
+      () => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        this._writeRtdbPresenceSelf().catch(() => {});
+      },
+      PRESENCE_HEARTBEAT_MS,
+      { group: "presence", pauseWhenHidden: true }
+    );
   },
 
   _stopRtdbPresenceHeartbeat() {
-    if (this._rtdbPresenceHeartbeatTimer) {
-      clearInterval(this._rtdbPresenceHeartbeatTimer);
-      this._rtdbPresenceHeartbeatTimer = null;
-    }
-    if (this._rtdbPresenceSyncTimer) {
-      clearTimeout(this._rtdbPresenceSyncTimer);
-      this._rtdbPresenceSyncTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("rtdb:presence-heartbeat");
+    scheduler.cancel("rtdb:presence-sync");
+    this._rtdbPresenceHeartbeatTimer = null;
+    this._rtdbPresenceSyncTimer = null;
   },
 
   async _writeRtdbPresenceSelf() {
@@ -568,21 +573,21 @@ export const syncRtdbMixin = {
       this._emitPresence();
     });
 
-    if (this._rtdbPresenceExpiryTimer) {
-      clearInterval(this._rtdbPresenceExpiryTimer);
-    }
-    this._rtdbPresenceExpiryTimer = setInterval(() => {
-      if (this._lastRtdbPresenceRaw && typeof this._lastRtdbPresenceRaw === "object") {
-        this._recomputePresenceStatsFromRaw(this._lastRtdbPresenceRaw);
-      }
-    }, PRESENCE_HEARTBEAT_MS);
+    this._rtdbPresenceExpiryTimer = (this._scheduler || appScheduler).scheduleInterval(
+      "rtdb:presence-expiry",
+      () => {
+        if (this._lastRtdbPresenceRaw && typeof this._lastRtdbPresenceRaw === "object") {
+          this._recomputePresenceStatsFromRaw(this._lastRtdbPresenceRaw);
+        }
+      },
+      PRESENCE_HEARTBEAT_MS,
+      { group: "presence", pauseWhenHidden: true }
+    );
   },
 
   _stopRtdbPresenceWatch() {
-    if (this._rtdbPresenceExpiryTimer) {
-      clearInterval(this._rtdbPresenceExpiryTimer);
-      this._rtdbPresenceExpiryTimer = null;
-    }
+    (this._scheduler || appScheduler).cancel("rtdb:presence-expiry");
+    this._rtdbPresenceExpiryTimer = null;
     this._lastRtdbPresenceRaw = null;
     if (this._rtdbPresenceWatchRef && this._rtdbPresenceWatchHandler) {
       this._rtdbPresenceWatchRef.off("value", this._rtdbPresenceWatchHandler);
@@ -594,21 +599,21 @@ export const syncRtdbMixin = {
 
   _detachRtdbListenersOnly() {
     if (this.rtdbRef && this._rtdbValueHandler) {
-      this.rtdbRef.off("value", this._rtdbValueHandler);
+      this.rtdbRef.off?.("value", this._rtdbValueHandler);
       this._rtdbValueHandler = null;
     }
     if (this._rtdbEntityRef && this._rtdbEntityHandler) {
-      this._rtdbEntityRef.off("value", this._rtdbEntityHandler);
+      this._rtdbEntityRef.off?.("value", this._rtdbEntityHandler);
       this._rtdbEntityHandler = null;
     }
     this._rtdbEntityRef = null;
     if (this._rtdbSettingsRef && this._rtdbSettingsHandler) {
-      this._rtdbSettingsRef.off("value", this._rtdbSettingsHandler);
+      this._rtdbSettingsRef.off?.("value", this._rtdbSettingsHandler);
       this._rtdbSettingsHandler = null;
     }
     this._rtdbSettingsRef = null;
     if (this.rtdbConnectedRef && this._rtdbConnHandler) {
-      this.rtdbConnectedRef.off("value", this._rtdbConnHandler);
+      this.rtdbConnectedRef.off?.("value", this._rtdbConnHandler);
       this._rtdbConnHandler = null;
     }
     this._rtdbTransportMode = "";
@@ -673,10 +678,9 @@ export const syncRtdbMixin = {
   },
 
   _scheduleNextCaddieRestPoll() {
-    if (this._caddieRestPollTimer) {
-      clearTimeout(this._caddieRestPollTimer);
-      this._caddieRestPollTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("rtdb:caddie-rest-poll");
+    this._caddieRestPollTimer = null;
     if (this.mode !== "firebase" || this.engine !== "rtdb" || this._rtdbTransportMode !== "caddie_rest") {
       return;
     }
@@ -689,13 +693,19 @@ export const syncRtdbMixin = {
     }
 
     const interval = idleMs >= 3 * 60 * 1000 ? CADDIE_REST_IDLE_POLL_MS : CADDIE_REST_POLL_MS;
-    this._caddieRestPollTimer = setTimeout(async () => {
-      this._caddieRestPollTimer = null;
-      if (typeof document !== "undefined" && document.hidden) return;
-      if (this._rtdbTransportMode !== "caddie_rest") return;
-      await this.fetchCaddieRestOnce(false);
-      this._scheduleNextCaddieRestPoll();
-    }, interval);
+    scheduler.scheduleTimeout(
+      "rtdb:caddie-rest-poll",
+      async () => {
+        this._caddieRestPollTimer = null;
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (this._rtdbTransportMode !== "caddie_rest") return;
+        await this.fetchCaddieRestOnce(false);
+        this._scheduleNextCaddieRestPoll();
+      },
+      interval,
+      { group: "sync", pauseWhenHidden: true }
+    );
+    this._caddieRestPollTimer = scheduler.getHandle("rtdb:caddie-rest-poll");
   },
 
   async fetchCaddieRestOnce(isManual = false) {
@@ -793,14 +803,11 @@ export const syncRtdbMixin = {
     const targetKey = `${subName}/${entityId}`;
 
     this._detachRtdbListenersOnly();
-    if (this._ecoPollTimer) {
-      clearTimeout(this._ecoPollTimer);
-      this._ecoPollTimer = null;
-    }
-    if (this._caddieRestPollTimer) {
-      clearTimeout(this._caddieRestPollTimer);
-      this._caddieRestPollTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("sync:eco-poll");
+    scheduler.cancel("rtdb:caddie-rest-poll");
+    this._ecoPollTimer = null;
+    this._caddieRestPollTimer = null;
 
     this._rtdbTransportMode = "caddie_rest";
     this._rtdbNarrowTargetKey = targetKey;
@@ -852,14 +859,11 @@ export const syncRtdbMixin = {
     const targetKey = `${subName}/${entityId}`;
 
     this._detachRtdbListenersOnly();
-    if (this._ecoPollTimer) {
-      clearTimeout(this._ecoPollTimer);
-      this._ecoPollTimer = null;
-    }
-    if (this._caddieRestPollTimer) {
-      clearTimeout(this._caddieRestPollTimer);
-      this._caddieRestPollTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("sync:eco-poll");
+    scheduler.cancel("rtdb:caddie-rest-poll");
+    this._ecoPollTimer = null;
+    this._caddieRestPollTimer = null;
 
     this._rtdbTransportMode = "caddie_narrow";
     this._rtdbNarrowTargetKey = targetKey;
@@ -904,14 +908,11 @@ export const syncRtdbMixin = {
     }
     if (!this.rtdbRef) return;
     this._detachRtdbListenersOnly();
-    if (this._ecoPollTimer) {
-      clearTimeout(this._ecoPollTimer);
-      this._ecoPollTimer = null;
-    }
-    if (this._caddieRestPollTimer) {
-      clearTimeout(this._caddieRestPollTimer);
-      this._caddieRestPollTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("sync:eco-poll");
+    scheduler.cancel("rtdb:caddie-rest-poll");
+    this._ecoPollTimer = null;
+    this._caddieRestPollTimer = null;
 
     this._rtdbTransportMode = "full_realtime";
     this._rtdbNarrowTargetKey = "";
@@ -978,10 +979,8 @@ export const syncRtdbMixin = {
       const alreadyEdgeRest = this._rtdbTransportMode === "edge_rest";
       if (!alreadyEdgeRest) {
         this._detachRtdbListenersOnly();
-        if (this._caddieRestPollTimer) {
-          clearTimeout(this._caddieRestPollTimer);
-          this._caddieRestPollTimer = null;
-        }
+        (this._scheduler || appScheduler).cancel("rtdb:caddie-rest-poll");
+        this._caddieRestPollTimer = null;
         this._rtdbTransportMode = "edge_rest";
         this._rtdbNarrowTargetKey = "";
         this._releaseRtdbSocketIfIdle?.();

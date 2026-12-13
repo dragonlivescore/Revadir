@@ -4,7 +4,42 @@
 
 import { sha256Hex } from "../../utils/dom.js";
 import { createLogger } from "../../utils/logger.js";
-import { firebase } from "../firebase-adapter.js";
+import { getLoadedFirebase, loadFirebaseAdapter } from "../firebase-lazy.js";
+const HAS_SYS_ADMIN_HINT_KEY = "dragon_ls_has_sys_admin_hint";
+
+function _shouldPreloadFirebaseOnBoot(self) {
+  try {
+    if (typeof window !== "undefined") {
+      if (window.location?.hash === "#dashboard") return true;
+      const search = String(window.location?.search || "");
+      const params = new URLSearchParams(search);
+      const dbParam = String(params.get("db") || "").trim().toLowerCase();
+      if (dbParam === "rtdb" || dbParam === "realtime" || search.includes("engine=rtdb")) {
+        return true;
+      }
+      if (typeof localStorage !== "undefined") {
+        if (localStorage.getItem(HAS_SYS_ADMIN_HINT_KEY) === "1") return true;
+        if (localStorage.getItem("dgl_caddie_resume_v1")) return true;
+        const rawSlug =
+          params.get("t") ||
+          String(window.location?.pathname || "").replace(/^\/+|\/+$/g, "").split("/")[0] ||
+          "";
+        const cleanSlug = String(rawSlug || "").trim().toLowerCase();
+        if (cleanSlug) {
+          if (localStorage.getItem(`dragon_ls_engine_override_${cleanSlug}`) === "rtdb") return true;
+          const cachedGlobal = localStorage.getItem(`dragon_ls_engine_global_cache_${cleanSlug}`);
+          if (cachedGlobal && JSON.parse(cachedGlobal)?.activeEngine === "rtdb") return true;
+        }
+      }
+    } else if (typeof localStorage !== "undefined") {
+      if (localStorage.getItem(HAS_SYS_ADMIN_HINT_KEY) === "1") return true;
+    }
+    if (self?.urlOverrideEngine === "rtdb" || self?.deviceOverrideEngine === "rtdb" || self?.engine === "rtdb") {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 import {
   SYSTEM_ADMINS_COLLECTION,
   LOCAL_ADMIN_HASH_KEY,
@@ -38,17 +73,18 @@ export const authMixin = {
     });
   },
 
-  ensureFirebaseReady() {
-    this.rtdbPath = String(window.FIREBASE_TOURNAMENT_PATH || "dragon_livescore_tournament").trim();
-    if (this._firebaseInitialized && this.mode === "firebase") {
+  async ensureFirebaseRuntimeLoaded() {
+    if (!this.isRtdbConfigured()) return false;
+    if (this.rtdb && (!this.isAuthConfigured() || this.auth)) {
       return true;
     }
-
-    const hasRtdb = this.isRtdbConfigured();
-    const hasPb = this.isPocketBaseConfigured();
-
-    if (hasRtdb) {
+    if (this._firebaseRuntimeLoadPromise) {
+      return this._firebaseRuntimeLoadPromise;
+    }
+    this._firebaseRuntimeLoadPromise = (async () => {
       try {
+        const firebase = await loadFirebaseAdapter();
+        if (!firebase) return false;
         if (!firebase.apps.length) {
           firebase.initializeApp(window.FIREBASE_CONFIG);
         }
@@ -61,15 +97,81 @@ export const authMixin = {
         }
         this._firebaseInitialized = true;
         this.mode = "firebase";
+        if (this.tournamentSlug && this.engine === "rtdb") {
+          if (this._shouldUseRtdbWebSocket?.()) {
+            this._ensureRtdbSocketOnline?.();
+            this._ensureRtdbRefs?.();
+          }
+          if (this._shouldConnectRtdbControl?.() && !this.rtdbControlRef) {
+            this._startRtdbControlChannel?.();
+          }
+          if ((this.clientContext?.adminUnlocked || this.authStatus?.isSystemAdmin) && !this._rtdbPresenceWatchRef) {
+            this._startRtdbPresenceWatch?.();
+          }
+          const needsCaddieRestUpgrade =
+            this.clientContext?.view === "caddie" &&
+            this._rtdbTransportMode !== "caddie_rest" &&
+            this._isCaddieRestMode?.();
+          const missingWsListeners =
+            !this._rtdbTransportMode ||
+            (!this._rtdbValueHandler && !this._rtdbEntityHandler && this._shouldUseRtdbWebSocket?.());
+          if (needsCaddieRestUpgrade || missingWsListeners) {
+            this._refreshRtdbTransport?.();
+          }
+        }
         return true;
       } catch (err) {
-        log.logError(err, { message: "Firebase RTDB init failed" });
-        if (hasPb) {
+        log.logError(err, { message: "Firebase RTDB lazy init failed" });
+        if (this.engine === "rtdb") {
+          this._emitConnection?.({
+            connected: false,
+            error: err?.message || "FIREBASE_LOAD_FAILED"
+          });
+        }
+        return false;
+      } finally {
+        this._firebaseRuntimeLoadPromise = null;
+      }
+    })();
+    return this._firebaseRuntimeLoadPromise;
+  },
+
+  ensureFirebaseReady() {
+    this.rtdbPath = String(window.FIREBASE_TOURNAMENT_PATH || "dragon_livescore_tournament").trim();
+    if (this._firebaseInitialized && this.mode === "firebase") {
+      return true;
+    }
+
+    const hasRtdb = this.isRtdbConfigured();
+    const hasPb = this.isPocketBaseConfigured();
+
+    if (hasRtdb) {
+      const loadedFb = getLoadedFirebase();
+      if (loadedFb) {
+        try {
+          if (!loadedFb.apps.length) {
+            loadedFb.initializeApp(window.FIREBASE_CONFIG);
+          }
+          if (!this.rtdb) {
+            this.rtdb = loadedFb.database();
+          }
+          if (this.isAuthConfigured() && !this.auth) {
+            this.auth = loadedFb.auth();
+            this._bindAuthListenerOnce();
+          }
           this._firebaseInitialized = true;
           this.mode = "firebase";
           return true;
+        } catch (err) {
+          log.logError(err, { message: "Firebase RTDB init failed" });
         }
       }
+      this._firebaseInitialized = true;
+      this.mode = "firebase";
+      if (!hasPb || _shouldPreloadFirebaseOnBoot(this)) {
+        this.ensureFirebaseRuntimeLoaded().catch(() => {});
+      }
+      return true;
     }
 
     if (hasPb) {
@@ -173,6 +275,9 @@ export const authMixin = {
   },
 
   async _ensureAuthUserForPinSession() {
+    if (this.mode === "firebase" && !this.auth && this.isAuthConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded().catch(() => false);
+    }
     if (this.mode !== "firebase" || !this.auth) {
       return { user: null, errorCode: "AUTH_NOT_CONFIGURED", errorMessage: "Firebase Auth chưa sẵn sàng" };
     }
@@ -204,12 +309,13 @@ export const authMixin = {
     } catch (err) {
       const code = String(err?.code || err?.message || "AUTH_UNKNOWN");
       // Một số trình duyệt Tab Ẩn danh / Safari chặn IndexedDB persistence -> fallback về Persistence.NONE rồi thử lại 1 lần
+      const persistenceNone = getLoadedFirebase()?.auth?.Auth?.Persistence?.NONE;
       if (
         (code.includes("web-storage-unsupported") || code.includes("operation-not-supported")) &&
-        typeof firebase?.auth?.Auth?.Persistence?.NONE !== "undefined"
+        typeof persistenceNone !== "undefined"
       ) {
         try {
-          await this.auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+          await this.auth.setPersistence(persistenceNone);
           const retryUser = await trySignInAnon();
           if (retryUser) {
             this.authStatus.anonymousSupported = true;
@@ -262,9 +368,20 @@ export const authMixin = {
         this.authStatus.isAnonymous = false;
         this.authStatus.isSystemAdmin = true;
         this.clientContext.adminUnlocked = true;
+        try {
+          localStorage.setItem(HAS_SYS_ADMIN_HINT_KEY, "1");
+        } catch (_) {}
         this._notifyAuthListeners();
         // Đăng nhập nền vào Firebase Auth (nếu cùng email/mật khẩu) để RTDB dự phòng sẵn sàng chép nóng tức thì
-        if (this.auth && typeof this.auth.signInWithEmailAndPassword === "function") {
+        if (this.isAuthConfigured?.() && !this.auth) {
+          this.ensureFirebaseRuntimeLoaded()
+            .then((ok) => {
+              if (ok && this.auth && typeof this.auth.signInWithEmailAndPassword === "function") {
+                return this.auth.signInWithEmailAndPassword(email, cleanPass);
+              }
+            })
+            .catch(() => {});
+        } else if (this.auth && typeof this.auth.signInWithEmailAndPassword === "function") {
           this.auth.signInWithEmailAndPassword(email, cleanPass).catch(() => {});
         }
         if (this.tournamentSlug && this.engine === "pocketbase") {
@@ -280,6 +397,9 @@ export const authMixin = {
       }
     }
 
+    if (this.mode === "firebase" && !this.auth && this.isAuthConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded().catch(() => false);
+    }
     if (this.mode === "firebase" && this.auth) {
       const defaultDomain = String(window.FIREBASE_ADMIN_EMAIL_DOMAIN || DEFAULT_ADMIN_EMAIL_DOMAIN).trim();
       const email = rawUser.includes("@") ? rawUser : `${rawUser}@${defaultDomain}`;
@@ -304,6 +424,9 @@ export const authMixin = {
         this.authStatus.isAnonymous = false;
         this.authStatus.isSystemAdmin = true;
         this.clientContext.adminUnlocked = true;
+        try {
+          localStorage.setItem(HAS_SYS_ADMIN_HINT_KEY, "1");
+        } catch (_) {}
         if (this.isPocketBaseConfigured()) {
           this.loginPocketBaseAdmin?.(this.authStatus.email, cleanPass).catch(() => {});
         }
@@ -365,6 +488,9 @@ export const authMixin = {
   async signOutSystemAdmin() {
     this.authStatus.isSystemAdmin = false;
     this.clientContext.adminUnlocked = false;
+    try {
+      localStorage.removeItem(HAS_SYS_ADMIN_HINT_KEY);
+    } catch (_) {}
     this._privateVaultCache = null;
     this._lastRtdbIdToken = "";
     this._stopRtdbPresenceWatch?.();

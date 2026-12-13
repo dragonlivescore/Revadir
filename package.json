@@ -8,10 +8,22 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "playwright test",
+    "lint": "eslint .",
+    "format:check": "node scripts/check-format.mjs",
+    "budget:check": "node scripts/check-bundle-budget.mjs",
+    "artifacts:check": "node scripts/check-build-artifacts.mjs",
+    "analyze": "vite build --mode analyze",
+    "ci:verify": "npm run lint && npm run format:check && npm run test:coverage && npm run analyze && npm run artifacts:check && npm run test:e2e"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@vitest/coverage-v8": "^3.0.0",
     "autoprefixer": "^10.4.20",
+    "eslint": "^9.0.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "vite": "^6.0.0",

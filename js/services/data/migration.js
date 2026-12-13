@@ -224,7 +224,7 @@ export const migrationMixin = {
 
     // requiredEngine === "rtdb"
     if (!this.rtdb && this.isRtdbConfigured()) {
-      this.ensureFirebaseReady();
+      await this.ensureFirebaseRuntimeLoaded?.();
     }
     await this._ensurePrivateVaultLoaded(cleanSlug);
     const normalized = this.normalizeTournament(normalizedData);

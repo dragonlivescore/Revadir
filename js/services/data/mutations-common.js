@@ -21,6 +21,7 @@ import {
 import { DEFAULT_TOURNAMENT_SETTINGS, createBlankTournament } from "./constants.js";
 import { normalizeResultStatus } from "../audit-service.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
+import { appScheduler } from "../lifecycle-scheduler.js";
 
 export const mutationsCommonMixin = {
   normalizeMatchPlayers(rawPlayers, fallbackName, format) {
@@ -632,8 +633,8 @@ export const mutationsCommonMixin = {
         return normalized;
       }
 
-      if (immediate && this._persistTimer) {
-        clearTimeout(this._persistTimer);
+      if (immediate) {
+        (this._scheduler || appScheduler).cancel("persist:snapshot");
         this._persistTimer = null;
         this._pendingPersistPayload = null;
       }
@@ -692,11 +693,7 @@ export const mutationsCommonMixin = {
       return data;
     }
 
-    if (this._persistTimer) {
-      clearTimeout(this._persistTimer);
-      this._persistTimer = null;
-    }
-
+    const scheduler = this._scheduler || appScheduler;
     const safeDelay = Math.max(0, Math.min(1000, Number(delayMs ?? 400) || 0));
     this._pendingPersistPayload = {
       data,
@@ -705,17 +702,23 @@ export const mutationsCommonMixin = {
       slug: targetSlug
     };
 
-    this._persistTimer = setTimeout(() => {
-      this._persistTimer = null;
-      this.flushPendingPersistence();
-    }, safeDelay);
+    scheduler.scheduleTimeout(
+      "persist:snapshot",
+      () => {
+        this._persistTimer = null;
+        this.flushPendingPersistence();
+      },
+      safeDelay,
+      { group: "persistence" }
+    );
+    this._persistTimer = scheduler.getHandle("persist:snapshot");
 
     return data;
   },
 
   flushPendingPersistence() {
+    (this._scheduler || appScheduler).cancel("persist:snapshot");
     if (this._persistTimer) {
-      clearTimeout(this._persistTimer);
       this._persistTimer = null;
     }
     const pending = this._pendingPersistPayload;
@@ -764,6 +767,9 @@ export const mutationsCommonMixin = {
         return "rtdb_rest";
       }
 
+      if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.rtdbRef && this._shouldUseRtdbWebSocket?.()) {
         this._ensureRtdbRefs?.();
       }
@@ -904,6 +910,9 @@ export const mutationsCommonMixin = {
         }
       });
 
+      if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
       if (this.rtdbRef) {
         await this.rtdbRef.update(rtdbUpdates);
@@ -964,6 +973,9 @@ export const mutationsCommonMixin = {
         return;
       }
 
+      if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.rtdbRef && this.rtdb) {
         this._ensureRtdbRefs?.();
       }
@@ -1031,6 +1043,9 @@ export const mutationsCommonMixin = {
           rtdbUpdates[`flights/${id}/updatedAt`] = now;
         });
 
+        if (!this.rtdb && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
         if (!this.rtdbRef && this.rtdb) {
           this._ensureRtdbRefs?.();
         }

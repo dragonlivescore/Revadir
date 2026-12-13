@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
 
 import { App } from "../js/main.js";
+import { loadTvMode } from "../js/app/lazy-loaders.js";
 import { DataService, createBlankTournament } from "../js/services/data-service.js";
 import { StrokePlayEngine } from "../js/engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../js/ui/leaderboard-ui.js";
@@ -244,6 +245,10 @@ afterEach(() => {
 });
 
 describe("TV Broadcast Mode (ANTIGRAVITY_TV_MODE.md)", () => {
+  beforeAll(async () => {
+    await loadTvMode(App);
+  });
+
   it("1. setTvMode(true/false): bật class tv-mode, DataService.setClientContext và dọn sạch timer/listener khi tắt", () => {
     vi.useFakeTimers();
     const { documentMock, docListeners, winListeners } = createStubDom();

@@ -31,6 +31,8 @@ import {
 } from "./helpers.js";
 import { ERROR_CODES } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
+import { extractLogoSettingsFromDraft } from "./branding-helpers.js";
+import { loadAdminActions } from "./lazy-loaders.js";
 
 const log = createLogger("dashboard");
 
@@ -365,7 +367,7 @@ export const dashboardActionsMixin = {
 
     let ui;
     try {
-      ui = await loadAdminUI();
+      [ui] = await Promise.all([loadAdminUI(), loadAdminActions(this)]);
     } catch (err) {
       log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { modal: "clone-tournament" } });
       this.showToast("⚠️ Không tải được hộp thoại nhân bản giải đấu. Kiểm tra mạng!");
@@ -522,7 +524,7 @@ export const dashboardActionsMixin = {
     }
     let ui;
     try {
-      ui = await loadAdminUI();
+      [ui] = await Promise.all([loadAdminUI(), loadAdminActions(this)]);
     } catch (err) {
       log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { modal: "create-tournament" } });
       this.showToast("⚠️ Không tải được hộp thoại tạo giải đấu. Kiểm tra mạng!");
@@ -739,6 +741,8 @@ export const dashboardActionsMixin = {
       submitBtn.textContent = isCloneMode ? "Đang nhân bản giải đấu..." : "Đang khởi tạo giải đấu...";
     }
 
+    const logoPatch = extractLogoSettingsFromDraft(this.state.createTournamentDraft);
+    DataService._pendingSettingsLogoPatch = logoPatch;
     try {
       if (isCloneMode && cleanSlug === sanitizeTournamentSlug(d.cloneSourceSlug)) {
         this.showToast(`⚠️ Đường dẫn giải mới phải khác đường dẫn giải gốc "/${d.cloneSourceSlug}"!`);
@@ -882,6 +886,7 @@ export const dashboardActionsMixin = {
       log.logError(err, { details: { action: "submitCreateTournament", isCloneMode } });
       this.showToast(`Lỗi ${isCloneMode ? "nhân bản" : "tạo"} giải đấu: ${err?.message || "Kiểm tra kết nối Firebase!"}`);
     } finally {
+      DataService._pendingSettingsLogoPatch = null;
       if (submitBtn) {
         submitBtn.disabled = false;
         submitBtn.textContent = isCloneMode ? "📋 Nhân bản thành giải mới" : "🚀 Khởi Tạo Giải Đấu";
@@ -890,7 +895,7 @@ export const dashboardActionsMixin = {
   },
 
   async logoutSystemAdmin() {
-    this._clearPeriodicBackupTimer();
+    this._clearPeriodicBackupTimer?.();
     await DataService.signOutSystemAdmin();
     this._clearSystemAdminSession();
     this.renderPortalAuthButtons();

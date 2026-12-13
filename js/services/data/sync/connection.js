@@ -7,6 +7,7 @@ import {
   sanitizeTournamentSlug,
   hasValidTournamentPayload
 } from "../constants.js";
+import { appScheduler } from "../../lifecycle-scheduler.js";
 
 export const syncConnectionMixin = {
   _emitNotFound(slug) {
@@ -71,10 +72,8 @@ export const syncConnectionMixin = {
   },
 
   _releaseRtdbSocketIfIdle() {
-    if (this._rtdbHiddenOfflineTimer) {
-      clearTimeout(this._rtdbHiddenOfflineTimer);
-      this._rtdbHiddenOfflineTimer = null;
-    }
+    (this._scheduler || appScheduler).cancel("sync:rtdb-hidden-offline");
+    this._rtdbHiddenOfflineTimer = null;
     this._rtdbSocketOfflineByIdle = false;
     if (this.rtdb && typeof this.rtdb.goOffline === "function") {
       if (typeof this.rtdb.isSocketActive === "function" && !this.rtdb.isSocketActive()) {
@@ -106,14 +105,13 @@ export const syncConnectionMixin = {
     this._teardownActiveTransport();
     this._stopRtdbControlChannel();
     this._stopRtdbPresenceWatch();
-    if (this._offlineFlushTimer) {
-      clearTimeout(this._offlineFlushTimer);
-      this._offlineFlushTimer = null;
-    }
-    if (this._rtdbPresenceExpiryTimer) {
-      clearInterval(this._rtdbPresenceExpiryTimer);
-      this._rtdbPresenceExpiryTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("offline:flush");
+    scheduler.cancelGroup("persistence");
+    scheduler.cancelGroup("presence");
+    scheduler.cancelGroup("stats");
+    this._offlineFlushTimer = null;
+    this._rtdbPresenceExpiryTimer = null;
     this.tournamentSlug = "";
     this._clearRtdbRefs();
     this._releaseRtdbSocketIfIdle();
@@ -280,6 +278,7 @@ export const syncConnectionMixin = {
     }
 
     this.tournamentSlug = cleanSlug;
+    this.services?.startAll?.(cleanSlug);
     this._loadCachedEngineMeta();
     this._bindLifecycleOptimizationEvents();
 
@@ -412,18 +411,13 @@ export const syncConnectionMixin = {
   _teardownActiveTransport() {
     this._detachRtdbListenersOnly();
     this._detachPocketBaseListenersOnly?.();
-    if (this._ecoPollTimer) {
-      clearTimeout(this._ecoPollTimer);
-      this._ecoPollTimer = null;
-    }
-    if (this._caddieRestPollTimer) {
-      clearTimeout(this._caddieRestPollTimer);
-      this._caddieRestPollTimer = null;
-    }
-    if (this._rtdbHiddenOfflineTimer) {
-      clearTimeout(this._rtdbHiddenOfflineTimer);
-      this._rtdbHiddenOfflineTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancelGroup("sync");
+    scheduler.cancelGroup("presence");
+    scheduler.cancelGroup("stats");
+    this._ecoPollTimer = null;
+    this._caddieRestPollTimer = null;
+    this._rtdbHiddenOfflineTimer = null;
     this._caddieRestPausedByIdle = false;
   },
 
@@ -443,6 +437,9 @@ export const syncConnectionMixin = {
       this._releaseRtdbSocketIfIdle();
       this._refreshPocketBaseTransport?.();
     } else {
+      if (!this.rtdb && this.isRtdbConfigured() && (this._shouldUseRtdbWebSocket() || this._shouldConnectRtdbControl())) {
+        this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (this._shouldUseRtdbWebSocket()) {
         this._ensureRtdbSocketOnline();
         this._ensureRtdbRefs();

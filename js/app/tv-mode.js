@@ -12,17 +12,29 @@ import {
   normalizeTournamentLogoUrls
 } from "../services/data-service.js";
 import { computeFreshnessStatus, FRESHNESS_THRESHOLDS } from "../services/engine-telemetry.js";
+import { appScheduler } from "../services/lifecycle-scheduler.js";
 import { ECO_TV_POLL_MS, PB_ECO_TV_POLL_MS } from "../services/data/constants.js";
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { renderTournamentLogosStripHTML } from "../ui/leaderboard/helpers.js";
 import { escapeHtml } from "../utils/dom.js";
 import { setElText, toggleElHidden } from "./helpers.js";
+import {
+  TV_DEFAULT_PAGE_SEC,
+  TV_MIN_PAGE_SEC,
+  TV_MAX_PAGE_SEC,
+  TV_DEFAULT_ROTATE_SEC,
+  parseTvUrlParams
+} from "./tv-params.js";
 
-export const TV_DEFAULT_PAGE_SEC = 12;
-export const TV_MIN_PAGE_SEC = 5;
-export const TV_MAX_PAGE_SEC = 60;
-export const TV_DEFAULT_ROTATE_SEC = 15;
+export {
+  TV_DEFAULT_PAGE_SEC,
+  TV_MIN_PAGE_SEC,
+  TV_MAX_PAGE_SEC,
+  TV_DEFAULT_ROTATE_SEC,
+  parseTvUrlParams
+};
+
 export const TV_IDLE_PAUSE_MS = 30 * 1000;
 export const TV_CURSOR_HIDE_MS = 3 * 1000;
 export const TV_TICKER_DISPLAY_MS = 6 * 1000;
@@ -33,47 +45,6 @@ function clampInt(val, min, max, fallback) {
   const num = Number.parseInt(String(val ?? ""), 10);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(min, Math.min(max, num));
-}
-
-/**
- * Đọc tham số TV Mode từ URL (`?tv=1&page=12&rotate=1`).
- */
-export function parseTvUrlParams(search = "") {
-  try {
-    const raw = String(search || "");
-    const params = new URLSearchParams(raw.startsWith("?") ? raw : `?${raw}`);
-    const tvRaw = (params.get("tv") || "").trim().toLowerCase();
-    const enabled = tvRaw === "1" || tvRaw === "true";
-
-    const rawPage = Number.parseInt(String(params.get("page") ?? ""), 10);
-    const pageSec =
-      Number.isFinite(rawPage) && rawPage > 0
-        ? Math.max(TV_MIN_PAGE_SEC, Math.min(TV_MAX_PAGE_SEC, rawPage))
-        : TV_DEFAULT_PAGE_SEC;
-
-    const rotRaw = (params.get("rotate") || "").trim().toLowerCase();
-    let rotateEnabled = true;
-    let rotateSec = TV_DEFAULT_ROTATE_SEC;
-    if (rotRaw === "0" || rotRaw === "false") {
-      rotateEnabled = false;
-    } else if (rotRaw && rotRaw !== "1" && rotRaw !== "true") {
-      const parsedRot = Number.parseInt(rotRaw, 10);
-      if (Number.isFinite(parsedRot)) {
-        rotateSec = Math.max(TV_MIN_PAGE_SEC, Math.min(120, parsedRot));
-      }
-    }
-
-    const hasPin = Boolean((params.get("pin") || "").trim());
-    return { enabled, pageSec, rotateEnabled, rotateSec, hasPin };
-  } catch {
-    return {
-      enabled: false,
-      pageSec: TV_DEFAULT_PAGE_SEC,
-      rotateEnabled: true,
-      rotateSec: TV_DEFAULT_ROTATE_SEC,
-      hasPin: false
-    };
-  }
 }
 
 /**
@@ -894,12 +865,16 @@ export const tvModeMixin = {
 
   _startTvClockAndStatusTimers() {
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.clockTimer) clearInterval(this._tvTimers.clockTimer);
-    this._tvTimers.clockTimer = setInterval(() => {
-      if (!this.state.tvMode) return;
-      setElText("tv-live-clock", formatTvClock(Date.now(), false));
-      this._updateTvFooterStatus();
-    }, 1000);
+    this._tvTimers.clockTimer = appScheduler.scheduleInterval(
+      "tv:clock",
+      () => {
+        if (!this.state.tvMode) return;
+        setElText("tv-live-clock", formatTvClock(Date.now(), false));
+        this._updateTvFooterStatus();
+      },
+      1000,
+      { group: "tv", pauseWhenHidden: true }
+    );
   },
 
   _bindTvListeners() {
@@ -961,14 +936,7 @@ export const tvModeMixin = {
   },
 
   _clearAllTvTimers() {
-    const t = this._tvTimers || {};
-    Object.keys(t).forEach((k) => {
-      if (t[k]) {
-        clearTimeout(t[k]);
-        clearInterval(t[k]);
-        t[k] = null;
-      }
-    });
+    appScheduler.cancelGroup("tv");
     this._tvTimers = {};
   },
 
@@ -1092,11 +1060,15 @@ export const tvModeMixin = {
 
   _resetTvCursorTimer() {
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.cursorTimer) clearTimeout(this._tvTimers.cursorTimer);
-    this._tvTimers.cursorTimer = setTimeout(() => {
-      if (!this.state.tvMode) return;
-      document.body.classList.add("tv-cursor-hidden");
-    }, TV_CURSOR_HIDE_MS);
+    this._tvTimers.cursorTimer = appScheduler.scheduleTimeout(
+      "tv:cursor",
+      () => {
+        if (!this.state.tvMode) return;
+        document.body.classList.add("tv-cursor-hidden");
+      },
+      TV_CURSOR_HIDE_MS,
+      { group: "tv" }
+    );
   },
 
   _pauseTvAuto(durationMs = TV_IDLE_PAUSE_MS) {
@@ -1104,13 +1076,17 @@ export const tvModeMixin = {
     this.state.tvPausedUntil = Date.now() + durationMs;
     this._updateTvFooterStatus();
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.pauseTimer) clearTimeout(this._tvTimers.pauseTimer);
-    this._tvTimers.pauseTimer = setTimeout(() => {
-      if (!this.state.tvMode) return;
-      this.state.tvPausedUntil = 0;
-      this._updateTvFooterStatus();
-      this._scheduleNextTvCycleStep();
-    }, durationMs + 20);
+    this._tvTimers.pauseTimer = appScheduler.scheduleTimeout(
+      "tv:pause",
+      () => {
+        if (!this.state.tvMode) return;
+        this.state.tvPausedUntil = 0;
+        this._updateTvFooterStatus();
+        this._scheduleNextTvCycleStep();
+      },
+      durationMs + 20,
+      { group: "tv" }
+    );
   },
 
   _getTvScrollContext() {
@@ -1150,7 +1126,8 @@ export const tvModeMixin = {
 
   _scheduleTvPagingRecalc(resetPage = false) {
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.resizeTimer) clearTimeout(this._tvTimers.resizeTimer);
+    appScheduler.cancel("tv:resize");
+    this._tvTimers.resizeTimer = null;
     const run = () => {
       if (!this.state.tvMode) return;
       this._recalcTvPaging({ resetPage });
@@ -1158,7 +1135,7 @@ export const tvModeMixin = {
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => run());
     } else {
-      this._tvTimers.resizeTimer = setTimeout(run, 16);
+      this._tvTimers.resizeTimer = appScheduler.scheduleTimeout("tv:resize", run, 16, { group: "tv" });
     }
   },
 
@@ -1334,10 +1311,8 @@ export const tvModeMixin = {
 
   dismissTvBannerInterlude() {
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.bannerTimer) {
-      clearTimeout(this._tvTimers.bannerTimer);
-      this._tvTimers.bannerTimer = null;
-    }
+    appScheduler.cancel("tv:banner");
+    this._tvTimers.bannerTimer = null;
     toggleElHidden("tv-banner-overlay", true);
   },
 
@@ -1366,11 +1341,15 @@ export const tvModeMixin = {
     }
 
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.bannerTimer) clearTimeout(this._tvTimers.bannerTimer);
-    this._tvTimers.bannerTimer = setTimeout(() => {
-      overlay.classList.add("hidden");
-      this._tvTimers.bannerTimer = null;
-    }, TV_BANNER_INTERLUDE_MS);
+    this._tvTimers.bannerTimer = appScheduler.scheduleTimeout(
+      "tv:banner",
+      () => {
+        overlay.classList.add("hidden");
+        this._tvTimers.bannerTimer = null;
+      },
+      TV_BANNER_INTERLUDE_MS,
+      { group: "tv" }
+    );
     return true;
   },
 
@@ -1398,15 +1377,20 @@ export const tvModeMixin = {
     grid.innerHTML = renderTournamentLogosStripHTML(urls, titleEl?.textContent || "Nhà tài trợ", "desktop");
     overlay.classList.remove("hidden");
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.sponsorTimer) clearTimeout(this._tvTimers.sponsorTimer);
-    this._tvTimers.sponsorTimer = setTimeout(() => {
-      overlay.classList.add("hidden");
-    }, 3500);
+    this._tvTimers.sponsorTimer = appScheduler.scheduleTimeout(
+      "tv:sponsor",
+      () => {
+        overlay.classList.add("hidden");
+      },
+      3500,
+      { group: "tv" }
+    );
   },
 
   _scheduleNextTvCycleStep() {
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.pageTimer) clearTimeout(this._tvTimers.pageTimer);
+    appScheduler.cancel("tv:page");
+    this._tvTimers.pageTimer = null;
     if (!this.state.tvMode) return;
 
     const cfg = this.state.tvConfig || {};
@@ -1415,10 +1399,15 @@ export const tvModeMixin = {
     const totalPages = Math.max(1, Number(this.state.tvTotalPages) || 1);
     const delayMs = (totalPages === 1 && cfg.rotateEnabled ? Math.max(pageSec, rotateSec) : pageSec) * 1000;
 
-    this._tvTimers.pageTimer = setTimeout(() => {
-      if (!this.state.tvMode) return;
-      this._stepTvAutoCycle();
-    }, delayMs);
+    this._tvTimers.pageTimer = appScheduler.scheduleTimeout(
+      "tv:page",
+      () => {
+        if (!this.state.tvMode) return;
+        this._stepTvAutoCycle();
+      },
+      delayMs,
+      { group: "tv" }
+    );
   },
 
   _stepTvAutoCycle() {
@@ -1427,8 +1416,12 @@ export const tvModeMixin = {
     if (Date.now() < pausedUntil) {
       const waitMs = Math.max(200, pausedUntil - Date.now() + 20);
       this._tvTimers = this._tvTimers || {};
-      if (this._tvTimers.pageTimer) clearTimeout(this._tvTimers.pageTimer);
-      this._tvTimers.pageTimer = setTimeout(() => this._stepTvAutoCycle(), waitMs);
+      this._tvTimers.pageTimer = appScheduler.scheduleTimeout(
+        "tv:page",
+        () => this._stepTvAutoCycle(),
+        waitMs,
+        { group: "tv" }
+      );
       return;
     }
 
@@ -1497,11 +1490,15 @@ export const tvModeMixin = {
     toggleElHidden("tv-ticker", false);
 
     this._tvTimers = this._tvTimers || {};
-    if (this._tvTimers.tickerTimer) clearTimeout(this._tvTimers.tickerTimer);
-    this._tvTimers.tickerTimer = setTimeout(() => {
-      this._tvActiveTickerEvent = null;
-      this._pumpTvTicker();
-    }, TV_TICKER_DISPLAY_MS);
+    this._tvTimers.tickerTimer = appScheduler.scheduleTimeout(
+      "tv:ticker",
+      () => {
+        this._tvActiveTickerEvent = null;
+        this._pumpTvTicker();
+      },
+      TV_TICKER_DISPLAY_MS,
+      { group: "tv" }
+    );
   },
 
   async _acquireTvWakeLock() {

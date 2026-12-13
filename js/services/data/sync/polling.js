@@ -17,6 +17,7 @@ import {
   MANUAL_REFRESH_COOLDOWN_MS,
   hasValidTournamentPayload
 } from "../constants.js";
+import { appScheduler } from "../../lifecycle-scheduler.js";
 
 export const syncPollingMixin = {
   _isEcoPollingActive() {
@@ -90,28 +91,37 @@ export const syncPollingMixin = {
       window.addEventListener(evt, markActive, { passive: true });
     });
 
+    (this._scheduler || appScheduler).bindLifecycleEvents();
+
     document.addEventListener("visibilitychange", () => {
+      (this._scheduler || appScheduler).setHidden(Boolean(document.hidden));
       if (this.mode !== "firebase" || !this.tournamentSlug) return;
 
       if (document.hidden) {
         this._stopEcoPolling();
         this.flushPendingPersistence?.();
+        const scheduler = this._scheduler || appScheduler;
+        scheduler.cancel("rtdb:caddie-rest-poll");
         if (this._caddieRestPollTimer) {
-          clearTimeout(this._caddieRestPollTimer);
           this._caddieRestPollTimer = null;
         }
         if (this._shouldUseRtdbWebSocket?.() && this.rtdb?.isSocketActive?.()) {
           // Ngắt WebSocket RTDB khi tab Admin/WS bị ẩn lâu (>45s) để giải phóng slot kết nối ngay
-          clearTimeout(this._rtdbHiddenOfflineTimer);
-          this._rtdbHiddenOfflineTimer = setTimeout(() => {
-            this._rtdbHiddenOfflineTimer = null;
-            if (document.hidden) {
-              this._pauseRtdbSocketWhileHidden?.({ fromPageHide: false });
-            }
-          }, RTDB_HIDDEN_OFFLINE_MS);
+          scheduler.scheduleTimeout(
+            "sync:rtdb-hidden-offline",
+            () => {
+              this._rtdbHiddenOfflineTimer = null;
+              if (document.hidden) {
+                this._pauseRtdbSocketWhileHidden?.({ fromPageHide: false });
+              }
+            },
+            RTDB_HIDDEN_OFFLINE_MS,
+            { group: "sync" }
+          );
+          this._rtdbHiddenOfflineTimer = scheduler.getHandle("sync:rtdb-hidden-offline");
         }
       } else {
-        clearTimeout(this._rtdbHiddenOfflineTimer);
+        (this._scheduler || appScheduler).cancel("sync:rtdb-hidden-offline");
         this._rtdbHiddenOfflineTimer = null;
         this._lastUserActivityAt = Date.now();
         this._ecoPausedByIdle = false;
@@ -215,10 +225,8 @@ export const syncPollingMixin = {
   },
 
   _stopEcoPolling() {
-    if (this._ecoPollTimer) {
-      clearTimeout(this._ecoPollTimer);
-      this._ecoPollTimer = null;
-    }
+    (this._scheduler || appScheduler).cancel("sync:eco-poll");
+    this._ecoPollTimer = null;
   },
 
   _startEcoPolling({ immediate = false } = {}) {
@@ -255,15 +263,23 @@ export const syncPollingMixin = {
       return;
     }
 
-    this._ecoPollTimer = setTimeout(async () => {
-      this._ecoPollTimer = null;
-      if ((typeof document !== "undefined" && document.hidden) || this.clientContext.view === "caddie") return;
-      if (!this._isEcoPollingActive()) return;
-      await this._pollActiveEngineOnce(false);
-      if (this._isEcoPollingActive()) {
-        this._scheduleNextEcoPoll();
-      }
-    }, interval);
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.setIdle(false);
+    scheduler.scheduleTimeout(
+      "sync:eco-poll",
+      async () => {
+        this._ecoPollTimer = null;
+        if ((typeof document !== "undefined" && document.hidden) || this.clientContext.view === "caddie") return;
+        if (!this._isEcoPollingActive()) return;
+        await this._pollActiveEngineOnce(false);
+        if (this._isEcoPollingActive()) {
+          this._scheduleNextEcoPoll();
+        }
+      },
+      interval,
+      { group: "sync", pauseWhenHidden: true }
+    );
+    this._ecoPollTimer = scheduler.getHandle("sync:eco-poll");
   },
 
   async manualRefresh() {

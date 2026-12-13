@@ -97,6 +97,9 @@ export const syncEngineSwitchMixin = {
     }
 
     if (targetEngine === "rtdb") {
+      if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.isRtdbConfigured() && !this.rtdb && !this.rtdbRef) {
         return { supported: false, data: null };
       }

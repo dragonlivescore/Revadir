@@ -229,6 +229,9 @@ export const backupMixin = {
         this._bumpStats();
         return { id: backupId, ...docPayload };
       }
+      if (!this.rtdb && !this.rtdbBackupRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.rtdbBackupRef && this.rtdb) {
         this._ensureRtdbRefs?.();
       }
@@ -262,6 +265,9 @@ export const backupMixin = {
     };
 
     const readFromRtdb = async () => {
+      if (!this.rtdb && !this.rtdbBackupRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       const bkpRef =
         this.rtdbBackupRef ||
         (this.rtdb && currentSlug ? this.rtdb.ref(`${this.rtdbPath}/tournament_backups/${currentSlug}`) : null);
@@ -350,6 +356,9 @@ export const backupMixin = {
           includePins: false
         });
       } else {
+        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
         if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
         if (this.rtdbRef) {
           await this.rtdbRef.update(rtdbUpdates);

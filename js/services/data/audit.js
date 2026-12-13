@@ -6,7 +6,7 @@
  * - Fail-safe: khi ghi audit thất bại, phát cảnh báo `onAuditWriteWarning` và đưa vào hàng đợi retry nếu lỗi mạng tạm.
  */
 
-import { firebase } from "../firebase-adapter.js";
+import { RTDB_SERVER_TIMESTAMP } from "../firebase-lazy.js";
 import {
   buildAuditEventRecord,
   canTransitionResultStatus,
@@ -195,13 +195,16 @@ export const auditMixin = {
     }
 
     if (this.engine === "rtdb" || this.rtdbAuditRef || this.rtdb) {
+      if (!this.rtdb && !this.rtdbAuditRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (this._isCaddieRestMode?.()) {
         await this._runRemoteWriteWithOfflineGuard(() =>
           this._rtdbRestPut(
             `${this.rtdbPath}/audit_logs/${this.tournamentSlug}/${cleanRecord.eventId}`,
             {
               ...cleanRecord,
-              serverTimestamp: { ".sv": "timestamp" }
+              serverTimestamp: RTDB_SERVER_TIMESTAMP
             },
             { requireAuth: true, silent: true, timeoutMs: 8000 }
           )
@@ -215,11 +218,10 @@ export const auditMixin = {
         this._ensureRtdbRefs?.();
       }
       if (this.rtdbAuditRef) {
-        const svTimestamp = firebase?.database?.ServerValue?.TIMESTAMP ?? this.nowServer();
         await this._runRemoteWriteWithOfflineGuard(() =>
           this.rtdbAuditRef.child(cleanRecord.eventId).set({
             ...cleanRecord,
-            serverTimestamp: svTimestamp
+            serverTimestamp: RTDB_SERVER_TIMESTAMP
           })
         );
         this.stats.rtdbWrites++;
@@ -415,6 +417,9 @@ export const auditMixin = {
         }
       }
 
+      if (this.engine === "rtdb" && !this.rtdb && !this.rtdbAuditRef && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       const rtdbAuditTarget =
         this.rtdbAuditRef ||
         (this.engine === "rtdb" && this.rtdb && cleanSlug
@@ -547,6 +552,9 @@ export const auditMixin = {
           includePins: false
         });
       } else {
+        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
         if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
         if (this.rtdbRef) {
           await this.rtdbRef.update(rtdbUpdates);

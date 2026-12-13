@@ -15,7 +15,6 @@
  * - `mutations.js`       : Chuẩn hóa dữ liệu & ghi điểm Stroke Play / Match Play
  */
 
-import { firebase } from "./firebase-adapter.js";
 import { ERROR_CODES, createAppError } from "../utils/errors.js";
 import {
   DEFAULT_PRIMARY_ENGINE,
@@ -61,6 +60,8 @@ import {
   computeFreshnessStatus,
   FAILOVER_STATES
 } from "./engine-telemetry.js";
+import { appScheduler } from "./lifecycle-scheduler.js";
+import { createDataServiceRuntime } from "./domain/index.js";
 
 function _mixHashInt(h, v) {
   h ^= v | 0;
@@ -637,6 +638,9 @@ export const DataService = {
     if (report && typeof report === "object" && !report.persistence) {
       report.persistence = this.getPersistenceTelemetrySummary(now);
     }
+    if (report && typeof report === "object") {
+      report.scheduler = (this._scheduler || appScheduler).getSnapshot();
+    }
     return report;
   },
 
@@ -681,6 +685,7 @@ export const DataService = {
       lastSwitchRecord: this.lastSwitchRecord ? { ...this.lastSwitchRecord } : null,
       failoverHistory: Array.isArray(this.failoverHistory) ? [...this.failoverHistory] : [],
       failoverState: { ...(this.failoverState || {}) },
+      scheduler: (this._scheduler || appScheduler).getSnapshot(),
       now
     };
   },
@@ -717,18 +722,12 @@ export const DataService = {
         typeof cfg.apiKey === "string" &&
         cfg.apiKey.trim().length > 5 &&
         typeof cfg.databaseURL === "string" &&
-        cfg.databaseURL.trim().startsWith("http") &&
-        typeof firebase !== "undefined" &&
-        typeof firebase.database === "function"
+        cfg.databaseURL.trim().startsWith("http")
     );
   },
 
   isAuthConfigured() {
-    return Boolean(
-      this.isRtdbConfigured() &&
-        typeof firebase !== "undefined" &&
-        typeof firebase.auth === "function"
-    );
+    return this.isRtdbConfigured();
   },
 
   isFirebaseConfigured() {
@@ -1128,10 +1127,14 @@ if (typeof _origDisconnectTournament === "function") {
       this.flushPendingPersistence?.();
     } catch (_) {}
     const res = _origDisconnectTournament.apply(this, args);
-    if (this._persistTimer) {
-      clearTimeout(this._persistTimer);
-      this._persistTimer = null;
-    }
+    this.services?.stopAll?.();
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancelGroup("sync");
+    scheduler.cancelGroup("presence");
+    scheduler.cancelGroup("stats");
+    scheduler.cancelGroup("persistence");
+    scheduler.cancelGroup("offline");
+    this._persistTimer = null;
     this._pendingPersistPayload = null;
     this._telemetryStore?.reset?.();
     this._etagCache?.clear?.();
@@ -1174,4 +1177,10 @@ if (typeof _origDisconnectTournament === "function") {
   };
 }
 
-export { FAILOVER_STATES };
+DataService._scheduler = appScheduler;
+DataService.services = createDataServiceRuntime(DataService, { scheduler: appScheduler });
+DataService.createIsolatedRuntime = function (customHost = {}, options = {}) {
+  return createDataServiceRuntime(customHost, options);
+};
+
+export { FAILOVER_STATES, createDataServiceRuntime };

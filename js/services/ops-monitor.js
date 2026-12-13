@@ -218,6 +218,7 @@ export function buildOpsMonitorSnapshot(input = {}) {
     localRejectedMutations = [],
     failoverState = null,
     failoverHistory = null,
+    scheduler = null,
     now: rawNow = Date.now()
   } = input || {};
 
@@ -776,6 +777,7 @@ export function buildOpsMonitorSnapshot(input = {}) {
       openCount,
       warnings: lockWarnings
     },
+    scheduler: scheduler && typeof scheduler === "object" ? { ...scheduler } : null,
     alertsCount
   };
 }

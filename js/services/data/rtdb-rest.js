@@ -93,6 +93,9 @@ export const rtdbRestMixin = {
   },
 
   async _getRtdbRestAuthToken({ forceRefresh = false, ensureAnonymous = false } = {}) {
+    if (!this.auth && this.isAuthConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
     if (!this.auth) return this._lastRtdbIdToken || "";
 
     let user = this.auth.currentUser || null;

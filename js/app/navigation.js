@@ -13,22 +13,28 @@ import {
   formatDateRangeVN
 } from "../services/data-service.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
-import { CaddieUI } from "../ui/caddie-ui.js";
-import { syncCaddieUiFlagFromUrl } from "../ui/caddie/ui-flag.js";
-import { closeActiveCaddieSheet, hideMissingHolesBanner } from "../ui/caddie/bottom-sheet.js";
-import { PocketGuard } from "../ui/caddie/pocket-guard.js";
 import { escapeHtml, escapeJsStr, sanitizeHexColor, hexToRgbaSafe } from "../utils/dom.js";
 import {
   SYSTEM_ADMIN_SESSION_KEY,
+  syncCaddieUiFlagFromUrl,
   getAdminUI,
   loadAdminUI,
   getFormatShortBadge,
   setElText,
   toggleElHidden
 } from "./helpers.js";
+import {
+  getCaddieUI,
+  getCaddiePocketGuard,
+  getCaddieBottomSheet,
+  loadCaddieModule,
+  loadAdminActions,
+  loadTvMode
+} from "./lazy-loaders.js";
 import { ERROR_CODES, formatErrorForCaddie, normalizeError } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
-import { parseTvUrlParams } from "./tv-mode.js";
+import { appScheduler } from "../services/lifecycle-scheduler.js";
+import { parseTvUrlParams } from "./tv-params.js";
 
 const log = createLogger("navigation");
 
@@ -719,8 +725,9 @@ export const navigationMixin = {
       }
     }
 
-    if (PocketGuard.isEngaged()) {
-      PocketGuard.refreshOverlay();
+    const guard = getCaddiePocketGuard();
+    if (guard?.isEngaged?.()) {
+      guard.refreshOverlay();
     }
 
     if (this.state.view === "admin" || this.state.engineModalOpen) {
@@ -785,8 +792,9 @@ export const navigationMixin = {
       this._resolvingUrlPin = true;
       this.showToast("⏳ Đang xác thực mã PIN…");
       DataService.verifyTournamentPin(pin, "caddie")
-        .then((res) => {
+        .then(async (res) => {
           if (res && res.ok && res.role === "caddie") {
+            await loadCaddieModule(this);
             if (res.entityType === "flight") this.enterCaddieFlight(res.entityId);
             else if (res.entityType === "match") this.enterCaddieMatch(res.entityId);
           } else if (res?.error) {
@@ -826,12 +834,18 @@ export const navigationMixin = {
       if (this._pendingUrlTvConfig?.enabled && this.state.view === "leaderboard" && !this._pendingUrlPin) {
         const tvCfg = this._pendingUrlTvConfig;
         this._pendingUrlTvConfig = null;
-        this.setTvMode(true, {
-          fromUrl: true,
-          pageSec: tvCfg.pageSec,
-          rotateEnabled: tvCfg.rotateEnabled,
-          rotateSec: tvCfg.rotateSec
-        });
+        loadTvMode(this)
+          .then(() => {
+            if (this.state.view === "leaderboard") {
+              this.setTvMode(true, {
+                fromUrl: true,
+                pageSec: tvCfg.pageSec,
+                rotateEnabled: tvCfg.rotateEnabled,
+                rotateSec: tvCfg.rotateSec
+              });
+            }
+          })
+          .catch(() => {});
       }
     } else if (this.state.view === "leaderboard") {
       // Gộp nhiều event trong cùng tick và chỉ keyed-patch khi người dùng thực sự đang xem Leaderboard
@@ -856,23 +870,35 @@ export const navigationMixin = {
     this._tryResumeCaddieSession();
 
     if (this.state.view === "caddie") {
-      if (isStroke) {
-        const exists = tournament.flights.some((f) => f.id === this.state.activeCaddieFlightId);
-        if (exists) CaddieUI.render(this);
-        else {
-          this.showToast("Flight này không còn tồn tại.");
-          this.exitCaddieMode();
-        }
+      const caddieUI = getCaddieUI();
+      if (!caddieUI || !this._caddieActionsLoaded) {
+        loadCaddieModule(this)
+          .then((ui) => {
+            if (this.state.view === "caddie" && ui) {
+              ui.render(this);
+            }
+          })
+          .catch(() => {});
       } else {
-        const exists = tournament.matches.some((m) => m.id === this.state.activeCaddieMatchId);
-        if (exists) CaddieUI.render(this);
-        else {
-          this.showToast("Trận đấu này không còn tồn tại.");
-          this.exitCaddieMode();
+        if (isStroke) {
+          const exists = tournament.flights.some((f) => f.id === this.state.activeCaddieFlightId);
+          if (exists) caddieUI.render(this);
+          else {
+            this.showToast("Flight này không còn tồn tại.");
+            this.exitCaddieMode();
+          }
+        } else {
+          const exists = tournament.matches.some((m) => m.id === this.state.activeCaddieMatchId);
+          if (exists) caddieUI.render(this);
+          else {
+            this.showToast("Trận đấu này không còn tồn tại.");
+            this.exitCaddieMode();
+          }
         }
-      }
-      if (PocketGuard.isEngaged()) {
-        PocketGuard.refreshOverlay();
+        const guard = getCaddiePocketGuard();
+        if (guard?.isEngaged?.()) {
+          guard.refreshOverlay();
+        }
       }
     }
 
@@ -881,7 +907,9 @@ export const navigationMixin = {
     }
 
     if (this.state.view === "admin") {
-      getAdminUI()?.renderAll(this, { fromBackground: true });
+      if (!this._adminViewLoading) {
+        getAdminUI()?.renderAll(this, { fromBackground: true });
+      }
       if (this.state.officialExportModalOpen) {
         this._safeRenderOfficialExportModal?.();
       }
@@ -926,12 +954,13 @@ export const navigationMixin = {
   // ==========================================================================
   navigate(viewName) {
     if (this.state.view === "caddie" && viewName !== "caddie") {
-      this.flushAllPendingCaddieDrafts();
-      this.clearCaddieLockTimer();
-      PocketGuard.destroy();
-      CaddieUI.cleanupStrokeV2Ui?.();
-      closeActiveCaddieSheet();
-      hideMissingHolesBanner();
+      this.flushAllPendingCaddieDrafts?.();
+      this.clearCaddieLockTimer?.();
+      getCaddiePocketGuard()?.destroy?.();
+      getCaddieUI()?.cleanupStrokeV2Ui?.();
+      const sheetMod = getCaddieBottomSheet();
+      sheetMod?.closeActiveCaddieSheet?.();
+      sheetMod?.hideMissingHolesBanner?.();
       this.state.caddieSoftUnlockedHoles = {};
       this.state.caddieActiveHole = null;
       this.state.caddieActivePlayerId = null;
@@ -1029,7 +1058,7 @@ export const navigationMixin = {
     if (viewName === "portal") {
       this.renderPortalAuthButtons();
     } else if (viewName === "dashboard") {
-      if (getAdminUI()) {
+      if (getAdminUI() && this._adminActionsLoaded) {
         getAdminUI().ensureMounted();
         setElText("dashboard-admin-user", this.state.systemAdminUsername || "admin");
         getAdminUI().renderDashboardList(this);
@@ -1038,8 +1067,8 @@ export const navigationMixin = {
         if (dashEl && dashEl.dataset.mounted !== "1") {
           dashEl.innerHTML = `<div class="min-h-[60vh] flex items-center justify-center p-6 text-sm font-bold text-slate-500">Đang tải giao diện Quản lý giải đấu…</div>`;
         }
-        loadAdminUI()
-          .then((ui) => {
+        Promise.all([loadAdminUI(), loadAdminActions(this)])
+          .then(([ui]) => {
             if (this.state.view !== "dashboard") return;
             setElText("dashboard-admin-user", this.state.systemAdminUsername || "admin");
             ui.renderDashboardList(this);
@@ -1054,25 +1083,46 @@ export const navigationMixin = {
       LeaderboardUI.renderFreshnessBar?.(this);
       this._startLeaderboardFreshnessTimer();
     } else if (viewName === "caddie") {
-      CaddieUI.render(this);
+      const caddieUI = getCaddieUI();
+      if (caddieUI && this._caddieActionsLoaded) {
+        caddieUI.render(this);
+      } else {
+        const caddieEl = document.getElementById("view-caddie");
+        if (caddieEl && !caddieUI) {
+          caddieEl.innerHTML = `<div class="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-6 text-sm font-bold text-slate-600"><span class="w-8 h-8 rounded-full border-4 border-orange-200 border-t-orange-600 animate-spin"></span><span>Đang tải giao diện Caddie…</span></div>`;
+        }
+        loadCaddieModule(this)
+          .then((ui) => {
+            if (this.state.view !== "caddie") return;
+            ui.render(this);
+          })
+          .catch((err) => {
+            log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "caddie" } });
+            this.showToast("⚠️ Không tải được giao diện Caddie. Kiểm tra mạng!");
+          });
+      }
     } else if (viewName === "admin") {
       setElText("nav-title", "Quản Trị Giải Đấu (Admin)");
       setElText("nav-subtitle", "Dragon Golf Links • Ban Tổ Chức");
-      if (getAdminUI()) {
+      if (getAdminUI() && this._adminActionsLoaded) {
         this._renderAdminViewOnEnter(getAdminUI());
       } else {
         const adminEl = document.getElementById("view-admin");
         if (adminEl && adminEl.dataset.mounted !== "1") {
           adminEl.innerHTML = `<div class="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-6 text-sm font-bold text-slate-600"><span class="w-8 h-8 rounded-full border-4 border-emerald-200 border-t-emerald-600 animate-spin"></span><span>Đang tải giao diện Quản trị…</span></div>`;
         }
-        loadAdminUI()
-          .then((ui) => {
+        this._adminViewLoading = true;
+        Promise.all([loadAdminUI(), loadAdminActions(this)])
+          .then(([ui]) => {
             if (this.state.view !== "admin") return;
             this._renderAdminViewOnEnter(ui);
           })
           .catch((err) => {
             log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "admin" } });
             this.showToast("⚠️ Không tải được giao diện Quản trị. Kiểm tra mạng!");
+          })
+          .finally(() => {
+            this._adminViewLoading = false;
           });
       }
     }
@@ -1327,11 +1377,16 @@ export const navigationMixin = {
   _startLeaderboardFreshnessTimer() {
     this._stopLeaderboardFreshnessTimer();
     if (this.state.view !== "leaderboard" || this.state.tvMode) return;
-    this._leaderboardFreshnessTimer = setInterval(() => {
-      if (this.state.view !== "leaderboard" || this.state.tvMode) return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      LeaderboardUI.renderFreshnessBar?.(this);
-    }, 5000);
+    this._leaderboardFreshnessTimer = appScheduler.scheduleInterval(
+      "leaderboard:freshness",
+      () => {
+        if (this.state.view !== "leaderboard" || this.state.tvMode) return;
+        if (typeof document !== "undefined" && document.hidden) return;
+        LeaderboardUI.renderFreshnessBar?.(this);
+      },
+      5000,
+      { group: "leaderboard", pauseWhenHidden: true }
+    );
     if (!this._freshnessUnloadBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
       this._freshnessUnloadBound = true;
       window.addEventListener("beforeunload", () => {
@@ -1341,10 +1396,8 @@ export const navigationMixin = {
   },
 
   _stopLeaderboardFreshnessTimer() {
-    if (this._leaderboardFreshnessTimer) {
-      clearInterval(this._leaderboardFreshnessTimer);
-      this._leaderboardFreshnessTimer = null;
-    }
+    appScheduler.cancel("leaderboard:freshness");
+    this._leaderboardFreshnessTimer = null;
   },
 
   setStrokeStatusFilter(status) {

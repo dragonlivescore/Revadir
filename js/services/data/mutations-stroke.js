@@ -399,6 +399,9 @@ export const mutationsStrokeMixin = {
           }
         });
 
+        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
         if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
         if (this.rtdbRef) {
           await this.rtdbRef.update(rtdbUpdates);

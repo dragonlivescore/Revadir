@@ -600,8 +600,9 @@ describe("P1.4 Evaluation Cache & Scale Benchmarks (144, 500, 1.000 Golfers)", (
       expect(incRes.mode).toBe("incremental");
       expect(incRes.computedEntities).toBe(1);
       expect(incRes.reusedEntities).toBe(t.flights.length - 1);
-      // Generous upper bound for CI/Windows while proving real speed
-      expect(incTotalMs).toBeLessThan(150);
+      // Generous upper bound for CI/Windows while proving real speed (higher margin under V8 coverage instrumentation)
+      const maxIncMs = process.env.VITEST_COVERAGE === "1" ? 350 : 150;
+      expect(incTotalMs).toBeLessThan(maxIncMs);
 
       // Exact parity on rankings, gross, net across ALL golfers
       const incList = incRes.evaluation.grossLeaderboard;

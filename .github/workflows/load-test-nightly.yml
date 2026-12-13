@@ -1,0 +1,85 @@
+name: Nightly Load Test (Staging)
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Load profile preset"
+        type: choice
+        default: "300_40"
+        options:
+          - smoke
+          - "300_40"
+          - "1000_100"
+      payload_size:
+        description: "Tournament golfer count dataset tag"
+        type: choice
+        default: "144"
+        options:
+          - "144"
+          - "500"
+          - "1000"
+      duration:
+        description: "Override k6 duration (optional, e.g. 2m)"
+        type: string
+        default: ""
+
+jobs:
+  load-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (for lint check)
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: Validate k6 Load Script Syntax
+        run: npm run lint
+
+      - name: Run k6 Load Benchmark Against Staging
+        # Note: profile 1000_100 spawns 1,125 total VUs; single GitHub-hosted runner may saturate local sockets under stress.
+        env:
+          SITE_URL: ${{ secrets.STAGING_EDGE_BASE_URL }}
+          PB_URL: ${{ secrets.STAGING_PB_BASE_URL }}
+          SLUG: ${{ secrets.STAGING_TOURNAMENT_SLUG }}
+          CADDIE_PINS: ${{ secrets.STAGING_CADDIE_PINS || secrets.STAGING_FLIGHT_PIN }}
+          PROFILE: ${{ inputs.profile || '300_40' }}
+          PAYLOAD_SIZE: ${{ inputs.payload_size || '144' }}
+          DURATION: ${{ inputs.duration }}
+        run: |
+          if [ -z "$SITE_URL" ] || [ -z "$PB_URL" ] || [ -z "$SLUG" ]; then
+            echo "Staging secrets (STAGING_EDGE_BASE_URL, STAGING_PB_BASE_URL, STAGING_TOURNAMENT_SLUG) are not configured; skipping live k6 run cleanly after script validation."
+            exit 0
+          fi
+          K6_VER="v0.54.0"
+          K6_TAR="k6-${K6_VER}-linux-amd64.tar.gz"
+          K6_SUMS="k6-${K6_VER}-checksums.txt"
+          curl -fsSL "https://github.com/grafana/k6/releases/download/${K6_VER}/${K6_TAR}" -o "${K6_TAR}"
+          curl -fsSL "https://github.com/grafana/k6/releases/download/${K6_VER}/${K6_SUMS}" -o "${K6_SUMS}"
+          grep " ${K6_TAR}$" "${K6_SUMS}" | sha256sum -c -
+          tar -xzf "${K6_TAR}"
+          "./k6-${K6_VER}-linux-amd64/k6" run \
+            --summary-export=k6-summary.json \
+            pocketbase/scripts/k6-load-test.js
+
+      - name: Upload k6 Summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-load-summary
+          path: k6-summary.json
+          if-no-files-found: ignore
+          retention-days: 30

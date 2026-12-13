@@ -377,6 +377,9 @@ export const syncFailoverMixin = {
         this.getRtdbDatabaseUrl() &&
         typeof fetch === "function"
     );
+    if (!this.rtdbRef && !this.rtdb && !canUseRestFailover && this.isRtdbConfigured()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
     if (!this.isRtdbConfigured() || (!this.rtdbRef && !this.rtdb && !canUseRestFailover)) {
       this.failoverState = {
         ...curState,

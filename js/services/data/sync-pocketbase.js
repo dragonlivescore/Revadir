@@ -14,6 +14,7 @@
 import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { hasValidTournamentPayload } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
+import { appScheduler } from "../lifecycle-scheduler.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("sync-pb");
@@ -249,14 +250,12 @@ export const syncPocketbaseMixin = {
 
   _detachPocketBaseListenersOnly() {
     this._pbSubGeneration = (Number(this._pbSubGeneration) || 0) + 1;
-    if (this._pbPresenceTimer) {
-      clearInterval(this._pbPresenceTimer);
-      this._pbPresenceTimer = null;
-    }
-    if (this._pbStatsTimer) {
-      clearInterval(this._pbStatsTimer);
-      this._pbStatsTimer = null;
-    }
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("pb:presence-heartbeat");
+    scheduler.cancel("pb:stats-poll");
+    scheduler.cancel("pb:tv-sse-recheck");
+    this._pbPresenceTimer = null;
+    this._pbStatsTimer = null;
     const prevMode = this._pbTransportMode;
     if (prevMode === "tv_sse" || prevMode === "caddie_sse" || prevMode === "admin_sse") {
       this.recordSseTelemetry?.({ event: "disconnected", transport: prevMode });
@@ -593,17 +592,23 @@ export const syncPocketbaseMixin = {
       this._pbTransportMode === "tv_sse" &&
       !this._canAttachPocketBaseTvSse(normalized)
     ) {
-      setTimeout(() => {
-        if (this.engine === "pocketbase" && this._pbTransportMode === "tv_sse") {
-          this._refreshPocketBaseTransport?.();
-        }
-      }, 0);
+      (this._scheduler || appScheduler).scheduleTimeout(
+        "pb:tv-sse-recheck",
+        () => {
+          if (this.engine === "pocketbase" && this._pbTransportMode === "tv_sse") {
+            this._refreshPocketBaseTransport?.();
+          }
+        },
+        0,
+        { group: "sync" }
+      );
     }
   },
 
   async _startPocketBasePresenceHeartbeat(pbAdapter, isStaleFn = null) {
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("pb:presence-heartbeat");
     if (this._pbPresenceTimer) {
-      clearInterval(this._pbPresenceTimer);
       this._pbPresenceTimer = null;
     }
     const authState = pbAdapter.getAuthState();
@@ -619,10 +624,8 @@ export const syncPocketbaseMixin = {
 
     const sendHeartbeat = async () => {
       if (isGuardStale()) {
-        if (this._pbPresenceTimer) {
-          clearInterval(this._pbPresenceTimer);
-          this._pbPresenceTimer = null;
-        }
+        scheduler.cancel("pb:presence-heartbeat");
+        this._pbPresenceTimer = null;
         return;
       }
       if (typeof document !== "undefined" && document.hidden) return;
@@ -644,16 +647,18 @@ export const syncPocketbaseMixin = {
 
     await sendHeartbeat();
     if (isGuardStale()) return;
-    if (this._pbPresenceTimer) {
-      clearInterval(this._pbPresenceTimer);
-      this._pbPresenceTimer = null;
-    }
-    this._pbPresenceTimer = setInterval(sendHeartbeat, PB_PRESENCE_HEARTBEAT_MS);
+    this._pbPresenceTimer = scheduler.scheduleInterval(
+      "pb:presence-heartbeat",
+      sendHeartbeat,
+      PB_PRESENCE_HEARTBEAT_MS,
+      { group: "presence", pauseWhenHidden: true }
+    );
   },
 
   async _startPocketBaseAdminStatsPoll(pbAdapter, isStaleFn = null) {
+    const scheduler = this._scheduler || appScheduler;
+    scheduler.cancel("pb:stats-poll");
     if (this._pbStatsTimer) {
-      clearInterval(this._pbStatsTimer);
       this._pbStatsTimer = null;
     }
     const authState = pbAdapter.getAuthState();
@@ -669,10 +674,8 @@ export const syncPocketbaseMixin = {
 
     const pollStats = async () => {
       if (isGuardStale()) {
-        if (this._pbStatsTimer) {
-          clearInterval(this._pbStatsTimer);
-          this._pbStatsTimer = null;
-        }
+        scheduler.cancel("pb:stats-poll");
+        this._pbStatsTimer = null;
         return;
       }
       if (typeof document !== "undefined" && document.hidden) return;
@@ -707,11 +710,12 @@ export const syncPocketbaseMixin = {
 
     await pollStats();
     if (isGuardStale()) return;
-    if (this._pbStatsTimer) {
-      clearInterval(this._pbStatsTimer);
-      this._pbStatsTimer = null;
-    }
-    this._pbStatsTimer = setInterval(pollStats, PB_STATS_POLL_MS);
+    this._pbStatsTimer = scheduler.scheduleInterval(
+      "pb:stats-poll",
+      pollStats,
+      PB_STATS_POLL_MS,
+      { group: "stats", pauseWhenHidden: true }
+    );
   },
 
   async _refreshPocketBaseTransport() {

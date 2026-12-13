@@ -6,7 +6,8 @@ import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 import { DataService } from "../services/data-service.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { escapeHtml, hexToRgbaSafe } from "../utils/dom.js";
-import { setElText, toggleElHidden } from "./helpers.js";
+import { loadAdminUI, setElText, toggleElHidden } from "./helpers.js";
+import { loadAdminActions, loadCaddieModule } from "./lazy-loaders.js";
 import { formatErrorForUser, sanitizeCaddieMessage } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
 
@@ -78,12 +79,15 @@ export const modalsUtilsMixin = {
     }
 
     if (target === "admin") {
+      loadAdminUI().catch(() => {});
+      loadAdminActions(this).catch(() => {});
       setElText("pin-modal-eyebrow", "DRAGON GOLF LINKS • QUẢN TRỊ");
       setElText("pin-modal-title", "Đăng Nhập Admin");
       if (descEl) descEl.innerHTML = "Nhập <strong>Mã PIN Quản Trị</strong> dành riêng cho Ban Tổ Chức.";
       input.placeholder = "Nhập PIN Admin...";
       input.classList.remove("uppercase");
     } else {
+      loadCaddieModule(this).catch(() => {});
       setElText("pin-modal-eyebrow", "DRAGON GOLF LINKS • LIVE SCORE");
       setElText("pin-modal-title", "Caddie Nhập Điểm");
       if (descEl) {
@@ -168,10 +172,13 @@ export const modalsUtilsMixin = {
         DataService.setClientContext({ adminUnlocked: true });
         this.closePinModal();
         if (pendingUnlockId) {
+          await loadAdminActions(this);
           this.requestAdminUnlockEntity(pendingUnlockId);
         } else if (openEngineAfter) {
+          await loadAdminActions(this);
           this.openEngineModal();
         } else if (pendingScoreEntryFid) {
+          await loadAdminActions(this);
           this.openScoreEntry(pendingScoreEntryFid === "__default__" ? "" : pendingScoreEntryFid);
         } else {
           this.navigate("admin");
@@ -180,6 +187,7 @@ export const modalsUtilsMixin = {
       }
 
       this.closePinModal();
+      await loadCaddieModule(this);
       if (res.entityType === "flight") {
         this.enterCaddieFlight(res.entityId);
       } else if (res.entityType === "match") {

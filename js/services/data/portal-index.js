@@ -181,6 +181,9 @@ export const portalIndexMixin = {
       }
     }
 
+    if (!this.rtdb && this.isRtdbConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
     if (!this.rtdb) return { configured: false, ok: false, exists: false, list: [], updatedAt: 0, error: null };
     try {
       const snap = await this.rtdb
@@ -351,6 +354,9 @@ export const portalIndexMixin = {
       };
 
       const checkRtdb = async () => {
+        if (!this.rtdb && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
         if (!this.rtdb) return false;
         try {
           const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).get();
@@ -667,6 +673,9 @@ export const portalIndexMixin = {
       localStorage.setItem(LOCAL_INDEX_STORAGE_KEY, JSON.stringify(payload));
     } catch (e) {}
 
+    if (this.mode === "firebase" && !this.rtdb && this.isRtdbConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
     if (this.mode === "firebase" && this.rtdb) {
       try {
         await this.rtdb
@@ -784,6 +793,9 @@ export const portalIndexMixin = {
     };
 
     const readRtdb = async () => {
+      if (!this.rtdb && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (!this.rtdb) return null;
       try {
         const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).get();
@@ -1016,6 +1028,9 @@ export const portalIndexMixin = {
           });
         }
       }
+      if (!this.rtdb && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (this.rtdb) {
         try {
           await Promise.all([
@@ -1098,6 +1113,9 @@ export const portalIndexMixin = {
       }
 
       // 2. Quét nhánh `tournaments` trên RTDB (dự phòng)
+      if (!this.rtdb && this.isRtdbConfigured?.()) {
+        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+      }
       if (this.rtdb) {
         try {
           const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments`).get();

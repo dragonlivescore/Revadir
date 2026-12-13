@@ -1,0 +1,73 @@
+name: CI Quality & E2E Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (skip browser download first)
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run Format & Hygiene check
+        run: npm run format:check
+
+      - name: Run Unit Tests & Coverage Report
+        run: npm run test:coverage
+
+      - name: Build Production Bundle & Size Analysis
+        run: npm run analyze
+
+      - name: Verify Build Artifacts & Bundle Budget
+        run: npm run artifacts:check
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright 10 E2E Smoke Flows
+        run: npm run test:e2e
+
+      - name: Upload Coverage Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-coverage-and-bundle-report
+          path: |
+            coverage/
+            dist/bundle-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload Playwright Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 14

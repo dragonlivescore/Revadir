@@ -11,9 +11,9 @@ import {
   SERVER_BACKUP_INTERVAL_MS,
   createOfficialTournament
 } from "../services/data-service.js";
-import { evaluateTournamentPreflight } from "../services/preflight-service.js";
 import { getAdminUI, loadAdminUI, loadOfficialExportService, toggleElHidden } from "./helpers.js";
 import { ERROR_CODES } from "../utils/errors.js";
+import { appScheduler } from "../services/lifecycle-scheduler.js";
 import { createLogger } from "../utils/logger.js";
 
 const log = createLogger("backup-tools");
@@ -70,10 +70,8 @@ export const backupToolsMixin = {
   },
 
   _clearOpsRefreshTimer() {
-    if (this._opsRefreshTimer) {
-      clearInterval(this._opsRefreshTimer);
-      this._opsRefreshTimer = null;
-    }
+    appScheduler.cancel("ops:refresh");
+    this._opsRefreshTimer = null;
   },
 
   _safeRenderOpsDashboard() {
@@ -106,12 +104,17 @@ export const backupToolsMixin = {
     toggleElHidden("modal-ops-dashboard", false);
     document.body.style.overflow = "hidden";
     this._clearOpsRefreshTimer();
-    this._opsRefreshTimer = setInterval(() => {
-      if (!this.state.opsDashboardOpen || (typeof document !== "undefined" && document.hidden)) {
-        return;
-      }
-      this._safeRenderOpsDashboard();
-    }, 5000);
+    this._opsRefreshTimer = appScheduler.scheduleInterval(
+      "ops:refresh",
+      () => {
+        if (!this.state.opsDashboardOpen || (typeof document !== "undefined" && document.hidden)) {
+          return;
+        }
+        this._safeRenderOpsDashboard();
+      },
+      5000,
+      { group: "ops", pauseWhenHidden: true }
+    );
   },
 
   closeOpsDashboard() {
@@ -537,6 +540,7 @@ export const backupToolsMixin = {
         swStatus = { supported: false };
       }
 
+      const { evaluateTournamentPreflight } = await import("../services/preflight-service.js");
       const report = evaluateTournamentPreflight({
         tournament,
         slug,
@@ -1157,10 +1161,8 @@ export const backupToolsMixin = {
   },
 
   _clearPeriodicBackupTimer() {
-    if (this._periodicBackupTimer) {
-      clearTimeout(this._periodicBackupTimer);
-      this._periodicBackupTimer = null;
-    }
+    appScheduler.cancel("backup:periodic");
+    this._periodicBackupTimer = null;
   },
 
   // --- Backups & Snapshots ---
@@ -1266,45 +1268,50 @@ export const backupToolsMixin = {
         ? 1200
         : Math.max(1200, SERVER_BACKUP_INTERVAL_MS - Math.max(0, elapsed));
 
-    this._periodicBackupTimer = setTimeout(() => {
-      this._periodicBackupTimer = null;
-      const latest = this.state.tournament;
-      if (!this.state.adminUnlocked || !latest) return;
-      const latestStatus = String(latest?.settings?.resultStatus || "LIVE").trim().toUpperCase();
-      if (latestStatus !== "LIVE") return;
+    this._periodicBackupTimer = appScheduler.scheduleTimeout(
+      "backup:periodic",
+      () => {
+        this._periodicBackupTimer = null;
+        const latest = this.state.tournament;
+        if (!this.state.adminUnlocked || !latest) return;
+        const latestStatus = String(latest?.settings?.resultStatus || "LIVE").trim().toUpperCase();
+        if (latestStatus !== "LIVE") return;
 
-      const freshMeta = this._readLastServerBackupMeta();
-      const freshElapsed = Date.now() - (Number(freshMeta.at) || 0);
-      const latestSig = this._computeScoresHash(latest);
-      const latestHasScores = DataService.countScoredEntries(latest) > 0;
+        const freshMeta = this._readLastServerBackupMeta();
+        const freshElapsed = Date.now() - (Number(freshMeta.at) || 0);
+        const latestSig = this._computeScoresHash(latest);
+        const latestHasScores = DataService.countScoredEntries(latest) > 0;
 
-      if (freshElapsed >= SERVER_BACKUP_INTERVAL_MS && latestHasScores && latestSig && latestSig !== freshMeta.sig) {
-        this._periodicBackupRunning = true;
-        try {
-          const created = this.captureSnapshot(
-            `Tự động lưu định kỳ (${this.formatTimestampVN(Date.now())})`,
-            true,
-            { syncServer: false }
-          );
-          if (created) {
-            try {
-              localStorage.setItem(
-                DataService.getLastServerBackupMetaKey(),
-                JSON.stringify({ at: Date.now(), sig: latestSig })
-              );
-            } catch (_) {}
+        if (freshElapsed >= SERVER_BACKUP_INTERVAL_MS && latestHasScores && latestSig && latestSig !== freshMeta.sig) {
+          this._periodicBackupRunning = true;
+          try {
+            const created = this.captureSnapshot(
+              `Tự động lưu định kỳ (${this.formatTimestampVN(Date.now())})`,
+              true,
+              { syncServer: false }
+            );
+            if (created) {
+              try {
+                localStorage.setItem(
+                  DataService.getLastServerBackupMetaKey(),
+                  JSON.stringify({ at: Date.now(), sig: latestSig })
+                );
+              } catch (_) {}
+            }
+          } catch (e) {
+          } finally {
+            this._periodicBackupRunning = false;
           }
-        } catch (e) {
-        } finally {
-          this._periodicBackupRunning = false;
         }
-      }
 
-      // Tiếp tục duy trì chu kỳ 15 phút tiếp theo chừng nào giải vẫn đang LIVE
-      if (this.state.adminUnlocked && this.state.tournament) {
-        this.maybeSchedulePeriodicServerBackup(this.state.tournament);
-      }
-    }, delayMs);
+        // Tiếp tục duy trì chu kỳ 15 phút tiếp theo chừng nào giải vẫn đang LIVE
+        if (this.state.adminUnlocked && this.state.tournament) {
+          this.maybeSchedulePeriodicServerBackup(this.state.tournament);
+        }
+      },
+      delayMs,
+      { group: "backup" }
+    );
   },
 
   async saveManualServerBackup() {
