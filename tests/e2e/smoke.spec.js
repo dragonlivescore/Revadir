@@ -884,8 +884,10 @@ test.describe("Section 4.2 E2E Smoke Flows", () => {
   test("5. Caddie score online: tap keypad saves score via /api/dgl/flight-hole", async ({ page }) => {
     await openCaddieWithPin(page, FLIGHT_PIN);
 
-    // Ho tiep theo chua nhap la ho 3 -> chon so 4 & 5 tren ban phim v2 (khong phu thuoc batching 1 hay 2 request)
+    // Ho tiep theo chua nhap la ho 3 -> chon ro tung golfer va nhap so 4 & 5 tren ban phim v2
+    await page.locator('[data-v2-player-row="f1_p1"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="4"]').click();
+    await page.locator('[data-v2-player-row="f1_p2"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="5"]').click();
 
     await expect
@@ -929,7 +931,9 @@ test.describe("Section 4.2 E2E Smoke Flows", () => {
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
 
+    await page.locator('[data-v2-player-row="f1_p1"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="4"]').click();
+    await page.locator('[data-v2-player-row="f1_p2"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="5"]').click();
 
     await expect
@@ -979,7 +983,9 @@ test.describe("Section 4.2 E2E Smoke Flows", () => {
     // Xep hang thao tac offline truoc -> sau do mo mang va de Server tra 409 PERMISSION_DENIED
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await page.locator('[data-v2-player-row="f1_p1"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="4"]').click();
+    await page.locator('[data-v2-player-row="f1_p2"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="5"]').click();
     await expect
       .poll(() =>
@@ -1011,12 +1017,14 @@ test.describe("Section 4.2 E2E Smoke Flows", () => {
     await page.waitForTimeout(1500);
     expect(mockBackend.getState().requests.flightHole.length).toBe(countRightAfter);
 
-    // Review & xac nhan phuc hoi khi server mo khoa tro lai -> nhap lai ho 3 qua ban phim UI thanh cong
+    // Review & xac nhan phuc hoi khi server mo khoa tro lai -> chon ro golfer va nhap lai ho 3 qua ban phim UI thanh cong
     mockBackend.getState().flightHoleMode = "ok";
     await page.evaluate((slug) => {
       localStorage.removeItem(`dragon_ls_offline_rejected_${slug}`);
     }, SLUG);
+    await page.locator('[data-v2-player-row="f1_p1"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="4"]').click();
+    await page.locator('[data-v2-player-row="f1_p2"]').click();
     await page.locator('#caddie-v2-keypad-dock button[data-action="keypad-digit"][data-value="5"]').click();
     await expect
       .poll(() => {
