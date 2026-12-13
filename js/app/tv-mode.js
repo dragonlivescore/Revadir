@@ -11,7 +11,7 @@ import {
   sanitizeBannerUrl,
   normalizeTournamentLogoUrls
 } from "../services/data-service.js";
-import { ECO_TV_POLL_MS } from "../services/data/constants.js";
+import { ECO_TV_POLL_MS, PB_ECO_TV_POLL_MS } from "../services/data/constants.js";
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { renderTournamentLogosStripHTML } from "../ui/leaderboard/helpers.js";
@@ -236,7 +236,8 @@ export function computeTvConnectionState({
   lastDataAt = 0,
   now = Date.now(),
   pollMs = ECO_TV_POLL_MS,
-  mode = "firebase"
+  mode = "firebase",
+  realtime = false
 } = {}) {
   const hasTs = Number(lastDataAt) > 0;
   const timeText = hasTs ? formatTvClock(lastDataAt, true) : "--:--:--";
@@ -246,6 +247,14 @@ export function computeTvConnectionState({
       level: "offline",
       dotClass: "tv-dot-offline",
       label: hasTs ? `Mất kết nối — dữ liệu lúc ${timeText}` : "Mất kết nối"
+    };
+  }
+
+  if (realtime && mode === "firebase") {
+    return {
+      level: "live",
+      dotClass: "tv-dot-live",
+      label: hasTs ? `Trực tiếp SSE • ${timeText}` : "Trực tiếp SSE..."
     };
   }
 
@@ -711,13 +720,18 @@ export const tvModeMixin = {
   _updateTvFooterStatus() {
     if (!this.state.tvMode) return;
     const conn = this.state.connection || {};
+    const isPbEngine = DataService.engine === "pocketbase";
+    const isPbRealtime =
+      isPbEngine &&
+      (DataService._pbTransportMode === "tv_sse" || DataService._pbTransportMode === "admin_sse");
     const status = computeTvConnectionState({
       connected: conn.connected !== false,
       online: typeof navigator !== "undefined" ? navigator.onLine !== false : true,
       lastDataAt: this.state.tvLastDataUpdatedAt || Date.now(),
       now: Date.now(),
-      pollMs: ECO_TV_POLL_MS,
-      mode: conn.mode || DataService.mode || "firebase"
+      pollMs: isPbEngine ? PB_ECO_TV_POLL_MS : ECO_TV_POLL_MS,
+      mode: conn.mode || DataService.mode || "firebase",
+      realtime: isPbRealtime
     });
 
     const dot = document.getElementById("tv-conn-dot");

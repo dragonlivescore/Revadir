@@ -7,6 +7,11 @@ import {
   ECO_TV_POLL_MS,
   ECO_SEMI_IDLE_POLL_MS,
   ECO_DEEP_IDLE_PAUSE_MS,
+  PB_ECO_ACTIVE_POLL_MS,
+  PB_ECO_TV_POLL_MS,
+  PB_ECO_SEMI_IDLE_POLL_MS,
+  PB_ECO_DEEP_IDLE_POLL_MS,
+  PB_VISIBILITY_RESUME_GAP_MS,
   VISIBILITY_RESUME_GAP_MS,
   RTDB_HIDDEN_OFFLINE_MS,
   MANUAL_REFRESH_COOLDOWN_MS,
@@ -15,10 +20,44 @@ import {
 
 export const syncPollingMixin = {
   _isEcoPollingActive() {
-    return Boolean(
-      (this.engine === "pocketbase" && this._isPublicPocketBaseViewer?.()) ||
-        (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest")
-    );
+    if (this.engine === "pocketbase") {
+      if (
+        this._pbTransportMode === "tv_sse" ||
+        this._pbTransportMode === "admin_sse" ||
+        this._pbTransportMode === "caddie_sse"
+      ) {
+        return false;
+      }
+      return Boolean(this._isPublicPocketBaseViewer?.());
+    }
+    return Boolean(this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest");
+  },
+
+  _getEcoPollIntervalMs(idleMs = 0) {
+    const safeIdle = Math.max(0, Number(idleMs) || 0);
+    if (this.engine === "pocketbase") {
+      if (this.clientContext.tvMode) {
+        return PB_ECO_TV_POLL_MS;
+      }
+      if (safeIdle >= ECO_DEEP_IDLE_PAUSE_MS) {
+        return PB_ECO_DEEP_IDLE_POLL_MS;
+      }
+      if (safeIdle >= 3 * 60 * 1000) {
+        return PB_ECO_SEMI_IDLE_POLL_MS;
+      }
+      return PB_ECO_ACTIVE_POLL_MS;
+    }
+
+    if (!this.clientContext.tvMode && safeIdle >= ECO_DEEP_IDLE_PAUSE_MS) {
+      return null;
+    }
+    if (this.clientContext.tvMode) {
+      return ECO_TV_POLL_MS;
+    }
+    if (safeIdle >= 3 * 60 * 1000) {
+      return ECO_SEMI_IDLE_POLL_MS;
+    }
+    return ECO_ACTIVE_POLL_MS;
   },
 
   _bindLifecycleOptimizationEvents() {
@@ -89,10 +128,10 @@ export const syncPollingMixin = {
 
         if (this.engine === "pocketbase") {
           const elapsed = Date.now() - (Number(this._lastPbFetchAt) || 0);
-          if (elapsed >= VISIBILITY_RESUME_GAP_MS) {
+          if (elapsed >= PB_VISIBILITY_RESUME_GAP_MS) {
             this.fetchPocketBaseOnce?.(false);
           }
-          if (this._isPublicPocketBaseViewer?.()) {
+          if (this._isEcoPollingActive()) {
             this._scheduleNextEcoPoll();
           }
         } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
@@ -149,7 +188,7 @@ export const syncPollingMixin = {
         } else if (!document.hidden && this.clientContext.view !== "caddie") {
           if (this.engine === "pocketbase") {
             this.fetchPocketBaseOnce?.(false);
-            if (this._isPublicPocketBaseViewer?.()) this._scheduleNextEcoPoll();
+            if (this._isEcoPollingActive()) this._scheduleNextEcoPoll();
           } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
             this.fetchRtdbRestOnce(false);
             this._scheduleNextEcoPoll();
@@ -182,17 +221,11 @@ export const syncPollingMixin = {
     if (document.hidden || this.clientContext.view === "caddie") return;
 
     const idleMs = Date.now() - this._lastUserActivityAt;
-    if (!this.clientContext.tvMode && idleMs >= ECO_DEEP_IDLE_PAUSE_MS) {
+    const interval = this._getEcoPollIntervalMs(idleMs);
+    if (interval === null) {
       this._ecoPausedByIdle = true;
       this._emitConnection({ connected: navigator.onLine !== false });
       return;
-    }
-
-    let interval = ECO_ACTIVE_POLL_MS;
-    if (this.clientContext.tvMode) {
-      interval = ECO_TV_POLL_MS;
-    } else if (idleMs >= 3 * 60 * 1000) {
-      interval = ECO_SEMI_IDLE_POLL_MS;
     }
 
     this._ecoPollTimer = setTimeout(async () => {
@@ -222,7 +255,12 @@ export const syncPollingMixin = {
     await this.flushOfflineQueue();
     await this.flushPendingAuditEvents?.().catch(() => {});
 
-    if (this.clientContext.view === "leaderboard" && !this.clientContext.adminUnlocked && this._edgeApiSupported !== false) {
+    if (
+      this.clientContext.view === "leaderboard" &&
+      !this.clientContext.adminUnlocked &&
+      this._pbTransportMode !== "tv_sse" &&
+      this._edgeApiSupported !== false
+    ) {
       const edgeRes = await this.fetchEdgeLeaderboardOnce(true);
       if (edgeRes.handled && edgeRes.ok) {
         this._scheduleNextEcoPoll();
@@ -289,7 +327,7 @@ export const syncPollingMixin = {
 
     if (this.engine === "pocketbase") {
       const ok = await this.fetchPocketBaseOnce?.(true);
-      if (this._isPublicPocketBaseViewer?.()) {
+      if (this._isEcoPollingActive()) {
         this._scheduleNextEcoPoll();
       }
       return { ok: Boolean(ok), throttled: false, error: this.lastPocketBaseError };

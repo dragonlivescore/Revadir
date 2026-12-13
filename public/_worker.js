@@ -16,9 +16,13 @@ const DEFAULT_RTDB_URL = "https://dragon-livescore-default-rtdb.asia-southeast1.
 const DEFAULT_RTDB_PATH = "dragon_livescore_tournament";
 const DEFAULT_POCKETBASE_URL = "https://api.dragonlivescore.com";
 
-const EDGE_TTL_SECONDS = 15;
-const EDGE_SWR_SECONDS = 30;
-const BROWSER_MAX_AGE_SECONDS = 5;
+const PB_EDGE_TTL_SECONDS = 4;
+const PB_EDGE_SWR_SECONDS = 5;
+const PB_BROWSER_MAX_AGE_SECONDS = 0;
+
+const RTDB_EDGE_TTL_SECONDS = 15;
+const RTDB_EDGE_SWR_SECONDS = 30;
+const RTDB_BROWSER_MAX_AGE_SECONDS = 5;
 
 function sanitizeSlug(raw) {
   const s = String(raw || "")
@@ -136,21 +140,27 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
 
   const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
   const engineHint = rawEngineParam === "rtdb" || rawEngineParam === "realtime" ? "rtdb" : "pocketbase";
+  const wantsFresh =
+    url.searchParams.get("fresh") === "1" ||
+    String(url.searchParams.get("fresh") || "").toLowerCase() === "true";
+  const bypassEdgeRead = wantsFresh && engineHint === "pocketbase";
   const cacheKeyUrl = new URL(url.origin + "/api/leaderboard");
   cacheKeyUrl.searchParams.set("slug", slug);
   cacheKeyUrl.searchParams.set("engine", engineHint);
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
   const cache = caches.default;
-  const cached = await cache.match(cacheKey);
-  if (cached) {
-    const hitHeaders = new Headers(cached.headers);
-    hitHeaders.set("X-Edge-Cache", "HIT");
-    hitHeaders.set("Server-Timing", "edge;desc=HIT");
-    return new Response(cached.body, {
-      status: cached.status,
-      headers: hitHeaders
-    });
+  if (!bypassEdgeRead) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const hitHeaders = new Headers(cached.headers);
+      hitHeaders.set("X-Edge-Cache", "HIT");
+      hitHeaders.set("Server-Timing", "edge;desc=HIT");
+      return new Response(cached.body, {
+        status: cached.status,
+        headers: hitHeaders
+      });
+    }
   }
 
   const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL).trim();
@@ -218,16 +228,30 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
     tournament: sanitized
   };
 
-  const response = jsonResponse(bodyPayload, 200, {
-    "Cache-Control": `public, max-age=${BROWSER_MAX_AGE_SECONDS}, s-maxage=${EDGE_TTL_SECONDS}, stale-while-revalidate=${EDGE_SWR_SECONDS}`,
+  const isPocketBaseSource = sourceEngine === "pocketbase";
+  const edgeTtl = isPocketBaseSource ? PB_EDGE_TTL_SECONDS : RTDB_EDGE_TTL_SECONDS;
+  const edgeSwr = isPocketBaseSource ? PB_EDGE_SWR_SECONDS : RTDB_EDGE_SWR_SECONDS;
+  const browserMaxAge = isPocketBaseSource ? PB_BROWSER_MAX_AGE_SECONDS : RTDB_BROWSER_MAX_AGE_SECONDS;
+  const cacheControlHeader = `public, max-age=${browserMaxAge}, s-maxage=${edgeTtl}, stale-while-revalidate=${edgeSwr}`;
+
+  const cacheableResponse = jsonResponse(bodyPayload, 200, {
+    "Cache-Control": cacheControlHeader,
     "X-Edge-Cache": "MISS",
     "X-Source-Engine": sourceEngine
   });
 
   if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    ctx.waitUntil(cache.put(cacheKey, bypassEdgeRead ? cacheableResponse : cacheableResponse.clone()));
   }
-  return response;
+
+  if (bypassEdgeRead) {
+    return jsonResponse(bodyPayload, 200, {
+      "Cache-Control": "no-store",
+      "X-Edge-Cache": "BYPASS",
+      "X-Source-Engine": sourceEngine
+    });
+  }
+  return cacheableResponse;
 }
 
 async function handlePortalIndexRequest(request, env, ctx, url) {
@@ -278,11 +302,16 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
     ? rawData.items.filter((it) => it && it.isPublicOnPortal === true)
     : [];
 
+  const portalCacheControl =
+    sourceEngine === "pocketbase"
+      ? "public, max-age=0, s-maxage=10, stale-while-revalidate=20"
+      : "public, max-age=10, s-maxage=25, stale-while-revalidate=60";
+
   const response = jsonResponse(
     { ok: true, sourceEngine, items, cachedAt: Date.now() },
     200,
     {
-      "Cache-Control": "public, max-age=10, s-maxage=25, stale-while-revalidate=60",
+      "Cache-Control": portalCacheControl,
       "X-Edge-Cache": "MISS",
       "X-Source-Engine": sourceEngine
     }

@@ -14,13 +14,21 @@ export const syncEdgeMixin = {
     }
     const slugAtFetch = this.tournamentSlug;
     try {
+      const isRtdb = this.engine === "rtdb";
       const q = new URLSearchParams({
         slug: slugAtFetch,
-        engine: this.engine === "rtdb" ? "rtdb" : "pocketbase"
+        engine: isRtdb ? "rtdb" : "pocketbase"
       });
-      const resp = await fetch(`/api/leaderboard?${q.toString()}`, {
+      if (isManual && !isRtdb) {
+        q.set("fresh", "1");
+      }
+      const fetchOpts = {
         headers: { Accept: "application/json" }
-      });
+      };
+      if (!isRtdb || isManual) {
+        fetchOpts.cache = "no-store";
+      }
+      const resp = await fetch(`/api/leaderboard?${q.toString()}`, fetchOpts);
       const ct = String(resp.headers.get("Content-Type") || "");
       if (!ct.includes("application/json")) {
         // Trên localhost Vite không có Cloudflare Worker -> trả về HTML SPA fallback
@@ -61,7 +69,7 @@ export const syncEdgeMixin = {
 
       if (edgeCacheHeader === "HIT") {
         this.stats.edgeCacheHits = (this.stats.edgeCacheHits || 0) + 1;
-      } else if (edgeCacheHeader === "MISS") {
+      } else if (edgeCacheHeader === "MISS" || edgeCacheHeader === "BYPASS") {
         this.stats.edgeCacheMisses = (this.stats.edgeCacheMisses || 0) + 1;
       }
       this.stats.edgeHits++;

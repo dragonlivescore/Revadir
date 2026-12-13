@@ -3,8 +3,10 @@
  * KÊNH ĐỒNG BỘ POCKETBASE (VPS v0.40.6 + JS SDK ^0.29.0)
  * ============================================================================
  * - Lazy-load `pocketbase-adapter.js` để không tăng kích thước bundle cho giải chạy RTDB.
- * - Khán giả công khai: 0 kết nối SSE vào VPS — đọc qua Cloudflare Edge Cache (`/api/leaderboard?engine=pocketbase`)
- *   với fallback trực tiếp `/api/dgl/public/{slug}` theo nhịp Eco Polling.
+ * - Khán giả công khai: 0 kết nối SSE vào VPS — đọc qua Cloudflare Edge Cache (`/api/leaderboard?engine=pocketbase`, TTL 4s)
+ *   với fallback trực tiếp `/api/dgl/public/{slug}` theo nhịp polling nhanh (8s hoạt động / 20s nghỉ / 30s nền).
+ * - TV Mode công khai: ưu tiên SSE Realtime (<1s) cho Stroke Play & Match Play công khai; tự động lùi về Edge Cache 5s
+ *   nếu giải Match Play đang ẩn cặp đấu Ngày 2/3 hoặc kết nối SSE bị chặn.
  * - Caddie: SSE hẹp đúng 1 bản ghi flight/match + settings của giải + presence heartbeat.
  * - Admin: SSE toàn bộ flights/matches của giải + polling `/api/dgl/stats` (hiển thị `X SSE`).
  */
@@ -135,6 +137,25 @@ export const syncPocketbaseMixin = {
     );
   },
 
+  _canAttachPocketBaseTvSse(data = this._currentData) {
+    if (
+      this.engine !== "pocketbase" ||
+      this.clientContext.view !== "leaderboard" ||
+      !this.clientContext.tvMode ||
+      this.clientContext.adminUnlocked ||
+      this.authStatus.isSystemAdmin
+    ) {
+      return false;
+    }
+    const settings = data?.settings;
+    if (!settings || typeof settings !== "object") return false;
+    const isStroke = isStrokePlayFormat(settings.formatType);
+    const hidesLaterMatchDays = Boolean(
+      !isStroke && settings.multiDayMatchPlay && !settings.showDay2Public
+    );
+    return !hidesLaterMatchDays;
+  },
+
   _recordPbEntityIdMap(rawPayload) {
     if (!rawPayload || typeof rawPayload !== "object") return;
     if (rawPayload.pbId) {
@@ -177,10 +198,13 @@ export const syncPocketbaseMixin = {
     this._pbTransportMode = "";
     this._pbNarrowTargetKey = "";
 
-    if (_pbAdapterPromise) {
+    const adapterSource = this._pbAdapterInstance
+      ? Promise.resolve(this._pbAdapterInstance)
+      : _pbAdapterPromise;
+    if (adapterSource) {
       const presenceRecId = this._pbPresenceRecordId;
       this._pbPresenceRecordId = "";
-      _pbAdapterPromise
+      adapterSource
         .then(async (pbAdapter) => {
           await pbAdapter.unsubscribeAll();
           if (presenceRecId) {
@@ -191,16 +215,19 @@ export const syncPocketbaseMixin = {
     }
   },
 
-  async fetchPocketBaseOnce(isManual = false) {
+  async fetchPocketBaseOnce(isManual = false, options = {}) {
     if (!this.tournamentSlug || !this.isPocketBaseConfigured()) return false;
     if (this._fetchingPbPromise) return this._fetchingPbPromise;
 
     const slugAtFetch = this.tournamentSlug;
+    const skipEdge = Boolean(options?.skipEdge);
     this._fetchingPbPromise = (async () => {
       try {
         // 1. Khán giả công khai: ưu tiên Cloudflare Edge Cache (/api/leaderboard?engine=pocketbase)
         if (
+          !skipEdge &&
           this._isPublicPocketBaseViewer() &&
+          this._pbTransportMode !== "tv_sse" &&
           this._edgeApiSupported !== false
         ) {
           const edgeRes = await this.fetchEdgeLeaderboardOnce(isManual);
@@ -316,6 +343,9 @@ export const syncPocketbaseMixin = {
         next.flights = list;
       }
     } else if (kind === "match") {
+      if (this._pbTransportMode === "tv_sse" && !this._canAttachPocketBaseTvSse(base)) {
+        return;
+      }
       const mapped = _mapPbMatchRecordToSharded(rec);
       if (mapped) {
         if (!this._pbEntityIdMap) this._pbEntityIdMap = { flights: {}, matches: {} };
@@ -353,6 +383,18 @@ export const syncPocketbaseMixin = {
     this.writeLocal(withQueue);
     this._deliverData(withQueue, false);
     this._emitConnection({ connected: true, error: "" });
+
+    if (
+      kind === "tournament" &&
+      this._pbTransportMode === "tv_sse" &&
+      !this._canAttachPocketBaseTvSse(normalized)
+    ) {
+      setTimeout(() => {
+        if (this.engine === "pocketbase" && this._pbTransportMode === "tv_sse") {
+          this._refreshPocketBaseTransport?.();
+        }
+      }, 0);
+    }
   },
 
   async _startPocketBasePresenceHeartbeat(pbAdapter) {
@@ -437,13 +479,94 @@ export const syncPocketbaseMixin = {
       this._ecoPollTimer = null;
     }
 
-    // 1. Khán giả công khai: 0 SSE, chỉ Edge Cache + Eco Polling
+    // 1. Khán giả công khai:
+    //    - Không bật TV Mode: 0 SSE, chỉ Edge Cache (TTL 4s) + Polling nhanh (8s/20s/30s).
+    //    - Đang bật TV Mode trên Leaderboard: ưu tiên SSE Realtime (<1s), tự động lùi về Edge Cache 5s
+    //      nếu là Match Play đang ẩn cặp đấu Ngày 2/3 hoặc SSE gặp lỗi.
     if (this._isPublicPocketBaseViewer()) {
-      this._pbTransportMode = "edge_rest";
-      this._emitConnection({ connected: navigator.onLine !== false, error: "" });
-      if (!document.hidden) {
+      const slugAtStart = this.tournamentSlug;
+      if (!this.clientContext.tvMode || this.clientContext.view !== "leaderboard") {
+        this._pbTransportMode = "edge_rest";
+        this._emitConnection({ connected: navigator.onLine !== false, error: "" });
+        if (!document.hidden) {
+          await this.fetchPocketBaseOnce(false);
+          this._scheduleNextEcoPoll();
+        }
+        return;
+      }
+
+      // TV Mode công khai: nếu chưa có settings (mở thẳng ?tv=1), đọc qua Edge Cache trước để kiểm tra privacy
+      const hadInitialData = Boolean(this._currentData?.settings);
+      if (!hadInitialData) {
         await this.fetchPocketBaseOnce(false);
-        this._scheduleNextEcoPoll();
+        if (
+          this.engine !== "pocketbase" ||
+          this.tournamentSlug !== slugAtStart ||
+          !this.clientContext.tvMode
+        ) {
+          return;
+        }
+      }
+
+      if (!this._canAttachPocketBaseTvSse(this._currentData)) {
+        this._pbTransportMode = "edge_rest";
+        this._emitConnection({ connected: navigator.onLine !== false, error: "" });
+        if (!document.hidden) {
+          if (hadInitialData) {
+            await this.fetchPocketBaseOnce(false);
+          }
+          this._scheduleNextEcoPoll();
+        }
+        return;
+      }
+
+      await this.fetchPocketBaseOnce(false, { skipEdge: true });
+      if (
+        this.engine !== "pocketbase" ||
+        this.tournamentSlug !== slugAtStart ||
+        !this.clientContext.tvMode
+      ) {
+        return;
+      }
+
+      if (!this._canAttachPocketBaseTvSse(this._currentData)) {
+        this._pbTransportMode = "edge_rest";
+        this._emitConnection({ connected: navigator.onLine !== false, error: "" });
+        if (!document.hidden) {
+          this._scheduleNextEcoPoll();
+        }
+        return;
+      }
+
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        this._pbAdapterInstance = pbAdapter;
+        if (this._pbTournamentId) {
+          await pbAdapter.subscribeTournamentSettings(this._pbTournamentId, (ev) => {
+            this._applyPocketBaseRealtimeEvent("tournament", ev);
+          });
+        }
+        const isStroke = isStrokePlayFormat(this._currentData?.settings?.formatType);
+        if (isStroke) {
+          await pbAdapter.subscribeTournamentFlights(slugAtStart, (ev) => {
+            this._applyPocketBaseRealtimeEvent("flight", ev);
+          });
+        } else {
+          await pbAdapter.subscribeTournamentMatches(slugAtStart, (ev) => {
+            this._applyPocketBaseRealtimeEvent("match", ev);
+          });
+        }
+        this._pbTransportMode = "tv_sse";
+        this._emitConnection({ connected: true, error: "" });
+      } catch (err) {
+        log.warn("PocketBase TV Mode SSE attach failed, falling back to fast polling", {
+          details: { error: err?.message || String(err) }
+        });
+        this._pbTransportMode = "edge_rest";
+        this._emitConnection({ connected: navigator.onLine !== false, error: "" });
+        if (!document.hidden) {
+          this._scheduleNextEcoPoll();
+        }
       }
       return;
     }
@@ -455,6 +578,7 @@ export const syncPocketbaseMixin = {
 
     try {
       const pbAdapter = await this._loadPocketBaseAdapter();
+      this._pbAdapterInstance = pbAdapter;
       const isAdmin = Boolean(this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin);
 
       if (this._pbTournamentId) {

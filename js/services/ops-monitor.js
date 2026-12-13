@@ -46,6 +46,7 @@ function resolveTransportLabel(engine, mode, rtdbTransportMode, pbTransportMode)
   if (engine === "local" || mode === "local") return "Lưu cục bộ trên trình duyệt";
   if (engine === "pocketbase") {
     if (pbTransportMode === "admin_sse") return "Admin SSE Realtime";
+    if (pbTransportMode === "tv_sse") return "TV Mode SSE Realtime";
     if (pbTransportMode === "caddie_sse") return "Caddie SSE nhánh hẹp";
     if (pbTransportMode === "edge_rest") return "Edge/REST (0 SSE)";
     return "PocketBase HTTP/SSE";

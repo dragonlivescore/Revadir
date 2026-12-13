@@ -501,9 +501,11 @@ export const adminToolsMixin = {
     const pbModeLabel =
       DataService._pbTransportMode === "edge_rest"
         ? "Khán giả: Edge/REST (0 SSE)"
-        : DataService._pbTransportMode === "caddie_sse"
-          ? "Caddie: SSE nhánh hẹp"
-          : "Admin: SSE Realtime toàn giải";
+        : DataService._pbTransportMode === "tv_sse"
+          ? "TV Mode: SSE Realtime (<1s)"
+          : DataService._pbTransportMode === "caddie_sse"
+            ? "Caddie: SSE nhánh hẹp"
+            : "Admin: SSE Realtime toàn giải";
 
     const presence = DataService.presenceStats || { supported: true, total: 0, caddie: 0, admin: 0 };
     const wsNow = typeof presence.wsTotal === "number" ? presence.wsTotal : Number(presence.total) || 0;
