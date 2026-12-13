@@ -29,31 +29,48 @@ function extractRawIndexUpdatedAt(raw, normalizedList = []) {
   return Math.max(docUpdatedAt, maxItemAt);
 }
 
+/**
+ * Chiếu 1 bản ghi giải đấu sang mục Portal Index gọn nhẹ (P1.8).
+ * Luôn loại bỏ mọi trường nặng ngoài ý muốn (`flights`, `matches`, `auditLog`, `settings`, `bannerUrl` thô).
+ */
+export function projectPortalIndexEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const slug = sanitizeTournamentSlug(entry.slug || entry.id);
+  if (!slug) return null;
+  const primaryCombo = normalizeCourseComboId(entry.courseCombo || "AB");
+  const startDate = String(entry.startDate || "").trim();
+  const endDate = String(entry.endDate || "").trim();
+  const dateRangeText = String(entry.dateRangeText || formatDateRangeVN(startDate, endDate) || "").trim();
+  const nowFallback = Date.now();
+  const projected = {
+    slug,
+    name: String(entry.name || slug).trim(),
+    subtitle: String(entry.subtitle || "Dragon Golf Links").trim(),
+    startDate,
+    endDate,
+    dateRangeText,
+    formatType: String(entry.formatType || "stroke_net").trim(),
+    courseCombo: primaryCombo,
+    activeCourseCombos: normalizeActiveCourseCombos(entry.activeCourseCombos, primaryCombo),
+    bannerThumbUrl: sanitizeBannerThumbUrl(entry.bannerThumbUrl, entry.bannerUrl),
+    isPublicOnPortal: Boolean(entry.isPublicOnPortal === true),
+    status: String(entry.status || "active").trim(),
+    createdAt: Number(entry.createdAt) || nowFallback,
+    updatedAt: Number(entry.updatedAt) || nowFallback
+  };
+  if (entry.pbId) {
+    projected.pbId = String(entry.pbId).trim();
+  }
+  return projected;
+}
+
 export const portalIndexMixin = {
+  projectPortalIndexEntry(entry) {
+    return projectPortalIndexEntry(entry);
+  },
+
   _normalizeIndexEntry(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    const slug = sanitizeTournamentSlug(raw.slug || raw.id);
-    if (!slug) return null;
-    const primaryCombo = normalizeCourseComboId(raw.courseCombo || "AB");
-    const startDate = String(raw.startDate || "").trim();
-    const endDate = String(raw.endDate || "").trim();
-    const dateRangeText = String(raw.dateRangeText || formatDateRangeVN(startDate, endDate) || "").trim();
-    return {
-      slug,
-      name: String(raw.name || slug).trim(),
-      subtitle: String(raw.subtitle || "Dragon Golf Links").trim(),
-      startDate,
-      endDate,
-      dateRangeText,
-      formatType: String(raw.formatType || "stroke_net").trim(),
-      courseCombo: primaryCombo,
-      activeCourseCombos: normalizeActiveCourseCombos(raw.activeCourseCombos, primaryCombo),
-      bannerThumbUrl: sanitizeBannerThumbUrl(raw.bannerThumbUrl, raw.bannerUrl),
-      isPublicOnPortal: Boolean(raw.isPublicOnPortal === true),
-      status: String(raw.status || "active").trim(),
-      createdAt: Number(raw.createdAt) || Date.now(),
-      updatedAt: Number(raw.updatedAt) || Date.now()
-    };
+    return projectPortalIndexEntry(raw);
   },
 
   _normalizeIndexList(rawList) {
@@ -386,6 +403,101 @@ export const portalIndexMixin = {
     return { seeded: true, existed: false };
   },
 
+  /**
+   * Tải 1 trang danh mục giải đấu công khai gọn nhẹ có phân trang + ETag/304 (P1.8).
+   * Tự động fallback về `loadTournamentsIndex()` + cắt trang phía client nếu không có Edge Worker.
+   */
+  async loadPublicPortalPage({ page = 1, perPage = 24 } = {}) {
+    this.ensureFirebaseReady();
+    const safePage = Math.max(1, parseInt(String(page), 10) || 1);
+    const safePerPage = Math.min(200, Math.max(1, parseInt(String(perPage), 10) || 24));
+    const effectiveEngine = this.getEffectiveEngine();
+    const engineKey = effectiveEngine === "rtdb" ? "rtdb" : "pocketbase";
+
+    if (!this._portalPageCache) {
+      this._portalPageCache = new Map();
+    }
+    const cacheKey = `${engineKey}:${safePage}:${safePerPage}`;
+    const cachedPage = this._portalPageCache.get(cacheKey) || null;
+
+    if (this.mode === "firebase" && this._edgeApiSupported !== false && typeof fetch === "function") {
+      try {
+        const edgeUrl = `/api/portal-index?engine=${encodeURIComponent(engineKey)}&page=${safePage}&perPage=${safePerPage}`;
+        const headers = { Accept: "application/json" };
+        if (cachedPage?.etag) {
+          headers["If-None-Match"] = cachedPage.etag;
+        }
+        const resp = await fetch(edgeUrl, { headers });
+        if (resp.status === 304 && cachedPage) {
+          this._edgeApiSupported = true;
+          this._updateServerOffsetFromHttpDate(resp.headers);
+          this.stats.edgeHits = (this.stats.edgeHits || 0) + 1;
+          this.stats.edgeNotModifiedHits = (this.stats.edgeNotModifiedHits || 0) + 1;
+          this._bumpStats();
+          return {
+            ...cachedPage,
+            items: cachedPage.items.map((it) => ({ ...it })),
+            notModified: true
+          };
+        }
+        const ct = String(resp.headers?.get?.("Content-Type") || "");
+        if (resp.ok && ct.includes("application/json")) {
+          this._edgeApiSupported = true;
+          this._updateServerOffsetFromHttpDate(resp.headers);
+          this.stats.edgeHits = (this.stats.edgeHits || 0) + 1;
+          this._bumpStats();
+          const json = await resp.json();
+          if (json && Array.isArray(json.items)) {
+            const items = this._normalizeIndexList(json.items).filter((it) => it.isPublicOnPortal === true);
+            const totalItems = typeof json.totalItems === "number" ? json.totalItems : items.length;
+            const totalPages =
+              typeof json.totalPages === "number"
+                ? Math.max(1, json.totalPages)
+                : Math.max(1, Math.ceil(totalItems / safePerPage));
+            const hasMore = typeof json.hasMore === "boolean" ? json.hasMore : safePage < totalPages;
+            const etag = String(resp.headers?.get?.("ETag") || json.etag || "").trim();
+            const pageResult = {
+              items,
+              page: Number(json.page) || safePage,
+              perPage: Number(json.perPage) || safePerPage,
+              totalItems,
+              totalPages,
+              hasMore,
+              etag,
+              sourceEngine: String(json.sourceEngine || engineKey),
+              notModified: false
+            };
+            this._portalPageCache.set(cacheKey, {
+              ...pageResult,
+              items: items.map((it) => ({ ...it }))
+            });
+            return pageResult;
+          }
+        } else if (ct.includes("text/html")) {
+          this._edgeApiSupported = false;
+        }
+      } catch (e) {}
+    }
+
+    const fullList = await this.loadTournamentsIndex({ seedIctIfFirstTime: false, forceServer: false });
+    const publicList = this._normalizeIndexList(fullList).filter((it) => it.isPublicOnPortal === true);
+    const totalItems = publicList.length;
+    const totalPages = Math.max(1, Math.ceil(totalItems / safePerPage));
+    const startIdx = (safePage - 1) * safePerPage;
+    const items = publicList.slice(startIdx, startIdx + safePerPage);
+    return {
+      items,
+      page: safePage,
+      perPage: safePerPage,
+      totalItems,
+      totalPages,
+      hasMore: safePage < totalPages,
+      etag: "",
+      sourceEngine: this.mode === "firebase" ? engineKey : "local",
+      notModified: false
+    };
+  },
+
   async loadTournamentsIndex({ seedIctIfFirstTime = false, forceServer = false } = {}) {
     this.ensureFirebaseReady();
 
@@ -394,11 +506,27 @@ export const portalIndexMixin = {
     );
     const effectiveEngine = this.getEffectiveEngine();
 
-    // Khán giả mở Trang chủ `/` trên Cloudflare Pages -> ưu tiên Edge Cache `/api/portal-index`
+    // Khán giả mở Trang chủ `/` trên Cloudflare Pages -> ưu tiên Edge Cache `/api/portal-index` (hỗ trợ ETag/304)
     if (this.mode === "firebase" && !isAdminViewer && this._edgeApiSupported !== false) {
       try {
-        const edgeUrl = `/api/portal-index?engine=${encodeURIComponent(effectiveEngine === "rtdb" ? "rtdb" : "pocketbase")}`;
-        const resp = await fetch(edgeUrl, { headers: { Accept: "application/json" } });
+        if (!this._portalPageCache) this._portalPageCache = new Map();
+        const engineKey = effectiveEngine === "rtdb" ? "rtdb" : "pocketbase";
+        const edgeCacheKey = `${engineKey}:all`;
+        const cachedEdge = this._portalPageCache.get(edgeCacheKey) || null;
+        const edgeUrl = `/api/portal-index?engine=${encodeURIComponent(engineKey)}`;
+        const headers = { Accept: "application/json" };
+        if (cachedEdge?.etag) {
+          headers["If-None-Match"] = cachedEdge.etag;
+        }
+        const resp = await fetch(edgeUrl, { headers });
+        if (resp.status === 304 && cachedEdge && Array.isArray(cachedEdge.items)) {
+          this._edgeApiSupported = true;
+          this._updateServerOffsetFromHttpDate(resp.headers);
+          this.stats.edgeHits = (this.stats.edgeHits || 0) + 1;
+          this.stats.edgeNotModifiedHits = (this.stats.edgeNotModifiedHits || 0) + 1;
+          this._bumpStats();
+          return cachedEdge.items.map((it) => ({ ...it }));
+        }
         const ct = String(resp.headers.get("Content-Type") || "");
         if (resp.ok && ct.includes("application/json")) {
           this._edgeApiSupported = true;
@@ -407,7 +535,15 @@ export const portalIndexMixin = {
           this._bumpStats();
           const json = await resp.json();
           if (json && Array.isArray(json.items)) {
-            return this._normalizeIndexList(json.items);
+            const normalized = this._normalizeIndexList(json.items);
+            const etag = String(resp.headers.get("ETag") || json.etag || "").trim();
+            if (etag) {
+              this._portalPageCache.set(edgeCacheKey, {
+                etag,
+                items: normalized.map((it) => ({ ...it }))
+              });
+            }
+            return normalized;
           }
         } else if (ct.includes("text/html")) {
           this._edgeApiSupported = false;
@@ -546,6 +682,7 @@ export const portalIndexMixin = {
       }
     }
 
+    this._portalPageCache?.clear?.();
     return items;
   },
 

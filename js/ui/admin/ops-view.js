@@ -28,6 +28,65 @@ function formatAgeWithClock(ts, now) {
   return `${formatRelativeAgeVN(ms, now)} • ${formatClockTimeVN(ms)}`;
 }
 
+function formatMsValue(val) {
+  if (val === null || val === undefined) return "—";
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return "—";
+  return `${Math.round(n * 10) / 10} ms`;
+}
+
+function formatDurationVN(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "0s";
+  const sec = Math.round(n / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) return remSec > 0 ? `${min}p ${remSec}s` : `${min}p`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}g ${remMin}p` : `${hr}g`;
+}
+
+const FAILOVER_STATE_META = Object.freeze({
+  healthy: {
+    label: "Ổn định (Healthy)",
+    badgeCls: "bg-emerald-100 text-emerald-900 border-emerald-300",
+    dotCls: "bg-emerald-500"
+  },
+  degraded: {
+    label: "Suy giảm (Degraded)",
+    badgeCls: "bg-amber-100 text-amber-950 border-amber-300",
+    dotCls: "bg-amber-500"
+  },
+  failover_pending: {
+    label: "Chờ chuyển dự phòng (Pending)",
+    badgeCls: "bg-orange-100 text-orange-950 border-orange-300",
+    dotCls: "bg-orange-500 animate-pulse"
+  },
+  failed_over: {
+    label: "Đã chuyển dự phòng (Failed Over)",
+    badgeCls: "bg-rose-100 text-rose-900 border-rose-300",
+    dotCls: "bg-rose-500 animate-pulse"
+  },
+  recovering: {
+    label: "Đang hồi phục (Recovering)",
+    badgeCls: "bg-sky-100 text-sky-900 border-sky-300",
+    dotCls: "bg-sky-500 animate-pulse"
+  }
+});
+
+function getFailoverStateMeta(status) {
+  const key = String(status || "").trim().toLowerCase();
+  return (
+    FAILOVER_STATE_META[key] || {
+      label: "Chưa xác định",
+      badgeCls: "bg-slate-100 text-slate-700 border-slate-300",
+      dotCls: "bg-slate-400"
+    }
+  );
+}
+
 function renderStatusBadge(row) {
   if (row.onlineStatus === "online") {
     const devSuffix = row.deviceCount > 1 ? ` (${row.deviceCount} máy)` : "";
@@ -137,8 +196,81 @@ export const adminOpsMixin = {
       }
 
       const activeFilter = app.state.opsDashboardFilter || "all";
-      const { connection, failover, presence, progress, queue, rejected, locks } = snapshot;
+      const { connection, failover, failoverMachine, performance, presence, progress, queue, rejected, locks } = snapshot;
       const now = snapshot.generatedAt;
+      const perf = performance || {};
+      const fm = failoverMachine || {};
+      const fmMeta = getFailoverStateMeta(fm.status);
+      const cooldownRemSec =
+        fm.inCooldown && Number(fm.cooldownUntil) > now
+          ? Math.ceil((Number(fm.cooldownUntil) - now) / 1000)
+          : 0;
+      const fmHistory = Array.isArray(fm.history) ? fm.history.slice(0, 4) : [];
+      const dimEntries = Object.values(perf.byDimension || {});
+      const lastDryRun = app?.state?.lastDryRunParity || null;
+
+      const dimensionRowsHtml =
+        dimEntries.length === 0
+          ? `<div class="text-[11px] text-slate-500">Chưa có mẫu phân chiều trong phiên hiện tại.</div>`
+          : `<div class="overflow-x-auto">
+              <table class="w-full text-left text-[11px] border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-200 text-[10px] font-black uppercase text-slate-500">
+                    <th class="py-1.5 pr-2">Engine • Transport • View • Visibility</th>
+                    <th class="py-1.5 px-2 text-right">Số lần</th>
+                    <th class="py-1.5 px-2 text-right">p50 / p95</th>
+                    <th class="py-1.5 pl-2 text-right">Lỗi</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${dimEntries
+                    .slice(0, 8)
+                    .map(
+                      (d) => `
+                        <tr>
+                          <td class="py-1.5 pr-2 font-mono text-[10.5px] font-bold text-slate-800">${escapeHtml(d.engine)} • ${escapeHtml(d.transport)} • ${escapeHtml(d.view)} • ${escapeHtml(d.visibility)}</td>
+                          <td class="py-1.5 px-2 text-right font-bold tabular-nums text-slate-900">${escapeHtml(String(d.count || 0))}</td>
+                          <td class="py-1.5 px-2 text-right font-mono tabular-nums text-slate-700">${escapeHtml(formatMsValue(d.p50Ms))} / ${escapeHtml(formatMsValue(d.p95Ms))}</td>
+                          <td class="py-1.5 pl-2 text-right font-extrabold tabular-nums ${(d.errorCount || 0) > 0 ? "text-rose-700" : "text-slate-400"}">${escapeHtml(String(d.errorCount || 0))}</td>
+                        </tr>
+                      `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`;
+
+      const failoverHistoryHtml =
+        fmHistory.length === 0
+          ? `<div class="text-[11px] text-slate-500">Chưa ghi nhận chuyển trạng thái failover nào trong phiên.</div>`
+          : `<div class="space-y-1">
+              ${fmHistory
+                .map((h) => {
+                  const fromTxt = h.from || "—";
+                  const toTxt = h.to || "—";
+                  const reasonTxt = h.reason || h.error || UNKNOWN_LABEL;
+                  return `<div class="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-mono font-bold text-slate-800">${escapeHtml(String(fromTxt))} → ${escapeHtml(String(toTxt))}</span>
+                    <span class="text-slate-600 flex-1 min-w-0 truncate">${escapeHtml(String(reasonTxt))}</span>
+                    <span class="text-[10px] font-bold text-slate-400 tabular-nums shrink-0">${escapeHtml(formatClockTimeVN(h.at))}</span>
+                  </div>`;
+                })
+                .join("")}
+            </div>`;
+
+      const dryRunResultHtml = lastDryRun
+        ? `<div class="rounded-xl border px-3 py-2 text-[11px] ${
+            lastDryRun.match
+              ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+              : "bg-amber-50 border-amber-300 text-amber-950"
+          }">
+            <div class="font-extrabold">${lastDryRun.match ? "✅ Dry-run Parity khớp 100%" : "⚠️ Dry-run Parity phát hiện sai khác / lỗi đọc"}</div>
+            <div class="mt-0.5">${escapeHtml(String(lastDryRun.summary || ""))}</div>
+            <div class="mt-0.5 font-mono text-[10px] opacity-85">
+              Chính (${escapeHtml(String(lastDryRun.primaryEngine || "").toUpperCase())}): #${escapeHtml(String(lastDryRun.primaryChecksum || "—"))} • Dự phòng (${escapeHtml(String(lastDryRun.standbyEngine || "").toUpperCase())}): #${escapeHtml(String(lastDryRun.standbyChecksum || "—"))} • Lệch điểm: ${escapeHtml(String(lastDryRun.scoreLag ?? 0))}
+            </div>
+          </div>`
+        : "";
 
       const onlineCaddieText =
         presence.onlineCaddieCount === null ? UNKNOWN_LABEL : String(presence.onlineCaddieCount);
@@ -469,6 +601,95 @@ export const adminOpsMixin = {
                   ? `<span class="text-emerald-700 font-bold">Không có cảnh báo khóa điểm bất thường.</span>`
                   : locks.warnings.map((w) => `<div>• <strong>${escapeHtml(w.title)}:</strong> ${escapeHtml(w.detail)}</div>`).join("")
               }
+            </div>
+          </div>
+        </div>
+
+        <!-- P1.2 Performance Telemetry & P1.11 Failover State Machine -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+          <div class="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <h4 class="text-xs font-black uppercase tracking-wide text-slate-800">📈 Hiệu năng Realtime &amp; Render (P1.2)</h4>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 tabular-nums">
+                Freshness: ${escapeHtml(formatMsValue(perf.leaderboardFreshnessMs))}
+              </span>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Fetch Latency (p50 / p95)</div>
+                <div class="font-mono font-black text-slate-900 mt-0.5 tabular-nums">${escapeHtml(formatMsValue(perf.fetchLatencyMs?.p50))} / ${escapeHtml(formatMsValue(perf.fetchLatencyMs?.p95))}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5 tabular-nums">Edge HIT/MISS/BYPASS: <strong>${escapeHtml(String(perf.edgeHitCount || 0))} / ${escapeHtml(String(perf.edgeMissCount || 0))} / ${escapeHtml(String(perf.edgeBypassCount || 0))}</strong> • Fallback: <strong>${escapeHtml(String(perf.fallbackCount || 0))}</strong></div>
+              </div>
+
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Kênh SSE &amp; Sự Kiện</div>
+                <div class="font-extrabold text-slate-900 mt-0.5 tabular-nums">Reconnects: ${escapeHtml(String(perf.sseReconnectCount || 0))} • ${escapeHtml(formatDurationVN(perf.sseConnectedDurationMs))}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5 tabular-nums">Last Event: ${escapeHtml(formatClockTimeVN(perf.lastEventAt))}</div>
+              </div>
+
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Render (Incremental / Full)</div>
+                <div class="font-extrabold text-slate-900 mt-0.5 tabular-nums">${escapeHtml(String(perf.incrementalRenderCount || 0))} / ${escapeHtml(String(perf.fullRenderCount || 0))}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5 font-mono tabular-nums">p50 / p95: ${escapeHtml(formatMsValue(perf.renderDurationMs?.p50))} / ${escapeHtml(formatMsValue(perf.renderDurationMs?.p95))}</div>
+              </div>
+
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Offline Queue Telemetry</div>
+                <div class="font-extrabold text-slate-900 mt-0.5 tabular-nums">Tuổi lâu nhất: ${escapeHtml(formatDurationVN(perf.offlineQueueOldestAgeMs))}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5 tabular-nums">Retry: <strong>${escapeHtml(String(perf.offlineQueueRetryCount || 0))}</strong> • Kế tiếp: ${escapeHtml(formatClockTimeVN(perf.offlineQueueNextRetryAt))}</div>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-slate-100 space-y-1.5">
+              <div class="text-[10px] font-black uppercase text-slate-500">Phân rã theo chiều vận hành</div>
+              ${dimensionRowsHtml}
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <h4 class="text-xs font-black uppercase tracking-wide text-slate-800">🛡️ Trạng thái Failover State Machine (P1.11)</h4>
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-black ${fmMeta.badgeCls}">
+                <span class="w-1.5 h-1.5 rounded-full ${fmMeta.dotCls}"></span>
+                <span>${escapeHtml(fmMeta.label)}</span>
+              </span>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 text-xs">
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Last Known Good</div>
+                <div class="font-mono font-black text-slate-900 mt-0.5 truncate">${fm.lastKnownGoodChecksum ? `#${escapeHtml(String(fm.lastKnownGoodChecksum))}` : "Chưa có"}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5 tabular-nums">${escapeHtml(formatClockTimeVN(fm.lastKnownGoodAt))}</div>
+              </div>
+
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Cooldown</div>
+                <div class="font-black ${cooldownRemSec > 0 ? "text-amber-700" : "text-slate-900"} mt-0.5 tabular-nums">${cooldownRemSec > 0 ? `${cooldownRemSec}s` : "Sẵn sàng"}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">${fm.inCooldown ? "Chống flapping" : "Không chặn"}</div>
+              </div>
+
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <div class="text-[10px] font-bold text-slate-400 uppercase">Lỗi / Hồi phục</div>
+                <div class="font-black text-slate-900 mt-0.5 tabular-nums">${escapeHtml(String(fm.consecutiveFailures || 0))} lỗi / ${escapeHtml(String(fm.consecutiveRecoverySuccesses || 0))} đạt</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">Chuyển: ${escapeHtml(formatClockTimeVN(fm.lastTransitionAt))}</div>
+              </div>
+            </div>
+
+            ${dryRunResultHtml}
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button type="button" onclick="App.runFailoverDryRunParity()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 text-xs font-extrabold transition">
+                🔍 Kiểm tra Parity (Dry-run)
+              </button>
+              <button type="button" onclick="App.syncStandbyBeforeFailback()" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
+                🔄 Đồng bộ Standby trước Failback
+              </button>
+            </div>
+
+            <div class="pt-2 border-t border-slate-100 space-y-1.5">
+              <div class="text-[10px] font-black uppercase text-slate-500">Lý do chuyển trạng thái gần nhất</div>
+              ${failoverHistoryHtml}
             </div>
           </div>
         </div>

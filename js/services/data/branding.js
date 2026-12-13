@@ -457,7 +457,11 @@ export const brandingMixin = {
       bannerHideDefaultHeader: logoPatch.bannerHideDefaultHeader !== false,
       bannerTvInterlude: logoPatch.bannerTvInterlude !== false
     };
-    applyLogoFieldsToSettings(this._currentData.settings, cleanPatch, cleanPatch);
+    const nextSettings = applyLogoFieldsToSettings({ ...(this._currentData.settings || {}) }, cleanPatch, cleanPatch);
+    this._currentData = {
+      ...this._currentData,
+      settings: nextSettings
+    };
 
     try {
       const key = this.getCacheStorageKey();
@@ -496,7 +500,7 @@ export const brandingMixin = {
     const byId = new Map(flightsToPatch.map((f) => [f.id, f]));
 
     if (Array.isArray(this._currentData.flights)) {
-      this._currentData.flights = this._currentData.flights.map((fl) => {
+      const nextFlights = this._currentData.flights.map((fl) => {
         const updated = byId.get(fl.id);
         if (!updated) return fl;
         const merged = { ...fl, players: enrichPlayersWithClub(fl.players, updated.players, null, fl.id) };
@@ -508,6 +512,10 @@ export const brandingMixin = {
         }
         return merged;
       });
+      this._currentData = {
+        ...this._currentData,
+        flights: nextFlights
+      };
     }
 
     try {

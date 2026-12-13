@@ -122,6 +122,10 @@ export const ADMIN_VIEW_INNER_HTML = `
           <span>📡 Giám Sát Vận Hành</span>
           <span id="btn-admin-ops-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums bg-emerald-500 text-slate-950"></span>
         </button>
+        <button type="button" id="btn-admin-preflight" onclick="App.openPreflightModal()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold transition active:scale-95 whitespace-nowrap shrink-0">
+          <span>🩺 Kiểm tra trước giải</span>
+          <span id="btn-admin-preflight-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums bg-emerald-500 text-slate-950"></span>
+        </button>
         <button type="button" id="btn-admin-quick-add" onclick="App.quickAddRosterItem()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold transition active:scale-95 whitespace-nowrap shrink-0">
           <span>+ Thêm Flight</span>
         </button>
@@ -325,6 +329,11 @@ export const ADMIN_VIEW_INNER_HTML = `
             </svg>
           </button>
           <div id="acc-panel-tools" class="hidden px-4 pb-4 pt-3 border-t border-slate-100 space-y-2.5">
+            <button type="button" id="btn-admin-tools-preflight" onclick="App.openPreflightModal()" class="w-full px-4 py-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-950 text-xs sm:text-sm font-bold text-left">
+              <div>🩺 Kiểm tra trước giải (Preflight)</div>
+              <div class="text-[11px] font-normal text-emerald-800">Rà soát 10 hạng mục HDC, ID, Cụm sân, PIN, Parity, Backup, Edge &amp; SW</div>
+            </button>
+
             <button type="button" id="btn-admin-copy-tv-link" onclick="App.copyTvModeLink()" class="w-full px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white text-xs sm:text-sm font-bold text-left">
               <div>📺 Sao chép link TV Mode (?tv=1)</div>
               <div class="text-[11px] font-normal text-slate-300">Mở thẳng màn hình TV tự phóng to, tự cuộn &amp; luân phiên bảng đấu</div>
@@ -618,6 +627,26 @@ export const ADMIN_MODALS_HTML = `
     </div>
   </div>
 
+  <!-- MODAL: KIỂM TRA TRƯỚC GIẢI (PREFLIGHT — P1.10) -->
+  <div id="modal-preflight" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closePreflightModal()">
+    <div class="modal-panel w-full max-w-4xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[94vh] flex flex-col">
+      <div class="bg-[#051814] px-5 sm:px-6 py-4 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
+        <div class="min-w-0">
+          <span class="text-[10px] font-black uppercase tracking-wider text-emerald-300">DRAGON GOLF LINKS • TIỀN KHỞI HÀNH (PREFLIGHT)</span>
+          <h3 class="text-base sm:text-lg font-black mt-0.5 truncate">Kiểm tra trước giải (Preflight)</h3>
+          <p id="preflight-modal-subtitle" class="text-[11px] text-slate-300 truncate mt-0.5">Đang chuẩn bị kiểm tra 10 hạng mục an toàn...</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="btn-preflight-rerun" onclick="App.runAdminPreflight()" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold text-emerald-200 border border-white/15 transition">
+            ↻ Kiểm tra lại
+          </button>
+          <button type="button" onclick="App.closePreflightModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition">✕</button>
+        </div>
+      </div>
+      <div id="modal-preflight-body" class="p-4 sm:p-6 overflow-y-auto bg-slate-50/70 space-y-4"></div>
+    </div>
+  </div>
+
   <!-- MODAL: AUDIT LOG & CHỐT KẾT QUẢ CHÍNH THỨC (P0.2) -->
   <div id="modal-audit-log" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeAuditModal()">
     <div class="modal-panel w-full max-w-4xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[94vh] flex flex-col">
@@ -650,6 +679,9 @@ export const ADMIN_MODALS_HTML = `
         <div class="flex items-center gap-2 shrink-0 flex-wrap">
           <button type="button" onclick="App.printOfficialExportPreview()" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold text-white border border-white/15 transition">
             🖨 In / PDF
+          </button>
+          <button type="button" id="btn-official-export-csv-header" onclick="App.downloadOfficialCsvFallback()" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold text-amber-200 border border-white/15 transition">
+            📄 Xuất CSV dự phòng
           </button>
           <button type="button" onclick="App.downloadOfficialExportWord()" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black shadow-sm transition active:scale-95">
             📥 Tải File Word (.docx)

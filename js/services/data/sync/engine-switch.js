@@ -9,7 +9,10 @@ import { hasValidTournamentPayload } from "../constants.js";
 import {
   computeTournamentParityDigest,
   compareEnginePayloads,
-  estimatePayloadBytes
+  estimatePayloadBytes,
+  FAILOVER_STATES,
+  createFailoverStateMachineState,
+  recordFailoverRecoveryProbe
 } from "../../engine-telemetry.js";
 import { ERROR_CODES, createAppError } from "../../../utils/errors.js";
 
@@ -69,14 +72,15 @@ export const syncEngineSwitchMixin = {
     return total;
   },
 
-  async _readEngineSnapshotRaw(targetEngine) {
+  async _readEngineSnapshotRaw(targetEngine, slugOverride = "") {
+    const targetSlug = String(slugOverride || this.tournamentSlug || "").trim();
     if (targetEngine === "pocketbase") {
-      if (!this.isPocketBaseConfigured() || !this.tournamentSlug) {
+      if (!this.isPocketBaseConfigured() || !targetSlug) {
         return { supported: false, data: null };
       }
       const pbAdapter = await this._loadPocketBaseAdapter();
       try {
-        const res = await pbAdapter.fetchPublicTournament(this.tournamentSlug);
+        const res = await pbAdapter.fetchPublicTournament(targetSlug);
         this.stats.pbHits = (this.stats.pbHits || 0) + 1;
         this.stats.pbBytesRead = (this.stats.pbBytesRead || 0) + estimatePayloadBytes(res?.data);
         this._bumpStats();
@@ -96,8 +100,12 @@ export const syncEngineSwitchMixin = {
       if (!this.isRtdbConfigured() && !this.rtdb && !this.rtdbRef) {
         return { supported: false, data: null };
       }
-      if (this.rtdbRef || (this.rtdb && this.tournamentSlug)) {
-        const ref = this.rtdbRef || this.rtdb.ref(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`);
+      const useCurrentRef = !slugOverride || slugOverride === this.tournamentSlug;
+      if ((useCurrentRef && this.rtdbRef) || (this.rtdb && targetSlug)) {
+        const ref =
+          useCurrentRef && this.rtdbRef
+            ? this.rtdbRef
+            : this.rtdb.ref(`${this.rtdbPath}/tournaments/${targetSlug}`);
         if (ref && typeof ref.get === "function") {
           const snap = await ref.get();
           const val = snap && typeof snap.val === "function" ? snap.val() : null;
@@ -111,8 +119,8 @@ export const syncEngineSwitchMixin = {
         }
       }
       const baseUrl = this.getRtdbDatabaseUrl();
-      if (baseUrl && this.tournamentSlug && typeof fetch === "function") {
-        const val = await this._rtdbRestGet(`${this.rtdbPath}/tournaments/${this.tournamentSlug}`, {
+      if (baseUrl && targetSlug && typeof fetch === "function") {
+        const val = await this._rtdbRestGet(`${this.rtdbPath}/tournaments/${targetSlug}`, {
           requireAuth: false,
           timeoutMs: 8000
         });
@@ -127,6 +135,206 @@ export const syncEngineSwitchMixin = {
     }
 
     return { supported: false, data: null };
+  },
+
+  async dryRunParityCheck(slug = this.tournamentSlug) {
+    const targetSlug = String(slug || this.tournamentSlug || "").trim();
+    const primaryEngine = this.engine === "rtdb" ? "rtdb" : "pocketbase";
+    const standbyEngine = primaryEngine === "pocketbase" ? "rtdb" : "pocketbase";
+    const checkedAt = typeof this.nowServer === "function" ? this.nowServer() : Date.now();
+
+    let primaryData = null;
+    let standbyData = null;
+    const errors = { primary: "", standby: "" };
+
+    try {
+      const pRes = await this._readEngineSnapshotRaw(primaryEngine, targetSlug);
+      primaryData = pRes.data;
+      if (!pRes.supported) errors.primary = "PRIMARY_NOT_CONFIGURED";
+    } catch (err) {
+      errors.primary = String(err?.standardCode || err?.code || err?.message || "READ_ERROR");
+    }
+
+    if (!primaryData && (!slug || targetSlug === this.tournamentSlug) && this._currentData) {
+      primaryData = this._cloneCurrent();
+    }
+
+    try {
+      const sRes = await this._readEngineSnapshotRaw(standbyEngine, targetSlug);
+      standbyData = sRes.data;
+      if (!sRes.supported) errors.standby = "STANDBY_NOT_CONFIGURED";
+    } catch (err) {
+      errors.standby = String(err?.standardCode || err?.code || err?.message || "READ_ERROR");
+    }
+
+    const parity = compareEnginePayloads(primaryData, standbyData, {
+      sourceEngine: primaryEngine,
+      targetEngine: standbyEngine
+    });
+
+    const ok = Boolean(!errors.primary && !errors.standby);
+    const match = Boolean(ok && primaryData && standbyData && parity.inSync);
+
+    return {
+      ok,
+      match,
+      inSync: Boolean(parity.inSync),
+      slug: targetSlug,
+      primaryEngine,
+      standbyEngine,
+      summary: parity.summaryText,
+      primaryChecksum: primaryData ? parity.sourceDigest.checksum : null,
+      standbyChecksum: standbyData ? parity.targetDigest.checksum : null,
+      lastKnownGoodChecksum: this.failoverState?.lastKnownGoodChecksum || null,
+      scoreLag: parity.scoreLag,
+      differences: {
+        missingInTarget: parity.missingInTarget,
+        extraInTarget: parity.extraInTarget,
+        entityDiffs: parity.entityDiffs
+      },
+      primaryDigest: parity.sourceDigest,
+      standbyDigest: parity.targetDigest,
+      errors,
+      checkedAt
+    };
+  },
+
+  async syncStandbyBeforeFailback(slug = this.tournamentSlug, options = {}) {
+    this._requireAdmin("đồng bộ dự phòng trước khi failback");
+    const targetSlug = String(slug || this.tournamentSlug || "").trim();
+    if (!targetSlug) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Thiếu slug giải đấu để đồng bộ trước khi failback.",
+        userMessage: "Thiếu slug giải đấu để đồng bộ trước khi failback.",
+        affectsData: false
+      });
+    }
+
+    if (typeof this.flushOfflineQueue === "function") {
+      await this.flushOfflineQueue().catch(() => {});
+    }
+
+    const activeEngine = this.engine === "rtdb" ? "rtdb" : "pocketbase";
+    const curFailover = createFailoverStateMachineState(this.failoverState || {});
+    const targetEngine =
+      curFailover.active && curFailover.fromEngine && curFailover.fromEngine !== activeEngine
+        ? curFailover.fromEngine
+        : activeEngine === "pocketbase"
+          ? "rtdb"
+          : "pocketbase";
+
+    const preParity = await this.dryRunParityCheck(targetSlug);
+
+    let latest = null;
+    try {
+      const activeSnap = await this._readEngineSnapshotRaw(activeEngine, targetSlug);
+      latest = activeSnap.data;
+    } catch (_) {}
+    if (!latest && targetSlug === this.tournamentSlug) {
+      latest = await this._readLatestFromEngine(activeEngine);
+    }
+    if (!latest) {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Không có dữ liệu giải đấu để đồng bộ trước khi failback.",
+        userMessage: "Không có dữ liệu giải đấu để đồng bộ trước khi failback.",
+        affectsData: false
+      });
+    }
+
+    const sourceScored = this.countScoredEntries(latest);
+    if (!options.forceOverwrite) {
+      let targetSnap = null;
+      try {
+        const res = await this._readEngineSnapshotRaw(targetEngine, targetSlug);
+        targetSnap = res.data;
+      } catch (_) {}
+      if (targetSnap) {
+        const targetScored = this.countScoredEntries(targetSnap);
+        if (targetSnap.settings?.name === latest.settings?.name && targetScored > sourceScored) {
+          const msg = `CHẶN AN TOÀN: ${targetEngine.toUpperCase()} đang có ${targetScored} lượt điểm, nhiều hơn engine đang chạy (${sourceScored}). Hãy kiểm tra đối chiếu trước khi ghi đè!`;
+          throw createAppError(ERROR_CODES.SAFETY_BLOCK, {
+            message: msg,
+            userMessage: msg,
+            affectsData: false
+          });
+        }
+      }
+    }
+
+    await this._writeFullShardedTournamentRemote(targetSlug, latest, {
+      requiredEngine: targetEngine
+    });
+
+    const postParity = await this.dryRunParityCheck(targetSlug);
+    const now = typeof this.nowServer === "function" ? this.nowServer() : Date.now();
+    const srcDigest = computeTournamentParityDigest(latest);
+
+    this.standbyState = {
+      targetEngine,
+      lastSyncedAt: now,
+      lastParityCheckAt: now,
+      verified: Boolean(postParity.ok),
+      inSync: Boolean(postParity.match),
+      sourceChecksum: postParity.primaryChecksum || srcDigest.checksum,
+      targetChecksum: postParity.standbyChecksum || "",
+      scoreLag: Number(postParity.scoreLag) || 0,
+      error: postParity.errors?.standby || postParity.errors?.primary || ""
+    };
+
+    const prevStatus = curFailover.status;
+    let nextFailover = curFailover;
+    if (
+      curFailover.status === FAILOVER_STATES.FAILED_OVER ||
+      curFailover.status === FAILOVER_STATES.RECOVERING ||
+      curFailover.active
+    ) {
+      const probeRes = recordFailoverRecoveryProbe(
+        {
+          ...curFailover,
+          status:
+            curFailover.status === FAILOVER_STATES.HEALTHY
+              ? FAILOVER_STATES.FAILED_OVER
+              : curFailover.status
+        },
+        {
+          now,
+          ok: Boolean(postParity.match),
+          reason: postParity.match ? "SYNC_STANDBY_VERIFIED" : "SYNC_STANDBY_MISMATCH"
+        }
+      );
+      nextFailover = probeRes.state;
+      // Giữ ở trạng thái recovering cho tới khi Admin thực hiện failback chuyển engine rõ ràng
+      if (postParity.match && nextFailover.status === FAILOVER_STATES.HEALTHY) {
+        nextFailover = {
+          ...nextFailover,
+          status: FAILOVER_STATES.RECOVERING,
+          active: true
+        };
+      }
+      this.failoverState = nextFailover;
+      this._recordFailoverEvent?.({
+        from: prevStatus,
+        to: nextFailover.status,
+        activeEngine,
+        targetEngine,
+        reason: postParity.match ? "SYNC_STANDBY_BEFORE_FAILBACK_OK" : "SYNC_STANDBY_BEFORE_FAILBACK_MISMATCH",
+        readyForFailback: Boolean(postParity.match),
+        ok: Boolean(postParity.match)
+      });
+    }
+
+    this._bumpStats?.();
+
+    return {
+      ok: Boolean(postParity.match),
+      slug: targetSlug,
+      activeEngine,
+      targetEngine,
+      preParity,
+      postParity,
+      readyForFailback: Boolean(postParity.match),
+      failoverState: { ...this.failoverState }
+    };
   },
 
   async _peekTargetScoredEntries(targetEngine) {
@@ -452,15 +660,21 @@ export const syncEngineSwitchMixin = {
       };
 
       const savedLocal = this.writeLocal(enriched);
-      this.failoverState = {
+      const prevFailover = createFailoverStateMachineState(this.failoverState || {});
+      this.failoverState = createFailoverStateMachineState({
+        status: FAILOVER_STATES.HEALTHY,
         active: false,
         attempted: false,
-        fromEngine: "",
-        toEngine: "",
-        reason: "",
-        error: "",
-        at: 0
-      };
+        fromEngine: null,
+        toEngine: null,
+        reason: null,
+        error: null,
+        at: 0,
+        lastTransitionAt: now,
+        lastKnownGoodChecksum: parity?.targetDigest?.checksum || preSwitchDigest.checksum,
+        lastKnownGoodAt: now,
+        history: prevFailover.history
+      });
       this._deliverData(savedLocal, true);
       this._activateEngine(this.getEffectiveEngine());
       return {

@@ -11,6 +11,7 @@ import {
   SERVER_BACKUP_INTERVAL_MS,
   createOfficialTournament
 } from "../services/data-service.js";
+import { evaluateTournamentPreflight } from "../services/preflight-service.js";
 import { getAdminUI, loadAdminUI, loadOfficialExportService, toggleElHidden } from "./helpers.js";
 import { ERROR_CODES } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
@@ -63,7 +64,7 @@ export const backupToolsMixin = {
   closeEngineModal() {
     this.state.engineModalOpen = false;
     document.getElementById("modal-engine-switch")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen) {
+    if (!this.state.openScorecardId && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -117,7 +118,7 @@ export const backupToolsMixin = {
     this.state.opsDashboardOpen = false;
     this._clearOpsRefreshTimer();
     document.getElementById("modal-ops-dashboard")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen) {
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -170,7 +171,7 @@ export const backupToolsMixin = {
   closeAuditModal() {
     this.state.auditModalOpen = false;
     document.getElementById("modal-audit-log")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.officialExportModalOpen) {
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -212,7 +213,7 @@ export const backupToolsMixin = {
   closeOfficialExportModal() {
     this.state.officialExportModalOpen = false;
     document.getElementById("modal-official-export")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.auditModalOpen) {
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -231,18 +232,469 @@ export const backupToolsMixin = {
   },
 
   async downloadOfficialExportWord() {
-    if (!this.state.tournament) return;
+    if (!this.state.tournament) return null;
     try {
       const exportSvc = await loadOfficialExportService();
       const options = exportSvc.resolveExportOptions(this.state.tournament, this.state.officialExportOptions || {});
+      const slug = this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "";
+      const sourceEngine = this.state.connection?.engine || DataService.engine || "pocketbase";
       const res = await exportSvc.downloadOfficialDocx(this.state.tournament, this.state.evaluation, {
         ...options,
-        slug: this.state.currentSlug || ""
+        slug,
+        sourceEngine,
+        onProgress: (pct, label) => {
+          this.state.officialExportProgress = { pct, label };
+          const ui = getAdminUI();
+          if (ui?.renderOfficialExportProgress) {
+            ui.renderOfficialExportProgress(this);
+          } else {
+            ui?.renderOfficialExportModal?.(this, exportSvc);
+          }
+        }
       });
-      this.showToast(`📥 Đã tải file Word chính thức: ${res.fileName}`);
+      const ck = res?.manifest?.parityChecksum ? ` (#${res.manifest.parityChecksum})` : "";
+      this.showToast(`📥 Đã tải file Word chính thức: ${res.fileName}${ck}`);
+      return res;
     } catch (err) {
       log.logError(err, { details: { action: "downloadOfficialExportWord" } });
       this.showToast("⚠️ Không thể xuất file Word. Vui lòng thử lại!");
+      return null;
+    } finally {
+      this.state.officialExportProgress = null;
+      getAdminUI()?.renderOfficialExportProgress?.(this);
+    }
+  },
+
+  downloadOfficialDocx() {
+    return this.downloadOfficialExportWord();
+  },
+
+  async downloadOfficialCsvFallback() {
+    if (!this.state.tournament) return null;
+    try {
+      const exportSvc = await loadOfficialExportService();
+      const options = exportSvc.resolveExportOptions(this.state.tournament, this.state.officialExportOptions || {});
+      const slug = this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "";
+      const sourceEngine = this.state.connection?.engine || DataService.engine || "pocketbase";
+      const res = exportSvc.downloadOfficialCsvFallback(this.state.tournament, this.state.evaluation, {
+        ...options,
+        slug,
+        sourceEngine
+      });
+      const ck = res?.manifest?.parityChecksum ? ` (#${res.manifest.parityChecksum})` : "";
+      this.showToast(`📄 Đã tải CSV dự phòng: ${res.fileName}${ck}`);
+      return res;
+    } catch (err) {
+      log.logError(err, { details: { action: "downloadOfficialCsvFallback" } });
+      this.showToast("⚠️ Không thể xuất file CSV dự phòng. Vui lòng thử lại!");
+      return null;
+    }
+  },
+
+  async openPreflightModal() {
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.openPinModal("admin");
+      return;
+    }
+    let ui;
+    try {
+      ui = await loadAdminUI();
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { modal: "preflight" } });
+      this.showToast("⚠️ Không tải được hộp thoại kiểm tra trước giải. Kiểm tra mạng!");
+      return;
+    }
+    this.state.preflightModalOpen = true;
+    toggleElHidden("modal-preflight", false);
+    if (typeof document !== "undefined" && document.body?.style) {
+      document.body.style.overflow = "hidden";
+    }
+    ui.renderPreflightModal?.(this);
+    await this.runAdminPreflight();
+  },
+
+  closePreflightModal() {
+    this.state.preflightModalOpen = false;
+    document.getElementById("modal-preflight")?.classList.add("hidden");
+    if (
+      !this.state.openScorecardId &&
+      !this.state.engineModalOpen &&
+      !this.state.opsDashboardOpen &&
+      !this.state.auditModalOpen &&
+      !this.state.officialExportModalOpen &&
+      typeof document !== "undefined" &&
+      document.body?.style
+    ) {
+      document.body.style.overflow = "";
+    }
+  },
+
+  async runAdminPreflight() {
+    this.state.preflightLoading = true;
+    getAdminUI()?.renderPreflightModal?.(this);
+
+    try {
+      const tournament = this.state.tournament || {};
+      const slug = this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "";
+
+      const privateVault =
+        typeof DataService.getCachedPrivatePins === "function"
+          ? DataService.getCachedPrivatePins(slug)
+          : DataService._privateVaultCache &&
+              (!slug || !DataService._privateVaultCache.slug || DataService._privateVaultCache.slug === slug)
+            ? DataService._privateVaultCache
+            : null;
+
+      const localSnapshots = typeof this.loadLocalSnapshots === "function" ? this.loadLocalSnapshots() : [];
+      if (
+        DataService.mode === "firebase" &&
+        !this.state.serverBackupsLoadedOnce &&
+        typeof DataService.listServerBackups === "function"
+      ) {
+        try {
+          let backupTimer = null;
+          const fetchedBackups = await Promise.race([
+            DataService.listServerBackups(5),
+            new Promise((resolve) => {
+              backupTimer = setTimeout(() => resolve(null), 2000);
+            })
+          ]).finally(() => {
+            if (backupTimer) clearTimeout(backupTimer);
+          });
+          if (Array.isArray(fetchedBackups)) {
+            this.state.serverBackups = fetchedBackups;
+            this.state.serverBackupsLoadedOnce = true;
+          }
+        } catch (_) {}
+      }
+      const serverBackups = Array.isArray(this.state.serverBackups) ? this.state.serverBackups : [];
+
+      // Parity report: tận dụng standbyState / lastDryRunParity + tùy chọn dry-run nhẹ khi đủ 2 engine
+      const bothEnginesConfigured = Boolean(
+        DataService.mode === "firebase" &&
+          DataService.isPocketBaseConfigured?.() &&
+          DataService.isRtdbConfigured?.()
+      );
+      let parityReport = null;
+      const telemetryStandby =
+        typeof DataService.getEngineTelemetryReport === "function"
+          ? DataService.getEngineTelemetryReport()?.standby
+          : null;
+
+      if (!bothEnginesConfigured) {
+        parityReport = {
+          singleEngine: true,
+          standbyConfigured: false,
+          readinessStatus: "STANDBY_UNAVAILABLE",
+          summaryText:
+            DataService.mode === "local"
+              ? "Đang chạy Local Mode cục bộ."
+              : "Chưa cấu hình đồng thời cả PocketBase và Firebase RTDB."
+        };
+      } else {
+        let dryRun = this.state.lastDryRunParity || null;
+        if (
+          !dryRun &&
+          (this.state.adminUnlocked || this.state.systemAdminLoggedIn) &&
+          typeof DataService.dryRunParityCheck === "function" &&
+          slug
+        ) {
+          try {
+            dryRun = await Promise.race([
+              DataService.dryRunParityCheck(slug),
+              new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+            ]);
+            if (dryRun) this.state.lastDryRunParity = dryRun;
+          } catch (_) {}
+        }
+
+        if (dryRun) {
+          parityReport = {
+            standbyConfigured: true,
+            inSync: Boolean(dryRun.match),
+            scoreLag: Number(dryRun.scoreLag || 0),
+            missingInTarget: dryRun.differences?.missingInTarget || [],
+            extraInTarget: dryRun.differences?.extraInTarget || [],
+            entityDiffs: dryRun.differences?.entityDiffs || [],
+            sourceDigest: dryRun.primaryDigest || (dryRun.primaryChecksum ? { checksum: dryRun.primaryChecksum } : null),
+            targetDigest: dryRun.standbyDigest || (dryRun.standbyChecksum ? { checksum: dryRun.standbyChecksum } : null),
+            summaryText: dryRun.summary || "",
+            error: dryRun.errors?.standby || dryRun.errors?.primary || ""
+          };
+        } else if (DataService.standbyState && DataService.standbyState.lastParityCheckAt) {
+          parityReport = {
+            standbyConfigured: telemetryStandby?.configured ?? true,
+            readinessStatus: telemetryStandby?.readinessStatus,
+            inSync: Boolean(DataService.standbyState.inSync),
+            scoreLag: Number(DataService.standbyState.scoreLag || 0),
+            sourceDigest: DataService.standbyState.sourceChecksum
+              ? { checksum: DataService.standbyState.sourceChecksum }
+              : null,
+            targetDigest: DataService.standbyState.targetChecksum
+              ? { checksum: DataService.standbyState.targetChecksum }
+              : null,
+            error: DataService.standbyState.error || ""
+          };
+        }
+      }
+
+      // Endpoint health probe nhẹ (tuyệt đối an toàn khi offline / môi trường test)
+      let endpointHealth = null;
+      const pbConfigured = Boolean(DataService.isPocketBaseConfigured?.());
+      const pbMode = String(DataService._pbTransportMode || "");
+      const connected = DataService.connected;
+      const fallbackActive = Boolean(DataService.failoverState?.active);
+      let edgeOk = null;
+      let edgeMsg = "";
+
+      if (
+        typeof fetch === "function" &&
+        typeof window !== "undefined" &&
+        window.location?.protocol?.startsWith("http") &&
+        slug
+      ) {
+        let timer = null;
+        try {
+          const controller = typeof AbortController === "function" ? new AbortController() : null;
+          if (controller) {
+            timer = setTimeout(() => controller.abort(), 2500);
+          }
+          const resp = await fetch(`/api/leaderboard?slug=${encodeURIComponent(slug)}`, {
+            method: "GET",
+            cache: "no-store",
+            ...(controller ? { signal: controller.signal } : {})
+          });
+          edgeOk = Boolean(resp && (resp.ok || resp.status === 304));
+          if (!edgeOk) edgeMsg = `Edge trả mã HTTP ${resp?.status || "?"}`;
+        } catch (_) {
+          edgeOk = false;
+          edgeMsg = "Không gọi được /api/leaderboard trong 2.5s";
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
+      const pbOk =
+        DataService.engine === "pocketbase"
+          ? connected === true
+            ? true
+            : connected === false
+              ? false
+              : null
+          : pbConfigured
+            ? !fallbackActive
+            : null;
+      const sseOk =
+        pbMode === "admin_sse" || pbMode === "tv_sse" || pbMode === "caddie_sse"
+          ? connected !== false
+          : null;
+
+      if (edgeOk !== null || pbOk !== null || sseOk !== null || fallbackActive) {
+        endpointHealth = {
+          edgeOk: edgeOk === null ? undefined : edgeOk,
+          pbOk: pbOk === null ? undefined : pbOk,
+          sseOk: sseOk === null ? undefined : sseOk,
+          fallbackActive,
+          message: edgeMsg || (DataService.lastPocketBaseError ? String(DataService.lastPocketBaseError) : "")
+        };
+      }
+
+      // Service Worker & Cache version inspection (an toàn trong Node/test)
+      let swStatus = null;
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        let registered = false;
+        let active = false;
+        let hasUpdate = Boolean(this._swWaitingWorker);
+        let version = "";
+        try {
+          const reg = await Promise.race([
+            navigator.serviceWorker.getRegistration?.() || Promise.resolve(null),
+            new Promise((resolve) => setTimeout(() => resolve(null), 1200))
+          ]);
+          if (reg) {
+            registered = true;
+            active = Boolean(reg.active);
+            if (reg.waiting) hasUpdate = true;
+          }
+        } catch (_) {}
+        try {
+          if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+            const keys = await caches.keys();
+            if (Array.isArray(keys) && keys.length > 0) {
+              const dglKey = keys.find((k) => /dgl|dragon|golf/i.test(String(k))) || keys[keys.length - 1];
+              version = String(dglKey || "");
+            }
+          }
+        } catch (_) {}
+        swStatus = {
+          supported: true,
+          registered,
+          active,
+          hasUpdate,
+          version
+        };
+      } else {
+        swStatus = { supported: false };
+      }
+
+      const report = evaluateTournamentPreflight({
+        tournament,
+        slug,
+        privateVault,
+        localSnapshots,
+        serverBackups,
+        parityReport,
+        endpointHealth,
+        swStatus,
+        now: typeof DataService.nowServer === "function" ? DataService.nowServer() : Date.now()
+      });
+
+      this.state.preflightReport = report;
+      return report;
+    } catch (err) {
+      log.logError(err, { details: { action: "runAdminPreflight" } });
+      this.showToast("⚠️ Không thể hoàn tất kiểm tra trước giải.");
+      return null;
+    } finally {
+      this.state.preflightLoading = false;
+      getAdminUI()?.renderPreflightModal?.(this);
+    }
+  },
+
+  jumpToPreflightIssue(action, arg = "") {
+    this.closePreflightModal();
+    const safeAction = String(action || "").trim();
+    const safeArg = String(arg || "").trim();
+
+    switch (safeAction) {
+      case "editAdminFlight":
+        if (safeArg && typeof this.editAdminFlight === "function") {
+          this.editAdminFlight(safeArg);
+        } else {
+          document.getElementById("admin-flights-list")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }
+        return true;
+      case "editAdminMatch":
+        if (safeArg && typeof this.editAdminMatch === "function") {
+          this.editAdminMatch(safeArg);
+        } else {
+          document.getElementById("admin-matches-list")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }
+        return true;
+      case "setAdminFlightSearch":
+        this.setAdminFlightSearch?.(safeArg);
+        document.getElementById("admin-flight-search-input")?.focus?.();
+        return true;
+      case "quickAddRosterItem":
+        this.quickAddRosterItem?.();
+        return true;
+      case "openNewTournamentWizard":
+        this.openNewTournamentWizard?.();
+        return true;
+      case "toggleAdminAccordion":
+        if (safeArg) {
+          if (this.state.openAdminAccordion !== safeArg) {
+            this.toggleAdminAccordion?.(safeArg);
+          }
+          document.querySelector?.(`[data-acc-card="${safeArg}"]`)?.scrollIntoView?.({
+            behavior: "smooth",
+            block: "start"
+          });
+        }
+        return true;
+      case "openEngineModal":
+        this.openEngineModal?.();
+        return true;
+      case "openOpsDashboard":
+        this.openOpsDashboard?.();
+        return true;
+      case "applyServiceWorkerUpdate":
+        if (this._swWaitingWorker) {
+          this.applyServiceWorkerUpdate?.();
+        } else {
+          if (typeof navigator !== "undefined" && navigator.serviceWorker?.getRegistration) {
+            Promise.resolve(navigator.serviceWorker.getRegistration())
+              .then((reg) => reg?.update?.())
+              .catch(() => {});
+          }
+          this.showToast?.("ℹ️ Chưa có bản cập nhật Service Worker đang chờ — đang kiểm tra lại ngầm.");
+        }
+        return true;
+      case "openAuditModal":
+        this.openAuditModal?.();
+        return true;
+      default:
+        return false;
+    }
+  },
+
+  async runFailoverDryRunParity() {
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.openPinModal("admin");
+      return null;
+    }
+    this.state.lastEngineErrorDetail = "";
+    try {
+      const slug = this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "";
+      const res = await DataService.dryRunParityCheck?.(slug);
+      this.state.lastDryRunParity = res || null;
+      this._safeRenderOpsDashboard?.();
+      getAdminUI()?.renderEngineControlUI?.(this);
+      if (!res) {
+        this.showToast("⚠️ Chưa hỗ trợ kiểm tra Parity (Dry-run) lúc này.");
+        return null;
+      }
+      if (res.match) {
+        this.showToast(`✅ Dry-run Parity khớp 100% (#${res.primaryChecksum || "—"})!`);
+      } else if (!res.ok) {
+        const errTxt = res.errors?.standby || res.errors?.primary || "Lỗi đọc engine";
+        this.showToast(`⚠️ Dry-run Parity gặp lỗi: ${errTxt}`);
+      } else {
+        this.showToast(`⚠️ Dry-run Parity lệch dữ liệu: ${res.summary || `Lệch ${res.scoreLag || 0} lượt điểm`}`);
+      }
+      return res;
+    } catch (err) {
+      const msg = String(err?.userMessage || err?.message || err?.code || "Lỗi kiểm tra Dry-run Parity");
+      this.state.lastEngineErrorDetail = msg;
+      this._safeRenderOpsDashboard?.();
+      getAdminUI()?.renderEngineControlUI?.(this);
+      this.showToast(`⚠️ ${msg}`);
+      return null;
+    }
+  },
+
+  async syncStandbyBeforeFailback() {
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.openPinModal("admin");
+      return null;
+    }
+    this.state.lastEngineErrorDetail = "";
+    try {
+      const slug = this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "";
+      const res = await DataService.syncStandbyBeforeFailback?.(slug);
+      if (res?.postParity) {
+        this.state.lastDryRunParity = res.postParity;
+      }
+      this._safeRenderOpsDashboard?.();
+      getAdminUI()?.renderEngineControlUI?.(this);
+      if (!res) {
+        this.showToast("⚠️ Chưa hỗ trợ đồng bộ Standby trước Failback.");
+        return null;
+      }
+      if (res.readyForFailback) {
+        const ck = res.postParity?.standbyChecksum ? ` (#${res.postParity.standbyChecksum})` : "";
+        this.showToast(`✅ Đã đồng bộ ${String(res.targetEngine || "").toUpperCase()} khớp 100%${ck} — sẵn sàng Failback!`);
+      } else {
+        this.showToast(`⚠️ Đã đồng bộ ${String(res.targetEngine || "").toUpperCase()} nhưng đối chiếu vẫn còn sai khác!`);
+      }
+      return res;
+    } catch (err) {
+      const msg = String(err?.userMessage || err?.message || err?.code || "Lỗi đồng bộ Standby trước Failback");
+      this.state.lastEngineErrorDetail = msg;
+      this._safeRenderOpsDashboard?.();
+      getAdminUI()?.renderEngineControlUI?.(this);
+      this.showToast(`⚠️ ${msg}`);
+      return null;
     }
   },
 
@@ -251,9 +703,11 @@ export const backupToolsMixin = {
     try {
       const exportSvc = await loadOfficialExportService();
       const options = exportSvc.resolveExportOptions(this.state.tournament, this.state.officialExportOptions || {});
+      const sourceEngine = this.state.connection?.engine || DataService.engine || "pocketbase";
       const model = exportSvc.buildOfficialExportModel(this.state.tournament, this.state.evaluation, {
         ...options,
-        slug: this.state.currentSlug || ""
+        slug: this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "",
+        sourceEngine
       });
       const html = exportSvc.buildPrintableDocumentHtml(model, options);
       const win = typeof window !== "undefined" ? window.open("", "_blank", "width=900,height=1000") : null;

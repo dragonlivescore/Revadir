@@ -10,15 +10,40 @@
  */
 
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { DataService } from "../services/data-service.js";
+import { computeFreshnessStatus } from "../services/engine-telemetry.js";
 import { setElText, toggleElHidden } from "./leaderboard/helpers.js";
-import { resetElementCache } from "./leaderboard/keyed-patcher.js";
+import { resetElementCache, patchTextIfChanged, patchClassIfChanged } from "./leaderboard/keyed-patcher.js";
 import { strokeViewMixin } from "./leaderboard/stroke-view.js";
 import { strokeTeamViewMixin } from "./leaderboard/team-view.js";
 import { matchViewMixin } from "./leaderboard/match-view.js";
 import { scorecardModalMixin } from "./leaderboard/scorecard-modal.js";
 
+const FRESHNESS_PILL_CLASSES = Object.freeze({
+  healthy:
+    "inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-emerald-50 border-emerald-200 text-emerald-800 min-w-0",
+  warning:
+    "inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-amber-50 border-amber-300 text-amber-900 min-w-0",
+  critical:
+    "inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-red-50 border-red-300 text-red-800 min-w-0",
+  offline:
+    "inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-rose-50 border-rose-300 text-rose-800 min-w-0",
+  syncing:
+    "inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-slate-100 border-slate-200 text-slate-600 min-w-0"
+});
+
+const FRESHNESS_DOT_CLASSES = Object.freeze({
+  healthy: "w-2 h-2 rounded-full bg-emerald-500 live-dot shrink-0",
+  warning: "w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0",
+  critical: "w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0",
+  offline: "w-2 h-2 rounded-full bg-rose-600 shrink-0",
+  syncing: "w-2 h-2 rounded-full bg-slate-400 animate-pulse shrink-0"
+});
+
 export const LeaderboardUI = {
   _renderCount: 0,
+  _fullRenderCount: 0,
+  _incrementalRenderCount: 0,
   _lastPatchStats: null,
   _pendingRender: {
     app: null,
@@ -48,6 +73,8 @@ export const LeaderboardUI = {
   resetRenderCache() {
     this.cancelScheduledRender();
     this._lastPatchStats = null;
+    this._resetStrokeViewMemoCache?.();
+    this._resetMatchViewMemoCache?.();
     if (typeof document !== "undefined") {
       const strokeBody = document.getElementById("stroke-leaderboard-body");
       if (strokeBody) {
@@ -55,9 +82,19 @@ export const LeaderboardUI = {
         else strokeBody.removeAttribute?.("data-shell-mode");
         resetElementCache(strokeBody);
       }
+      const teamPanel = document.getElementById("stroke-team-panel");
+      if (teamPanel) {
+        if (teamPanel.dataset) {
+          delete teamPanel.dataset.shellMode;
+          delete teamPanel.dataset.divisionsSig;
+        } else {
+          teamPanel.removeAttribute?.("data-shell-mode");
+          teamPanel.removeAttribute?.("data-divisions-sig");
+        }
+        resetElementCache(teamPanel);
+      }
       resetElementCache(document.getElementById("hero-strokeplay-inner"));
       resetElementCache(document.getElementById("stroke-competition-tabs"));
-      resetElementCache(document.getElementById("stroke-team-panel"));
       resetElementCache(document.getElementById("stroke-division-tabs"));
       resetElementCache(document.getElementById("stroke-course-filters"));
       resetElementCache(document.getElementById("matches-grid"));
@@ -142,7 +179,17 @@ export const LeaderboardUI = {
     this.cancelScheduledRender();
 
     if (!app?.state?.tournament || !app?.state?.evaluation) return;
+    const renderStartMs =
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
     this._renderCount++;
+    const renderMode = forceFullRender ? "full" : "incremental";
+    if (forceFullRender) {
+      this._fullRenderCount++;
+    } else {
+      this._incrementalRenderCount++;
+    }
     const { settings } = app.state.tournament;
     const isStroke = isStrokePlayFormat(settings.formatType);
 
@@ -164,10 +211,65 @@ export const LeaderboardUI = {
     } else {
       this.renderMatchLeaderboard(app, mergedIds, renderOpts);
     }
+
+    const renderEndMs =
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+    const durationMs = Math.max(0, Math.round((renderEndMs - renderStartMs) * 10) / 10);
+    DataService.recordRenderMetric?.({ mode: renderMode, durationMs });
+
+    this.renderFreshnessBar(app);
+
     if (app.state.tvMode) {
       app._renderTvChrome?.();
       app._scheduleTvPagingRecalc?.(false);
     }
+  },
+
+  renderFreshnessBar(app) {
+    if (typeof document === "undefined") return;
+    const barEl = document.getElementById("leaderboard-freshness-bar");
+    const dotEl = document.getElementById("leaderboard-freshness-dot");
+    const textEl = document.getElementById("leaderboard-freshness-text");
+    const pillEl = document.getElementById("leaderboard-freshness-pill");
+    if (!barEl || !textEl) return;
+
+    const shouldShow = Boolean(
+      app?.state?.tournament &&
+        app?.state?.view === "leaderboard" &&
+        !app?.state?.tvMode
+    );
+    barEl.classList.toggle("hidden", !shouldShow);
+    if (!shouldShow) return;
+
+    const nowMs = Date.now();
+    const isLocalMode = (app?.state?.connection?.mode || DataService.mode) === "local";
+    if (isLocalMode) {
+      if (pillEl) patchClassIfChanged(pillEl, FRESHNESS_PILL_CLASSES.syncing);
+      if (dotEl) patchClassIfChanged(dotEl, FRESHNESS_DOT_CLASSES.syncing);
+      patchTextIfChanged(textEl, "Chế độ Local • Dữ liệu lưu trên thiết bị");
+      return;
+    }
+
+    const snap =
+      typeof DataService.getFreshnessSnapshot === "function"
+        ? DataService.getFreshnessSnapshot(nowMs)
+        : null;
+    const status =
+      snap?.status ||
+      computeFreshnessStatus({
+        now: nowMs,
+        lastSyncAt: Number(app?.state?.lastDataUpdatedAt) || 0,
+        isOnline: typeof navigator !== "undefined" ? navigator.onLine !== false : true,
+        connected: app?.state?.connection?.connected !== false,
+        transport: snap?.transport || ""
+      });
+
+    const level = FRESHNESS_PILL_CLASSES[status.level] ? status.level : "syncing";
+    if (pillEl) patchClassIfChanged(pillEl, FRESHNESS_PILL_CLASSES[level]);
+    if (dotEl) patchClassIfChanged(dotEl, FRESHNESS_DOT_CLASSES[level]);
+    patchTextIfChanged(textEl, status.label || "Đang đồng bộ...");
   },
 
   // ==========================================================================

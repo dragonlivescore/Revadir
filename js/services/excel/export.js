@@ -22,13 +22,84 @@ import {
   sanitizeSheetRows,
   downloadCsvFallback
 } from "./schema.js";
+import { buildExportManifest, formatVietnamDateStamp } from "../export/manifest.js";
+
+function emitProgress(onProgress, percent, label) {
+  if (typeof onProgress !== "function") return;
+  try {
+    const safePct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    onProgress(safePct, String(label || ""));
+  } catch (_) {}
+}
+
+async function ensureSheetJsWithRetry(maxAttempts = 2) {
+  if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
+    return window.XLSX;
+  }
+  const attempts = Math.max(1, Number(maxAttempts) || 2);
+  for (let i = 0; i < attempts; i++) {
+    const loaded = await ensureSheetJsLoaded();
+    if (loaded || (typeof window !== "undefined" && typeof window.XLSX !== "undefined")) {
+      return loaded || window.XLSX;
+    }
+  }
+  return null;
+}
+
+function compareTextDeterministic(a, b) {
+  return String(a || "").localeCompare(String(b || ""), "vi");
+}
+
+function compareFlightsDeterministic(a, b) {
+  const numA = Number(a?.flightNumber);
+  const numB = Number(b?.flightNumber);
+  const safeA = Number.isFinite(numA) ? numA : Infinity;
+  const safeB = Number.isFinite(numB) ? numB : Infinity;
+  if (safeA !== safeB) return safeA - safeB;
+  return compareTextDeterministic(a?.id, b?.id);
+}
+
+function compareMatchesDeterministic(a, b) {
+  const dayA = normalizeMatchDay(a?.day);
+  const dayB = normalizeMatchDay(b?.day);
+  if (dayA !== dayB) return dayA - dayB;
+  const numA = Number(a?.matchNumber);
+  const numB = Number(b?.matchNumber);
+  const safeA = Number.isFinite(numA) ? numA : Infinity;
+  const safeB = Number.isFinite(numB) ? numB : Infinity;
+  if (safeA !== safeB) return safeA - safeB;
+  return compareTextDeterministic(a?.id, b?.id);
+}
+
+function compareExcludedGolfersDeterministic(a, b) {
+  const flA = Number(a?.flightNumber);
+  const flB = Number(b?.flightNumber);
+  const safeFlA = Number.isFinite(flA) ? flA : Infinity;
+  const safeFlB = Number.isFinite(flB) ? flB : Infinity;
+  if (safeFlA !== safeFlB) return safeFlA - safeFlB;
+  const nameCmp = compareTextDeterministic(a?.name, b?.name);
+  if (nameCmp !== 0) return nameCmp;
+  return compareTextDeterministic(a?.id, b?.id);
+}
+
+function buildManifestSheetRows(manifest) {
+  if (!manifest || typeof manifest !== "object") return [];
+  return sanitizeSheetRows([
+    ["Thuộc tính", "Giá trị"],
+    ["tournamentSlug", manifest.tournamentSlug || ""],
+    ["generatedAt", manifest.generatedAt || ""],
+    ["timezone", manifest.timezone || "Asia/Ho_Chi_Minh"],
+    ["officialStatus", manifest.officialStatus || "DRAFT"],
+    ["sourceEngine", manifest.sourceEngine || "pocketbase"],
+    ["revision", manifest.revision ?? 0],
+    ["parityChecksum", manifest.parityChecksum || ""],
+    ["exportKind", manifest.exportKind || "result"],
+    ["schemaVersion", manifest.schemaVersion ?? 1]
+  ]);
+}
 
 function formatDateYYYYMMDD(date = new Date()) {
-  const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}${m}${day}`;
+  return formatVietnamDateStamp(date);
 }
 
 function formatDateDisplayVN(date = new Date()) {
@@ -110,7 +181,7 @@ function buildRosterSummarySheetData(tournament, isStroke, date = new Date()) {
     lines.push([""]);
     lines.push(["THỐNG KÊ THEO CLB / ĐỘI", "Số Golfer"]);
     Array.from(clubCountMap.entries())
-      .sort((a, b) => b[1] - a[1])
+      .sort((a, b) => (b[1] - a[1]) || compareTextDeterministic(a[0], b[0]))
       .forEach(([clubName, count]) => {
         lines.push([clubName, count]);
       });
@@ -146,7 +217,10 @@ function buildRosterSummarySheetData(tournament, isStroke, date = new Date()) {
 }
 
 export const excelExportMixin = {
-  buildStrokeSheetData(tournament, { allowSample = true, includePins = true, slug = "", date = new Date() } = {}) {
+  buildStrokeSheetData(
+    tournament,
+    { allowSample = true, includePins = true, slug = "", date = new Date(), exportKind = "", sourceEngine = "pocketbase" } = {}
+  ) {
     const settings = tournament?.settings || {};
     const primaryCombo = normalizeCourseComboId(settings.courseCombo || "AB");
     const activeCombos = normalizeActiveCourseCombos(settings.activeCourseCombos, primaryCombo);
@@ -154,7 +228,9 @@ export const excelExportMixin = {
     const teamCfg = normalizeTeamCompetitionConfig(settings.teamCompetition);
     const includeTeamCol = Boolean(teamCfg.enabled);
     const teamDivCodesHint = (teamCfg.divisions || []).map((d) => d.code).join("/");
-    const flights = Array.isArray(tournament?.flights) ? tournament.flights : [];
+    const flights = Array.isArray(tournament?.flights)
+      ? [...tournament.flights].sort(compareFlightsDeterministic)
+      : [];
 
     const headers = [
       "Nhóm (Flight)",
@@ -309,6 +385,20 @@ export const excelExportMixin = {
       ...(includeTeamCol ? [{ wch: 18 }] : [])
     ];
 
+    const resolvedExportKind = exportKind || (allowSample ? "template" : "roster");
+    const manifest = buildExportManifest({
+      tournament,
+      slug: slug || tournament?.slug || settings.slug || "",
+      sourceEngine,
+      officialStatus: settings.resultStatus || "DRAFT",
+      exportKind: resolvedExportKind,
+      options: {
+        allowSample: Boolean(allowSample),
+        includeTeamCol
+      },
+      generatedAt: date instanceof Date && !Number.isNaN(date.getTime()) ? date.toISOString() : undefined
+    });
+
     return {
       headers,
       rows,
@@ -322,13 +412,20 @@ export const excelExportMixin = {
       csvName: `${fileSlug}_DanhSach_StrokePlay.csv`,
       exportXlsxName: `${exportSlug}_DanhSachGolfer_${dateStamp}.xlsx`,
       exportCsvName: `${exportSlug}_DanhSachGolfer_${dateStamp}.csv`,
-      hasData
+      hasData,
+      exportKind: resolvedExportKind,
+      manifest
     };
   },
 
-  buildMatchSheetData(tournament, { allowSample = true, includePins = true, slug = "", date = new Date() } = {}) {
+  buildMatchSheetData(
+    tournament,
+    { allowSample = true, includePins = true, slug = "", date = new Date(), exportKind = "", sourceEngine = "pocketbase" } = {}
+  ) {
     const settings = tournament?.settings || {};
-    const matches = Array.isArray(tournament?.matches) ? tournament.matches : [];
+    const matches = Array.isArray(tournament?.matches)
+      ? [...tournament.matches].sort(compareMatchesDeterministic)
+      : [];
     const day1Course = MatchPlayEngine.getCourseForDay(1, settings);
     const day2Course = MatchPlayEngine.getCourseForDay(2, settings);
     const day3Course = MatchPlayEngine.getCourseForDay(3, settings);
@@ -424,6 +521,19 @@ export const excelExportMixin = {
       { wch: 14 }
     ];
 
+    const resolvedExportKind = exportKind || (allowSample ? "template" : "roster");
+    const manifest = buildExportManifest({
+      tournament,
+      slug: slug || tournament?.slug || settings.slug || "",
+      sourceEngine,
+      officialStatus: settings.resultStatus || "DRAFT",
+      exportKind: resolvedExportKind,
+      options: {
+        allowSample: Boolean(allowSample)
+      },
+      generatedAt: date instanceof Date && !Number.isNaN(date.getTime()) ? date.toISOString() : undefined
+    });
+
     return {
       headers,
       rows,
@@ -437,22 +547,30 @@ export const excelExportMixin = {
       csvName: `${fileSlug}_DanhSach_MatchPlay.csv`,
       exportXlsxName: `${exportSlug}_DanhSachGolfer_${dateStamp}.xlsx`,
       exportCsvName: `${exportSlug}_DanhSachGolfer_${dateStamp}.csv`,
-      hasData
+      hasData,
+      exportKind: resolvedExportKind,
+      manifest
     };
   },
 
-  async downloadDynamicTemplate(tournament) {
-    await ensureSheetJsLoaded();
+  async downloadDynamicTemplate(tournament, options = {}) {
+    await ensureSheetJsWithRetry(2);
     const settings = tournament?.settings || {};
     const isStroke = isStrokePlayFormat(settings.formatType);
     if (isStroke) {
-      return this.downloadStrokePlayTemplate(tournament);
+      return this.downloadStrokePlayTemplate(tournament, options);
     }
-    return this.downloadMatchPlayTemplate(tournament);
+    return this.downloadMatchPlayTemplate(tournament, options);
   },
 
-  downloadStrokePlayTemplate(tournament) {
-    const built = this.buildStrokeSheetData(tournament, { allowSample: true, includePins: true });
+  downloadStrokePlayTemplate(tournament, options = {}) {
+    const built = this.buildStrokeSheetData(tournament, {
+      allowSample: true,
+      includePins: true,
+      exportKind: "template",
+      slug: options?.slug || "",
+      sourceEngine: options?.sourceEngine || "pocketbase"
+    });
     if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(built.sheetData);
@@ -463,16 +581,30 @@ export const excelExportMixin = {
       wsGuide["!cols"] = [{ wch: 115 }];
       window.XLSX.utils.book_append_sheet(wb, wsGuide, "Huong_Dan");
 
+      if (options?.includeManifestSheet === true) {
+        const wsManifest = window.XLSX.utils.aoa_to_sheet(buildManifestSheetRows(built.manifest));
+        wsManifest["!cols"] = [{ wch: 24 }, { wch: 48 }];
+        window.XLSX.utils.book_append_sheet(wb, wsManifest, "Manifest");
+      }
+
       window.XLSX.writeFile(wb, built.xlsxName);
-      return built.xlsxName;
+      this._lastExportResult = { filename: built.xlsxName, manifest: built.manifest, usedFallback: false };
+      return options?.returnMeta === true ? this._lastExportResult : built.xlsxName;
     }
 
     downloadCsvFallback(built.sheetData, built.csvName);
-    return built.csvName;
+    this._lastExportResult = { filename: built.csvName, manifest: built.manifest, usedFallback: true };
+    return options?.returnMeta === true ? this._lastExportResult : built.csvName;
   },
 
-  downloadMatchPlayTemplate(tournament) {
-    const built = this.buildMatchSheetData(tournament, { allowSample: true, includePins: true });
+  downloadMatchPlayTemplate(tournament, options = {}) {
+    const built = this.buildMatchSheetData(tournament, {
+      allowSample: true,
+      includePins: true,
+      exportKind: "template",
+      slug: options?.slug || "",
+      sourceEngine: options?.sourceEngine || "pocketbase"
+    });
     if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(built.sheetData);
@@ -483,29 +615,65 @@ export const excelExportMixin = {
       wsGuide["!cols"] = [{ wch: 115 }];
       window.XLSX.utils.book_append_sheet(wb, wsGuide, "Huong_Dan");
 
+      if (options?.includeManifestSheet === true) {
+        const wsManifest = window.XLSX.utils.aoa_to_sheet(buildManifestSheetRows(built.manifest));
+        wsManifest["!cols"] = [{ wch: 24 }, { wch: 48 }];
+        window.XLSX.utils.book_append_sheet(wb, wsManifest, "Manifest");
+      }
+
       window.XLSX.writeFile(wb, built.xlsxName);
-      return built.xlsxName;
+      this._lastExportResult = { filename: built.xlsxName, manifest: built.manifest, usedFallback: false };
+      return options?.returnMeta === true ? this._lastExportResult : built.xlsxName;
     }
 
     downloadCsvFallback(built.sheetData, built.csvName);
-    return built.csvName;
+    this._lastExportResult = { filename: built.csvName, manifest: built.manifest, usedFallback: true };
+    return options?.returnMeta === true ? this._lastExportResult : built.csvName;
   },
 
-  async downloadRosterExport(tournament, { includePins = true, slug = "", date = new Date() } = {}) {
+  async downloadRosterExport(
+    tournament,
+    {
+      includePins = true,
+      slug = "",
+      date = new Date(),
+      onProgress = null,
+      includeManifestSheet = false,
+      sourceEngine = "pocketbase",
+      returnMeta = false
+    } = {}
+  ) {
     if (!tournament) return null;
+    emitProgress(onProgress, 15, "Đang tổng hợp danh sách golfer...");
     const settings = tournament?.settings || {};
     const isStroke = isStrokePlayFormat(settings.formatType);
     const built = isStroke
-      ? this.buildStrokeSheetData(tournament, { allowSample: false, includePins, slug, date })
-      : this.buildMatchSheetData(tournament, { allowSample: false, includePins, slug, date });
+      ? this.buildStrokeSheetData(tournament, {
+          allowSample: false,
+          includePins,
+          slug,
+          date,
+          exportKind: "roster",
+          sourceEngine
+        })
+      : this.buildMatchSheetData(tournament, {
+          allowSample: false,
+          includePins,
+          slug,
+          date,
+          exportKind: "roster",
+          sourceEngine
+        });
 
     if (!built.hasData) {
       return null;
     }
 
-    await ensureSheetJsLoaded();
+    emitProgress(onProgress, 45, "Đang tải thư viện Excel (SheetJS)...");
+    await ensureSheetJsWithRetry(2);
 
     if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
+      emitProgress(onProgress, 75, "Đang tạo tệp Excel danh sách golfer...");
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(built.sheetData);
       ws["!cols"] = built.colWidths;
@@ -520,20 +688,51 @@ export const excelExportMixin = {
       wsSummary["!cols"] = [{ wch: 32 }, { wch: 48 }];
       window.XLSX.utils.book_append_sheet(wb, wsSummary, "Tong_Hop");
 
+      if (includeManifestSheet === true) {
+        const wsManifest = window.XLSX.utils.aoa_to_sheet(buildManifestSheetRows(built.manifest));
+        wsManifest["!cols"] = [{ wch: 24 }, { wch: 48 }];
+        window.XLSX.utils.book_append_sheet(wb, wsManifest, "Manifest");
+      }
+
       window.XLSX.writeFile(wb, built.exportXlsxName);
-      return built.exportXlsxName;
+      emitProgress(onProgress, 100, "Hoàn tất xuất tệp Excel danh sách golfer");
+      const meta = { filename: built.exportXlsxName, manifest: built.manifest, usedFallback: false };
+      this._lastExportResult = meta;
+      return returnMeta ? meta : built.exportXlsxName;
     }
 
+    emitProgress(onProgress, 80, "Chuyển sang xuất tệp CSV UTF-8 dự phòng...");
     downloadCsvFallback(built.sheetData, built.exportCsvName);
-    return built.exportCsvName;
+    emitProgress(onProgress, 100, "Hoàn tất xuất tệp CSV danh sách golfer");
+    const meta = { filename: built.exportCsvName, manifest: built.manifest, usedFallback: true };
+    this._lastExportResult = meta;
+    return returnMeta ? meta : built.exportCsvName;
   },
 
-  buildStrokeScoreSummaryRows(tournament, evaluation = null) {
+  async downloadGolferRosterExcel(tournament, options = {}) {
+    const safeOpts = options && typeof options === "object" ? options : {};
+    return this.downloadRosterExport(tournament, {
+      ...safeOpts,
+      returnMeta: safeOpts.returnMeta !== undefined ? safeOpts.returnMeta : true
+    });
+  },
+
+  buildStrokeScoreSummaryRows(tournament, evaluation = null, options = {}) {
+    const isEvalObj = Boolean(evaluation && typeof evaluation === "object" && evaluation.mode);
+    const resolvedOptions =
+      !isEvalObj &&
+      evaluation &&
+      typeof evaluation === "object" &&
+      (!options || Object.keys(options).length === 0)
+        ? evaluation
+        : options && typeof options === "object"
+          ? options
+          : {};
     const settings = tournament?.settings || {};
     const formatType = settings.formatType || "stroke_net";
     const isStableford = formatType === "stroke_stableford";
     const resolvedEval =
-      evaluation && evaluation.mode === "stroke"
+      isEvalObj && evaluation.mode === "stroke"
         ? evaluation
         : StrokePlayEngine.evaluateTournament(tournament || {});
 
@@ -542,7 +741,9 @@ export const excelExportMixin = {
       isStableford || rawCompeting.length === 0
         ? rawCompeting
         : StrokePlayEngine.rankGolfers(rawCompeting, "net", settings);
-    const excluded = Array.isArray(resolvedEval?.excludedGolfers) ? resolvedEval.excludedGolfers : [];
+    const excluded = Array.isArray(resolvedEval?.excludedGolfers)
+      ? [...resolvedEval.excludedGolfers].sort(compareExcludedGolfersDeterministic)
+      : [];
     const allRows = [...competing, ...excluded];
 
     const headers = [
@@ -609,12 +810,26 @@ export const excelExportMixin = {
       ];
     });
 
+    const manifest = buildExportManifest({
+      tournament,
+      slug: resolvedOptions?.slug || tournament?.slug || settings.slug || "",
+      sourceEngine: resolvedOptions?.sourceEngine || tournament?.sourceEngine || "pocketbase",
+      officialStatus: settings.resultStatus || "DRAFT",
+      exportKind: "result",
+      options: {
+        formatType,
+        includeTeamCompetition: Boolean(resolvedEval?.teamCompetition?.enabled)
+      }
+    });
+
     return {
       headers,
       rows,
       sheetData: sanitizeSheetRows([headers, ...rows]),
       slug: sanitizeFileSlug(settings.name),
-      evaluation: resolvedEval
+      evaluation: resolvedEval,
+      exportKind: "result",
+      manifest
     };
   },
 
@@ -834,16 +1049,36 @@ export const excelExportMixin = {
     };
   },
 
-  async downloadStrokeScoreSummary(tournament, evaluation = null) {
-    await ensureSheetJsLoaded();
-    const { sheetData, slug, evaluation: resolvedEval } = this.buildStrokeScoreSummaryRows(
+  async downloadStrokeScoreSummary(tournament, evaluation = null, options = {}) {
+    const isEvalObj = Boolean(evaluation && typeof evaluation === "object" && evaluation.mode);
+    const resolvedEvalInput = isEvalObj ? evaluation : null;
+    const resolvedOptions =
+      !isEvalObj &&
+      evaluation &&
+      typeof evaluation === "object" &&
+      (!options || Object.keys(options).length === 0)
+        ? evaluation
+        : options && typeof options === "object"
+          ? options
+          : {};
+    const onProgress = typeof resolvedOptions.onProgress === "function" ? resolvedOptions.onProgress : null;
+    const includeManifestSheet = resolvedOptions.includeManifestSheet === true;
+    const returnMeta = resolvedOptions.returnMeta === true;
+
+    emitProgress(onProgress, 15, "Đang tải thư viện Excel (SheetJS)...");
+    await ensureSheetJsWithRetry(2);
+
+    emitProgress(onProgress, 45, "Đang tổng hợp bảng điểm kết quả...");
+    const { sheetData, slug, evaluation: resolvedEval, manifest } = this.buildStrokeScoreSummaryRows(
       tournament,
-      evaluation
+      resolvedEvalInput,
+      resolvedOptions
     );
     const teamSheet = this.buildTeamScoreSummarySheet(tournament, resolvedEval);
     const xlsxName = `${slug}_KetQua_Diem.xlsx`;
 
     if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
+      emitProgress(onProgress, 75, "Đang ghi tệp Excel kết quả điểm...");
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(sheetData);
       ws["!cols"] = [6, 12, 28, 18, 12, 10, 10, 14, 10, 9, 16, 26].map((wch) => ({ wch }));
@@ -859,12 +1094,29 @@ export const excelExportMixin = {
         window.XLSX.utils.book_append_sheet(wb, wsTeam, "Dong_Doi");
       }
 
+      if (includeManifestSheet) {
+        const wsManifest = window.XLSX.utils.aoa_to_sheet(buildManifestSheetRows(manifest));
+        wsManifest["!cols"] = [{ wch: 24 }, { wch: 48 }];
+        window.XLSX.utils.book_append_sheet(wb, wsManifest, "Manifest");
+      }
+
       window.XLSX.writeFile(wb, xlsxName);
-      return xlsxName;
+      emitProgress(onProgress, 100, "Hoàn tất xuất tệp Excel kết quả điểm");
+      const meta = { filename: xlsxName, manifest, usedFallback: false };
+      this._lastExportResult = meta;
+      return returnMeta ? meta : xlsxName;
     }
 
+    emitProgress(onProgress, 80, "Chuyển sang xuất tệp CSV UTF-8 dự phòng...");
     const csvName = `${slug}_KetQua_Diem.csv`;
     downloadCsvFallback(sheetData, csvName);
-    return csvName;
+    emitProgress(onProgress, 100, "Hoàn tất xuất tệp CSV kết quả điểm");
+    const meta = { filename: csvName, manifest, usedFallback: true };
+    this._lastExportResult = meta;
+    return returnMeta ? meta : csvName;
+  },
+
+  getLastExportResult() {
+    return this._lastExportResult || null;
   }
 };

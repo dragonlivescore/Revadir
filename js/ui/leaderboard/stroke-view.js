@@ -16,6 +16,7 @@ import {
   normalizeTournamentLogoUrls
 } from "../../services/data-service.js";
 import { getResultStatusMeta, normalizeResultStatus } from "../../services/audit-service.js";
+import { createRevisionMemoCache } from "../../services/evaluation-cache.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import {
   DEFAULT_RIGHT_CREST_HTML,
@@ -41,6 +42,7 @@ import {
   renderMobilePrizeBadgeHTML
 } from "./helpers.js";
 import {
+  resetElementCache,
   patchHtmlIfChanged,
   patchTextIfChanged,
   patchClassIfChanged,
@@ -81,7 +83,86 @@ function setShellMode(el, mode) {
   else if (typeof el.setAttribute === "function") el.setAttribute("data-shell-mode", mode);
 }
 
+const STROKE_LARGE_LIST_THRESHOLD = 500;
+const STROKE_WINDOW_STEP = 200;
+
+const strokeEvalIds = new WeakMap();
+let nextStrokeEvalId = 1;
+const strokeGolferFilterMemo = createRevisionMemoCache(24);
+const strokeFlightFilterMemo = createRevisionMemoCache(16);
+const strokeExcludedFilterMemo = createRevisionMemoCache(16);
+
+function getStrokeEvalRevToken(ev, app) {
+  if (!ev || typeof ev !== "object") return "none";
+  let id = strokeEvalIds.get(ev);
+  if (!id) {
+    id = nextStrokeEvalId++;
+    strokeEvalIds.set(ev, id);
+  }
+  const revKey = app?.state?.evaluationRevisionKey || "";
+  return revKey ? `${id}:${revKey}` : String(id);
+}
+
+function buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, rowViewOpts, isFlashed) {
+  const clubInfo = resolveGolferClubInfo(g, clubMap);
+  const rankDelta = app?.state?.tvMode ? Number(app.state.tvRankDeltaMap?.[g.id] || 0) : 0;
+  const isHighlighted = Boolean(app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id);
+  const pb = g.prizeBadge;
+  return (
+    `${g.rank ?? ""}|${g.name ?? ""}|${g.vga ?? ""}|${g.divisionId ?? ""}|${g.divisionName ?? ""}|` +
+    `${g.flightName ?? ""}|${g.teeTime ?? ""}|${g.startHole ?? ""}|${g.hasKnownStartHole ? 1 : 0}|` +
+    `${g.courseCombo ?? ""}|${g.inputHdc ?? ""}|${g.effectiveHdc ?? ""}|${g.sys36Hdc ?? ""}|${g.sys36PointsTotal ?? ""}|` +
+    `${g.state ?? ""}|${g.played ?? ""}|${g.isFinished ? 1 : 0}|${g.thruLabel ?? ""}|` +
+    `${g.rawGrossTotal ?? ""}|${g.grossToPar ?? ""}|${g.grossToParText ?? ""}|` +
+    `${g.rawNet ?? ""}|${g.rawNetToPar ?? ""}|${g.rawNetToParText ?? ""}|` +
+    `${g.officialNet ?? ""}|${g.officialNetToPar ?? ""}|${g.netToParText ?? ""}|${g.isNetCut ? 1 : 0}|` +
+    `${g.stablefordTotal ?? ""}|${g.isGuest ? 1 : 0}|${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|` +
+    `${pb?.code ?? ""}|${pb?.label ?? ""}|${pb?.isOfficial ? 1 : 0}|` +
+    `${isFlashed ? 1 : 0}|${isHighlighted ? 1 : 0}|${rankDelta}|` +
+    `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|${isMultiCourse ? 1 : 0}|` +
+    `${rowViewOpts?.hideDivision ? 1 : 0}|${rowViewOpts?.sortCol ?? ""}|${rowViewOpts?.useRawNet ? 1 : 0}|` +
+    `${app?.state?.tvMode ? 1 : 0}`
+  );
+}
+
+function buildStrokeFlightCardVersion(fl, settings, clubMap) {
+  const s = fl.stats || {};
+  const lockState = StrokePlayEngine.getFlightLockState(fl, s, settings, DataService.nowServer());
+  let ver =
+    `${fl.id}|${fl.flightName ?? ""}|${fl.teeTime ?? ""}|${s.courseCombo ?? ""}|${s.startHole ?? ""}|` +
+    `${s.thruLabel ?? ""}|${s.state ?? ""}|${s.played ?? ""}|${lockState.isLocked ? 1 : 0}|` +
+    `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|P:`;
+  const players = Array.isArray(fl.players) ? fl.players : [];
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    const clubInfo = resolveGolferClubInfo(p, clubMap);
+    const pb = p.prizeBadge;
+    ver +=
+      `${p.id}^${p.name ?? ""}^${clubInfo?.name ?? ""}^${clubInfo?.logoUrl ?? ""}^` +
+      `${p.excluded ? 1 : 0}^${p.excludedByGuestPolicy ? 1 : 0}^${p.isGuest ? 1 : 0}^` +
+      `${p.divisionName ?? ""}^${p.effectiveHdc ?? ""}^${p.played ?? ""}^${p.isFinished ? 1 : 0}^` +
+      `${p.rawGrossTotal ?? ""}^${p.grossToParText ?? ""}^${p.officialNet ?? ""}^` +
+      `${p.netToParText ?? ""}^${p.stablefordTotal ?? ""}^${p.thruLabel ?? ""}^` +
+      `${pb?.code ?? ""}^${pb?.label ?? ""}^${pb?.isOfficial ? 1 : 0};`;
+  }
+  return ver;
+}
+
+function buildExcludedGolferVersion(g, isMultiCourse, clubMap) {
+  const clubInfo = resolveGolferClubInfo(g, clubMap);
+  return (
+    `${g.id}|${g.name ?? ""}|${g.excludedByGuestPolicy ? 1 : 0}|${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|` +
+    `${g.flightName ?? ""}|${g.divisionName ?? ""}|${g.effectiveHdc ?? ""}|${g.courseCombo ?? ""}|` +
+    `${isMultiCourse ? 1 : 0}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.grossToParText ?? ""}|${g.thruLabel ?? ""}`
+  );
+}
+
 export const strokeViewMixin = {
+  _resetStrokeViewMemoCache() {
+    strokeGolferFilterMemo.clear();
+    strokeFlightFilterMemo.clear();
+    strokeExcludedFilterMemo.clear();
+  },
   renderStrokeLeaderboard(app, changedIds = new Set(), options = {}) {
     const { settings } = app.state.tournament;
     const ev = app.state.evaluation;
@@ -495,7 +576,7 @@ export const strokeViewMixin = {
     }
 
     if (isTeamTabActive) {
-      this.renderStrokeTeamCompetition(app);
+      this.renderStrokeTeamCompetition(app, options);
       return;
     }
 
@@ -644,22 +725,27 @@ export const strokeViewMixin = {
     const searchQ = String(app.state.strokeSearchQuery || "").trim().toLowerCase();
     const statusFilter = app.state.strokeStatusFilter || "all";
     const courseFilter = isMultiCourse ? app.state.strokeCourseFilter || "all" : "all";
+    const evalRevToken = getStrokeEvalRevToken(ev, app);
 
     if (app.state.strokeDisplayMode === "flights") {
-      const flightsFiltered = ev.evaluatedFlights.filter((fl) => {
-        if (courseFilter !== "all" && fl.courseCombo !== courseFilter) return false;
-        if (statusFilter !== "all" && fl.stats.state !== statusFilter) return false;
-        if (!searchQ) return true;
-        if (fl.flightName.toLowerCase().includes(searchQ)) return true;
-        return fl.players.some(
-          (p) =>
-            p.name.toLowerCase().includes(searchQ) ||
-            String(p.vga || "").toLowerCase().includes(searchQ) ||
-            String(p.club || "").toLowerCase().includes(searchQ)
-        );
-      });
+      const flightFilterKey = `flights|${statusFilter}|${courseFilter}|${searchQ}|${app.state.tvMode ? 1 : 0}`;
+      const flightsFiltered = strokeFlightFilterMemo.getOrCompute(evalRevToken, flightFilterKey, () =>
+        ev.evaluatedFlights.filter((fl) => {
+          if (courseFilter !== "all" && fl.courseCombo !== courseFilter) return false;
+          if (statusFilter !== "all" && fl.stats.state !== statusFilter) return false;
+          if (!searchQ) return true;
+          if (fl.flightName.toLowerCase().includes(searchQ)) return true;
+          return fl.players.some(
+            (p) =>
+              p.name.toLowerCase().includes(searchQ) ||
+              String(p.vga || "").toLowerCase().includes(searchQ) ||
+              String(p.club || "").toLowerCase().includes(searchQ)
+          );
+        })
+      );
 
       if (getShellMode(bodyEl) !== "stroke_flights" || forceFullRender) {
+        resetElementCache(bodyEl);
         bodyEl.innerHTML = `
           <div data-slot-key="flights-empty" class="hidden text-center py-12 bg-white tv-surface rounded-2xl border border-slate-200 text-sm text-slate-500">Không tìm thấy Flight nào khớp bộ lọc.</div>
           <div data-slot-key="flights-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
@@ -673,6 +759,7 @@ export const strokeViewMixin = {
       if (flightsGridEl) {
         const flightStats = patchKeyedList(flightsGridEl, flightsFiltered, {
           getKey: (fl) => fl.id,
+          getItemVersion: (fl) => buildStrokeFlightCardVersion(fl, settings, clubMap),
           forceFullRebuild: forceFullRender,
           createNode: (fl) => {
             const card = document.createElement("article");
@@ -724,19 +811,22 @@ export const strokeViewMixin = {
           : "Không giới hạn cắt âm";
     }
 
-    const filteredGolfers = sourceList.filter((g) => {
-      if (courseFilter !== "all" && g.courseCombo !== courseFilter) return false;
-      if (statusFilter !== "all" && g.state !== statusFilter) return false;
-      if (!searchQ) return true;
-      return (
-        g.name.toLowerCase().includes(searchQ) ||
-        String(g.vga || "").toLowerCase().includes(searchQ) ||
-        String(g.club || "").toLowerCase().includes(searchQ) ||
-        g.flightName.toLowerCase().includes(searchQ) ||
-        g.divisionName.toLowerCase().includes(searchQ) ||
-        g.courseCombo.toLowerCase().includes(searchQ)
-      );
-    });
+    const golferFilterKey = `${activeTab}|${statusFilter}|${courseFilter}|${searchQ}|${app.state.strokeDisplayMode || "table"}|${app.state.tvMode ? 1 : 0}`;
+    const filteredGolfers = strokeGolferFilterMemo.getOrCompute(evalRevToken, golferFilterKey, () =>
+      sourceList.filter((g) => {
+        if (courseFilter !== "all" && g.courseCombo !== courseFilter) return false;
+        if (statusFilter !== "all" && g.state !== statusFilter) return false;
+        if (!searchQ) return true;
+        return (
+          g.name.toLowerCase().includes(searchQ) ||
+          String(g.vga || "").toLowerCase().includes(searchQ) ||
+          String(g.club || "").toLowerCase().includes(searchQ) ||
+          g.flightName.toLowerCase().includes(searchQ) ||
+          g.divisionName.toLowerCase().includes(searchQ) ||
+          g.courseCombo.toLowerCase().includes(searchQ)
+        );
+      })
+    );
 
     const hdcColHeader = settings.formatType === "stroke_sys36" ? "HDC / Sys36" : "HDC";
     const netColHeader =
@@ -751,6 +841,7 @@ export const strokeViewMixin = {
     if (needsTableShell) {
       const prevScrollEl = bodyEl.querySelector?.(".stroke-desktop-table");
       const prevScrollLeft = prevScrollEl ? prevScrollEl.scrollLeft : 0;
+      resetElementCache(bodyEl);
       bodyEl.innerHTML = `
         <div class="bg-white tv-surface rounded-2xl border border-slate-200 shadow-sm overflow-x-clip">
           <div class="px-3.5 sm:px-5 py-3 sm:py-3.5 rounded-t-2xl border-b border-slate-200 tv-divider flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 tv-surface">
@@ -793,6 +884,7 @@ export const strokeViewMixin = {
               <tbody data-slot-key="desktop-tbody" class="divide-y divide-slate-100 tv-divider text-xs sm:text-sm"></tbody>
             </table>
           </div>
+          <div data-slot-key="window-footer" class="tv-hide hidden px-4 py-3 border-t border-slate-200 bg-slate-50/90 flex flex-wrap items-center justify-between gap-2.5 rounded-b-2xl"></div>
         </div>
         <div data-slot-key="excluded-section" class="hidden mt-5"></div>
       `;
@@ -831,8 +923,13 @@ export const strokeViewMixin = {
 
     const desktopTbody = findSlotElement(bodyEl, "desktop-tbody");
     const mobileRowsWrap = findSlotElement(bodyEl, "mobile-rows");
+    const windowFooterEl = findSlotElement(bodyEl, "window-footer");
 
     if (filteredGolfers.length === 0) {
+      if (windowFooterEl) {
+        windowFooterEl.classList.add("hidden");
+        patchHtmlIfChanged(windowFooterEl, "");
+      }
       if (desktopTbody) {
         patchKeyedList(desktopTbody, [], { getKey: (g) => g.id, forceFullRebuild: forceFullRender });
         const emptyRow = document.createElement("tr");
@@ -852,7 +949,9 @@ export const strokeViewMixin = {
         searchQ,
         activeTab,
         isMultiCourse,
-        clubMap
+        clubMap,
+        evalRevToken,
+        app
       });
       this._lastPatchStats = {
         mode: "stroke_table",
@@ -862,26 +961,83 @@ export const strokeViewMixin = {
       return;
     }
 
+    // Phân trang tiến bộ (Progressive Windowing) cho giải quy mô lớn (> 500 golfer, không áp dụng ở TV Mode)
+    const shouldWindow =
+      filteredGolfers.length > STROKE_LARGE_LIST_THRESHOLD &&
+      !app.state.tvMode &&
+      !app.state.strokeShowAllRows;
+    let visibleGolfers = filteredGolfers;
+    if (shouldWindow) {
+      let limit = Math.max(STROKE_WINDOW_STEP, Number(app.state.strokeVisibleRowLimit) || STROKE_WINDOW_STEP);
+      if (app.state.highlightedGolferId) {
+        const hlIdx = filteredGolfers.findIndex((g) => g.id === app.state.highlightedGolferId);
+        if (hlIdx >= limit) {
+          limit = Math.ceil((hlIdx + 1) / STROKE_WINDOW_STEP) * STROKE_WINDOW_STEP;
+          app.state.strokeVisibleRowLimit = limit;
+        }
+      }
+      if (limit < filteredGolfers.length) {
+        visibleGolfers = filteredGolfers.slice(0, limit);
+      }
+    }
+
+    if (windowFooterEl) {
+      if (visibleGolfers.length < filteredGolfers.length) {
+        windowFooterEl.classList.remove("hidden");
+        patchHtmlIfChanged(
+          windowFooterEl,
+          `
+            <span class="text-xs font-bold text-slate-600 tabular-nums">Đang hiển thị ${visibleGolfers.length}/${filteredGolfers.length} golfer</span>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="App.expandStrokeLeaderboardWindow()"
+                class="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-xs transition">
+                Hiển thị thêm golfer (đang hiện ${visibleGolfers.length}/${filteredGolfers.length})
+              </button>
+              <button type="button" onclick="App.showAllStrokeLeaderboardRows()"
+                class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition">
+                Hiện tất cả
+              </button>
+            </div>
+          `
+        );
+      } else {
+        windowFooterEl.classList.add("hidden");
+        patchHtmlIfChanged(windowFooterEl, "");
+      }
+    }
+
     const invokeScorecard = (golferId) => {
       const targetApp = typeof window !== "undefined" && window.App ? window.App : app;
       targetApp.openGolferScorecard(golferId);
     };
 
+    const getRowVersion = (g) =>
+      buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, rowViewOpts, changedIds.has(g.id));
+
     const desktopStats = desktopTbody
-      ? patchKeyedList(desktopTbody, filteredGolfers, {
+      ? patchKeyedList(desktopTbody, visibleGolfers, {
           getKey: (g) => g.id,
+          getItemVersion: getRowVersion,
           forceFullRebuild: forceFullRender,
           createNode: (g) => {
             const tr = document.createElement("tr");
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
-            tr.className = `cursor-pointer hover:bg-orange-50/50 transition ${flashCls}`.trim();
+            const hlCls =
+              app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
+                ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
+                : "";
+            tr.className = `cursor-pointer hover:bg-orange-50/50 transition ${hlCls} ${flashCls}`.trim();
             tr.onclick = () => invokeScorecard(g.id);
             patchKeyedCells(tr, this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app, rowViewOpts));
             return tr;
           },
           patchNode: (tr, g) => {
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
-            const nextCls = `cursor-pointer hover:bg-orange-50/50 transition ${flashCls}`.trim();
+            const hlCls =
+              app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
+                ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
+                : "";
+            const nextCls = `cursor-pointer hover:bg-orange-50/50 transition ${hlCls} ${flashCls}`.trim();
             const clsChanged = patchClassIfChanged(tr, nextCls);
             const cellRes = patchKeyedCells(
               tr,
@@ -896,13 +1052,18 @@ export const strokeViewMixin = {
       : null;
 
     const mobileStats = mobileRowsWrap
-      ? patchKeyedList(mobileRowsWrap, filteredGolfers, {
+      ? patchKeyedList(mobileRowsWrap, visibleGolfers, {
           getKey: (g) => g.id,
+          getItemVersion: getRowVersion,
           forceFullRebuild: forceFullRender,
           createNode: (g) => {
             const row = document.createElement("div");
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
-            row.className = `cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${flashCls}`.trim();
+            const hlCls =
+              app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
+                ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
+                : "";
+            row.className = `cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${hlCls} ${flashCls}`.trim();
             row.onclick = () => invokeScorecard(g.id);
             row.innerHTML = `
               <div class="flex items-center justify-between gap-2">
@@ -923,7 +1084,11 @@ export const strokeViewMixin = {
           },
           patchNode: (row, g) => {
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
-            const nextCls = `cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${flashCls}`.trim();
+            const hlCls =
+              app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
+                ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
+                : "";
+            const nextCls = `cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${hlCls} ${flashCls}`.trim();
             const clsChanged = patchClassIfChanged(row, nextCls);
             const slotRes = patchKeyedSlots(
               row,
@@ -943,94 +1108,136 @@ export const strokeViewMixin = {
       searchQ,
       activeTab,
       isMultiCourse,
-      clubMap
+      clubMap,
+      evalRevToken,
+      app
     });
 
     this._lastPatchStats = {
       mode: "stroke_table",
       desktop: desktopStats,
-      mobile: mobileStats
+      mobile: mobileStats,
+      totalFiltered: filteredGolfers.length,
+      renderedCount: visibleGolfers.length
     };
   },
 
-  _renderExcludedGolfersSection(bodyEl, ev, settings, { courseFilter, statusFilter, searchQ, activeTab, isMultiCourse, clubMap }) {
+  _buildExcludedGolferSlots(g, isMultiCourse, clubMap) {
+    const clubInfo = resolveGolferClubInfo(g, clubMap);
+    const grossText = g.played > 0 ? String(g.rawGrossTotal) : "-";
+    const toParText = g.played > 0 ? g.grossToParText : "-";
+    const infoHtml = `
+      <span class="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black shrink-0">${g.excludedByGuestPolicy ? "OB·KM" : "OB"}</span>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          ${renderClubLogoImgHTML(clubInfo, "h-6 w-8")}
+          <span class="text-xs sm:text-sm font-bold text-slate-700 tv-section-title truncate">${escapeHtml(g.name)}</span>
+          ${
+            g.excludedByGuestPolicy
+              ? `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-200 tv-pill-bg text-[10px] font-bold">🎫 Khách mời</span>`
+              : clubInfo
+                ? `<span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 tv-pill-bg text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>`
+                : ""
+          }
+        </div>
+        <div class="text-[11px] font-semibold text-slate-500 tv-subtext mt-0.5">
+          ${escapeHtml(g.flightName)} · ${escapeHtml(formatDivisionDisplay(g.divisionName))} · HDC ${escapeHtml(g.effectiveHdc)}${
+            isMultiCourse ? ` · Sân ${escapeHtml(g.courseCombo)}` : ""
+          }
+        </div>
+      </div>
+    `;
+    const scoreHtml = `
+      <div class="text-xs sm:text-sm font-black text-slate-700 tv-section-title">${escapeHtml(grossText)} <span class="text-[11px] font-bold text-slate-400 tv-subtext">(${escapeHtml(toParText)})</span></div>
+      <div class="text-[10px] font-bold text-slate-400 tv-subtext">${escapeHtml(g.thruLabel)}</div>
+    `;
+    return [
+      { key: "info", html: infoHtml },
+      { key: "score", html: scoreHtml }
+    ];
+  },
+
+  _renderExcludedGolfersSection(
+    bodyEl,
+    ev,
+    settings,
+    { courseFilter, statusFilter, searchQ, activeTab, isMultiCourse, clubMap, evalRevToken = "", app = null }
+  ) {
     const slot = findSlotElement(bodyEl, "excluded-section");
     if (!slot) return;
     const rawExcluded = Array.isArray(ev?.excludedGolfers) ? ev.excludedGolfers : [];
-    const list = rawExcluded.filter((g) => {
-      if (activeTab !== "gross" && activeTab !== "net_all" && g.divisionId !== activeTab) return false;
-      if (courseFilter !== "all" && g.courseCombo !== courseFilter) return false;
-      if (statusFilter !== "all" && g.state !== statusFilter) return false;
-      if (!searchQ) return true;
-      return (
-        g.name.toLowerCase().includes(searchQ) ||
-        String(g.vga || "").toLowerCase().includes(searchQ) ||
-        String(g.club || "").toLowerCase().includes(searchQ) ||
-        g.flightName.toLowerCase().includes(searchQ) ||
-        g.divisionName.toLowerCase().includes(searchQ) ||
-        g.courseCombo.toLowerCase().includes(searchQ)
-      );
-    });
+    const exFilterKey = `ex|${activeTab}|${courseFilter}|${statusFilter}|${searchQ}`;
+    const list = strokeExcludedFilterMemo.getOrCompute(evalRevToken || "ex", exFilterKey, () =>
+      rawExcluded.filter((g) => {
+        if (activeTab !== "gross" && activeTab !== "net_all" && g.divisionId !== activeTab) return false;
+        if (courseFilter !== "all" && g.courseCombo !== courseFilter) return false;
+        if (statusFilter !== "all" && g.state !== statusFilter) return false;
+        if (!searchQ) return true;
+        return (
+          g.name.toLowerCase().includes(searchQ) ||
+          String(g.vga || "").toLowerCase().includes(searchQ) ||
+          String(g.club || "").toLowerCase().includes(searchQ) ||
+          g.flightName.toLowerCase().includes(searchQ) ||
+          g.divisionName.toLowerCase().includes(searchQ) ||
+          g.courseCombo.toLowerCase().includes(searchQ)
+        );
+      })
+    );
 
     if (list.length === 0) {
       slot.classList.add("hidden");
-      patchHtmlIfChanged(slot, "");
+      const existingRows = findSlotElement(slot, "excluded-rows");
+      if (existingRows) {
+        patchKeyedList(existingRows, [], { getKey: (g) => `excluded:${g.id}` });
+      }
       return;
     }
 
-    const rowsHtml = list
-      .map((g) => {
-        const clubInfo = resolveGolferClubInfo(g, clubMap);
-        const grossText = g.played > 0 ? String(g.rawGrossTotal) : "-";
-        const toParText = g.played > 0 ? g.grossToParText : "-";
-        return `
-          <div onclick="App.openGolferScorecard('${escapeJsStr(g.id)}')" class="cursor-pointer px-3.5 sm:px-5 py-2.5 hover:bg-rose-50/40 transition flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-200 text-rose-800 text-[10px] font-black shrink-0">${g.excludedByGuestPolicy ? "OB·KM" : "OB"}</span>
-              <div class="min-w-0">
-                <div class="flex items-center gap-2 flex-wrap">
-                  ${renderClubLogoImgHTML(clubInfo, "h-6 w-8")}
-                  <span class="text-xs sm:text-sm font-bold text-slate-700 tv-section-title truncate">${escapeHtml(g.name)}</span>
-                  ${
-                    g.excludedByGuestPolicy
-                      ? `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-200 tv-pill-bg text-[10px] font-bold">🎫 Khách mời</span>`
-                      : clubInfo
-                        ? `<span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 tv-pill-bg text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>`
-                        : ""
-                  }
-                </div>
-                <div class="text-[11px] font-semibold text-slate-500 tv-subtext mt-0.5">
-                  ${escapeHtml(g.flightName)} · ${escapeHtml(formatDivisionDisplay(g.divisionName))} · HDC ${escapeHtml(g.effectiveHdc)}${
-          isMultiCourse ? ` · Sân ${escapeHtml(g.courseCombo)}` : ""
-        }
-                </div>
-              </div>
-            </div>
-            <div class="text-right shrink-0 tabular-nums">
-              <div class="text-xs sm:text-sm font-black text-slate-700 tv-section-title">${escapeHtml(grossText)} <span class="text-[11px] font-bold text-slate-400 tv-subtext">(${escapeHtml(toParText)})</span></div>
-              <div class="text-[10px] font-bold text-slate-400 tv-subtext">${escapeHtml(g.thruLabel)}</div>
-            </div>
-          </div>`;
-      })
-      .join("");
-
     slot.classList.remove("hidden");
-    patchHtmlIfChanged(
-      slot,
-      `
-      <div class="bg-white/90 tv-surface rounded-2xl border border-rose-200/80 shadow-xs overflow-hidden">
-        <div class="px-3.5 sm:px-5 py-3 border-b border-rose-100 tv-divider bg-rose-50/60 tv-surface flex flex-wrap items-center justify-between gap-2">
-          <div class="min-w-0">
-            <h3 class="text-xs sm:text-sm font-extrabold text-rose-900 tv-section-title">🚫 Golfer Không Tính Điểm Giải (OB / Không Xếp Hạng)</h3>
-            <p class="text-[11px] text-slate-500 tv-subtext mt-0.5">Ẩn khỏi bảng xếp hạng chính và không xét giải thưởng • Bấm vào tên để xem Scorecard 18 hố.</p>
+    if (getShellMode(slot) !== "excluded_list") {
+      slot.innerHTML = `
+        <div class="bg-white/90 tv-surface rounded-2xl border border-rose-200/80 shadow-xs overflow-hidden">
+          <div class="px-3.5 sm:px-5 py-3 border-b border-rose-100 tv-divider bg-rose-50/60 tv-surface flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+              <h3 class="text-xs sm:text-sm font-extrabold text-rose-900 tv-section-title">🚫 Golfer Không Tính Điểm Giải (OB / Không Xếp Hạng)</h3>
+              <p class="text-[11px] text-slate-500 tv-subtext mt-0.5">Ẩn khỏi bảng xếp hạng chính và không xét giải thưởng • Bấm vào tên để xem Scorecard 18 hố.</p>
+            </div>
+            <span data-slot-key="excluded-count" class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800 tv-pill-bg shrink-0"></span>
           </div>
-          <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800 tv-pill-bg shrink-0">${list.length} Golfer</span>
+          <div data-slot-key="excluded-rows" class="divide-y divide-slate-100 tv-divider"></div>
         </div>
-        <div class="divide-y divide-slate-100 tv-divider">
-          ${rowsHtml}
-        </div>
-      </div>`
-    );
+      `;
+      setShellMode(slot, "excluded_list");
+    }
+
+    patchTextIfChanged(findSlotElement(slot, "excluded-count"), `${list.length} Golfer`);
+    const rowsWrap = findSlotElement(slot, "excluded-rows");
+    if (!rowsWrap) return;
+
+    const invokeScorecard = (golferId) => {
+      const targetApp = typeof window !== "undefined" && window.App ? window.App : app;
+      targetApp?.openGolferScorecard?.(golferId);
+    };
+
+    patchKeyedList(rowsWrap, list, {
+      getKey: (g) => `excluded:${g.id}`,
+      getItemVersion: (g) => buildExcludedGolferVersion(g, isMultiCourse, clubMap),
+      createNode: (g) => {
+        const row = document.createElement("div");
+        row.className = "cursor-pointer px-3.5 sm:px-5 py-2.5 hover:bg-rose-50/40 transition flex items-center justify-between gap-3";
+        row.onclick = () => invokeScorecard(g.id);
+        row.innerHTML = `
+          <div data-slot-key="info" class="flex items-center gap-2.5 min-w-0"></div>
+          <div data-slot-key="score" class="text-right shrink-0 tabular-nums"></div>
+        `;
+        patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap));
+        return row;
+      },
+      patchNode: (row, g) => {
+        const res = patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap));
+        return { mutated: res.mutated, cellsPatched: res.slotsPatched };
+      }
+    });
   },
 
   _buildStrokeGolferMobileSlots(g, settings, showCourseTag = false, clubMap = null, viewOpts = {}) {
@@ -1091,7 +1298,7 @@ export const strokeViewMixin = {
         `;
       } else {
         const liveNetParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
-        const liveNetParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.netToPar;
+        const liveNetParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.officialNetToPar;
         netMobileHtml = `
           <div class="text-[14px] font-black leading-tight ${formatMobileToParColorClass(liveNetParVal, g.played)}">${escapeHtml(liveNetParTxt)}</div>
           <div class="text-[9.5px] font-semibold text-slate-400 leading-tight">Tạm</div>

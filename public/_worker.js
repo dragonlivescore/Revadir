@@ -24,6 +24,128 @@ const RTDB_EDGE_TTL_SECONDS = 15;
 const RTDB_EDGE_SWR_SECONDS = 30;
 const RTDB_BROWSER_MAX_AGE_SECONDS = 5;
 
+const SETTINGS_LEADERBOARD_STRIP_KEYS = [
+  "auditLog",
+  "auditLogs",
+  "backups",
+  "backupHistory",
+  "importDraft",
+  "importDrafts",
+  "excelImportDraft",
+  "rawImport",
+  "rawImportRows",
+  "draftRoster",
+  "setupDraft",
+  "caddieNotes",
+  "internalNotes",
+  "internalSync",
+  "syncDebug",
+  "debugState",
+  "migrationLog",
+  "snapshots"
+];
+
+const SETTINGS_TV_STRIP_KEYS = [
+  "caddieScoringMode",
+  "autoLockEnabled",
+  "autoLockDelaySeconds",
+  "resultStatusReason",
+  "resultStatusUpdatedBy"
+];
+
+const ENTITY_LEADERBOARD_STRIP_KEYS = [
+  "pin",
+  "pinHash",
+  "caddieNote",
+  "caddieNotes",
+  "notes",
+  "internalNote",
+  "syncMeta",
+  "internalSync",
+  "auditLog",
+  "history",
+  "draftScores"
+];
+
+const ENTITY_TV_STRIP_KEYS = [
+  "adminUnlockedOverride",
+  "startHoleExplicit"
+];
+
+export function normalizeProjection(raw) {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "leaderboard" || val === "tv") return val;
+  return "full";
+}
+
+function normalizeScorecardType(raw) {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "flight" || val === "match") return val;
+  return "";
+}
+
+function hashStringShort(input) {
+  const str = String(input || "");
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + ((i & 0xff) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+export function computeWeakEtag(prefix, data) {
+  const safePrefix = sanitizeSlug(prefix) || "dgl";
+  const serialized = typeof data === "string" ? data : JSON.stringify(data);
+  return `W/"${safePrefix}-${hashStringShort(serialized)}"`;
+}
+
+function stripWeakPrefix(tag) {
+  const trimmed = String(tag || "").trim();
+  if (trimmed.startsWith("W/") || trimmed.startsWith("w/")) {
+    return trimmed.slice(2).trim();
+  }
+  return trimmed;
+}
+
+export function etagMatchesIfNoneMatch(ifNoneMatchHeader, etag) {
+  const raw = String(ifNoneMatchHeader || "").trim();
+  const target = stripWeakPrefix(etag);
+  if (!raw || !target) return false;
+  if (raw === "*") return true;
+  const parts = raw.split(",");
+  for (let i = 0; i < parts.length; i++) {
+    const candidate = stripWeakPrefix(parts[i]);
+    if (candidate === "*" || (candidate && candidate === target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shouldHideMatchPlayLaterDays(settings) {
+  if (!settings || typeof settings !== "object") return false;
+  const fmt = String(settings.formatType || "").trim().toLowerCase();
+  if (fmt.startsWith("stroke_")) return false;
+  return Boolean(settings.multiDayMatchPlay && !settings.showDay2Public);
+}
+
+function redactMatchForPrivacy(match) {
+  const copy = { ...match };
+  delete copy.pin;
+  delete copy.pinHash;
+  copy.teamAPlayers = [];
+  copy.teamBPlayers = [];
+  copy.holes = {};
+  copy.scores = {};
+  copy.hiddenByPrivacy = true;
+  return copy;
+}
+
 function sanitizeSlug(raw) {
   const s = String(raw || "")
     .trim()
@@ -35,14 +157,30 @@ function sanitizeSlug(raw) {
   return s;
 }
 
-function sanitizePublicTournamentPayload(raw) {
+export function sanitizePublicTournamentPayload(raw, projection = "full") {
   if (!raw || typeof raw !== "object") return null;
+  const proj = normalizeProjection(projection);
   const settings = raw.settings && typeof raw.settings === "object" ? { ...raw.settings } : {};
   const hasAdminPin = Boolean(settings.adminPin || settings.hasAdminPin);
   delete settings.adminPin;
+  delete settings.pin;
+  delete settings.pinHash;
+  delete settings.privatePins;
+  delete settings.pinClaims;
   settings.hasAdminPin = hasAdminPin;
 
-  const hideLaterDays = Boolean(settings.multiDayMatchPlay && !settings.showDay2Public);
+  if (proj !== "full") {
+    for (const key of SETTINGS_LEADERBOARD_STRIP_KEYS) {
+      delete settings[key];
+    }
+    if (proj === "tv") {
+      for (const key of SETTINGS_TV_STRIP_KEYS) {
+        delete settings[key];
+      }
+    }
+  }
+
+  const hideLaterDays = shouldHideMatchPlayLaterDays(settings);
 
   const cleanEntityMapOrArray = (collection, isMatch) => {
     const result = {};
@@ -54,31 +192,72 @@ function sanitizePublicTournamentPayload(raw) {
 
     for (const [key, item] of entries) {
       if (!item || typeof item !== "object") continue;
-      const copy = { ...item, id: item.id || key };
+      let copy = { ...item, id: item.id || key };
       delete copy.pin;
       delete copy.pinHash;
 
-      if (isMatch && hideLaterDays && Number(copy.day) >= 2) {
+      if (isMatch && hideLaterDays && Number(copy.day || 1) >= 2) {
         // Ẩn danh tính cặp đấu Ngày 2/3 trên API công khai khi BTC chưa bật showDay2Public
-        copy.teamAPlayers = [];
-        copy.teamBPlayers = [];
-        copy.holes = {};
-        copy.hiddenByPrivacy = true;
+        copy = redactMatchForPrivacy(copy);
+      }
+
+      if (proj !== "full") {
+        for (const stripKey of ENTITY_LEADERBOARD_STRIP_KEYS) {
+          delete copy[stripKey];
+        }
+        if (proj === "tv") {
+          for (const tvKey of ENTITY_TV_STRIP_KEYS) {
+            delete copy[tvKey];
+          }
+        }
       }
       result[copy.id] = copy;
     }
     return result;
   };
 
+  const rev = Number(raw.rev ?? raw.revision) || 0;
   return {
     schemaVersion: Number(raw.schemaVersion) || 6,
     storageLayout: raw.storageLayout || "legacy_v1",
+    rev,
+    revision: rev,
+    projection: proj,
     settings,
     flights: cleanEntityMapOrArray(raw.flights, false),
     matches: cleanEntityMapOrArray(raw.matches, true),
     updatedAt: Number(raw.updatedAt) || Date.now(),
     servedByEdge: true
   };
+}
+
+export function projectPortalIndexItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const slug = sanitizeSlug(raw.slug || raw.id);
+  if (!slug) return null;
+  const courseCombo = String(raw.courseCombo || "AB").trim() || "AB";
+  const projected = {
+    slug,
+    name: String(raw.name || slug).trim(),
+    subtitle: String(raw.subtitle || "Dragon Golf Links").trim(),
+    startDate: String(raw.startDate || "").trim(),
+    endDate: String(raw.endDate || "").trim(),
+    dateRangeText: String(raw.dateRangeText || "").trim(),
+    formatType: String(raw.formatType || "stroke_net").trim(),
+    courseCombo,
+    activeCourseCombos: Array.isArray(raw.activeCourseCombos) && raw.activeCourseCombos.length > 0
+      ? raw.activeCourseCombos
+      : [courseCombo],
+    bannerThumbUrl: String(raw.bannerThumbUrl || "").trim(),
+    isPublicOnPortal: Boolean(raw.isPublicOnPortal === true),
+    status: String(raw.status || "active").trim(),
+    createdAt: Number(raw.createdAt) || Number(raw.updatedAt) || 0,
+    updatedAt: Number(raw.updatedAt) || 0
+  };
+  if (raw.pbId) {
+    projected.pbId = String(raw.pbId).trim();
+  }
+  return projected;
 }
 
 async function loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug) {
@@ -90,33 +269,88 @@ async function loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug) {
   if (!resp.ok) return null;
   const val = await resp.json();
   if (!val || typeof val !== "object") return null;
-  return val;
+  return { data: val, etag: "", revision: Number(val.rev ?? val.revision) || 0, projection: "full" };
 }
 
-async function loadTournamentFromPocketBase(pbUrl, slug) {
+async function loadTournamentFromPocketBase(pbUrl, slug, { projection = "full" } = {}) {
   const base = String(pbUrl || "").trim().replace(/\/+$/, "");
   if (!base) return null;
-  const endpoint = `${base}/api/dgl/public/${encodeURIComponent(slug)}`;
+  const proj = normalizeProjection(projection);
+  const query = proj !== "full" ? `?projection=${encodeURIComponent(proj)}` : "";
+  const endpoint = `${base}/api/dgl/public/${encodeURIComponent(slug)}${query}`;
   const resp = await fetch(endpoint, { headers: { Accept: "application/json" } });
   if (resp.status === 404) return null;
   if (!resp.ok) {
     throw new Error(`PB_HTTP_${resp.status}`);
   }
+  const upstreamEtag = resp.headers?.get?.("ETag") || "";
+  const upstreamRevHeader = resp.headers?.get?.("X-Tournament-Revision") || "";
   const json = await resp.json();
   if (!json?.ok || !json?.data || typeof json.data !== "object") return null;
-  return json.data;
+  const revision = Number(json.revision ?? json.data.rev ?? upstreamRevHeader) || 0;
+  return {
+    data: json.data,
+    etag: upstreamEtag || String(json.etag || ""),
+    revision,
+    projection: normalizeProjection(json.projection || json.data.projection || "full")
+  };
 }
 
-async function loadPortalIndexFromPocketBase(pbUrl) {
+async function loadScorecardFromPocketBase(pbUrl, slug, entityId, entityType) {
   const base = String(pbUrl || "").trim().replace(/\/+$/, "");
   if (!base) return null;
-  const resp = await fetch(`${base}/api/dgl/portal-index`, {
+  const query = entityType ? `?type=${encodeURIComponent(entityType)}` : "";
+  const endpoint = `${base}/api/dgl/public/${encodeURIComponent(slug)}/scorecard/${encodeURIComponent(entityId)}${query}`;
+  const resp = await fetch(endpoint, { headers: { Accept: "application/json" } });
+  if (resp.status === 404) return { notFound: true };
+  if (resp.status === 403) {
+    const errJson = await resp.json().catch(() => ({}));
+    return {
+      hiddenByPrivacy: true,
+      entityType: errJson?.entityType || "match",
+      entityId: errJson?.entityId || entityId,
+      data: redactMatchForPrivacy(errJson?.data || { id: entityId })
+    };
+  }
+  if (!resp.ok) {
+    throw new Error(`PB_HTTP_${resp.status}`);
+  }
+  const upstreamEtag = resp.headers?.get?.("ETag") || "";
+  const upstreamRevHeader = resp.headers?.get?.("X-Tournament-Revision") || "";
+  const json = await resp.json();
+  if (!json?.ok || !json?.data || typeof json.data !== "object") return { notFound: true };
+  return {
+    entityType: json.entityType || entityType || "flight",
+    entityId: json.entityId || entityId,
+    data: json.data,
+    etag: upstreamEtag || String(json.etag || ""),
+    revision: Number(json.revision ?? upstreamRevHeader) || 0,
+    hiddenByPrivacy: Boolean(json.data.hiddenByPrivacy)
+  };
+}
+
+async function loadPortalIndexFromPocketBase(pbUrl, { page, perPage, hasExplicitPage, hasExplicitPerPage } = {}) {
+  const base = String(pbUrl || "").trim().replace(/\/+$/, "");
+  if (!base) return null;
+  const params = new URLSearchParams();
+  if (hasExplicitPage) params.set("page", String(page));
+  if (hasExplicitPerPage || hasExplicitPage) params.set("perPage", String(perPage));
+  const qs = params.toString();
+  const resp = await fetch(`${base}/api/dgl/portal-index${qs ? `?${qs}` : ""}`, {
     headers: { Accept: "application/json" }
   });
   if (!resp.ok) return null;
   const json = await resp.json();
-  if (!json?.ok || !Array.isArray(json.tournaments)) return null;
-  return { items: json.tournaments, updatedAt: Number(json.updatedAt) || Date.now() };
+  const list = Array.isArray(json?.items) ? json.items : Array.isArray(json?.tournaments) ? json.tournaments : null;
+  if (!json?.ok || !list) return null;
+  return {
+    items: list,
+    updatedAt: Number(json.updatedAt) || Date.now(),
+    paginatedByUpstream: typeof json.totalItems === "number",
+    totalItems: typeof json.totalItems === "number" ? json.totalItems : list.length,
+    totalPages: typeof json.totalPages === "number" ? json.totalPages : undefined,
+    hasMore: typeof json.hasMore === "boolean" ? json.hasMore : undefined
+  };
 }
 
 async function loadPortalIndexFromRtdb(rtdbUrl, rtdbPath) {
@@ -132,6 +366,17 @@ async function loadPortalIndexFromRtdb(rtdbUrl, rtdbPath) {
   return parsed;
 }
 
+function buildNotModifiedResponse(headersObj) {
+  return new Response(null, {
+    status: 304,
+    headers: {
+      "X-Content-Type-Options": "nosniff",
+      "Access-Control-Allow-Origin": "*",
+      ...headersObj
+    }
+  });
+}
+
 async function handleLeaderboardRequest(request, env, ctx, url) {
   const slug = sanitizeSlug(url.searchParams.get("slug"));
   if (!slug) {
@@ -140,19 +385,42 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
 
   const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
   const engineHint = rawEngineParam === "rtdb" || rawEngineParam === "realtime" ? "rtdb" : "pocketbase";
+  const projection = normalizeProjection(url.searchParams.get("projection"));
   const wantsFresh =
     url.searchParams.get("fresh") === "1" ||
     String(url.searchParams.get("fresh") || "").toLowerCase() === "true";
   const bypassEdgeRead = wantsFresh && engineHint === "pocketbase";
+  const clientIfNoneMatch = request.headers?.get?.("If-None-Match") || "";
+
   const cacheKeyUrl = new URL(url.origin + "/api/leaderboard");
   cacheKeyUrl.searchParams.set("slug", slug);
   cacheKeyUrl.searchParams.set("engine", engineHint);
+  if (projection !== "full") {
+    cacheKeyUrl.searchParams.set("projection", projection);
+  }
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
   const cache = caches.default;
   if (!bypassEdgeRead) {
     const cached = await cache.match(cacheKey);
     if (cached) {
+      const cachedEtag = cached.headers.get("ETag") || "";
+      if (clientIfNoneMatch && cachedEtag && etagMatchesIfNoneMatch(clientIfNoneMatch, cachedEtag)) {
+        const notModHeaders = {
+          "X-Edge-Cache": "HIT",
+          "Server-Timing": "edge;desc=HIT",
+          ETag: cachedEtag,
+          "Cache-Control": cached.headers.get("Cache-Control") || "public, max-age=0, s-maxage=4, stale-while-revalidate=5",
+          Vary: "If-None-Match",
+          "Access-Control-Allow-Origin": "*"
+        };
+        const cachedRev = cached.headers.get("X-Tournament-Revision");
+        if (cachedRev !== null) notModHeaders["X-Tournament-Revision"] = cachedRev;
+        const cachedSource = cached.headers.get("X-Source-Engine");
+        if (cachedSource) notModHeaders["X-Source-Engine"] = cachedSource;
+        return buildNotModifiedResponse(notModHeaders);
+      }
+
       const hitHeaders = new Headers(cached.headers);
       hitHeaders.set("X-Edge-Cache", "HIT");
       hitHeaders.set("Server-Timing", "edge;desc=HIT");
@@ -167,33 +435,33 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
   const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || DEFAULT_RTDB_PATH).trim();
   const pbUrl = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL).trim();
 
-  let rawTournament = null;
+  let upstreamResult = null;
   let sourceEngine = engineHint;
 
   try {
     if (engineHint === "rtdb") {
       try {
-        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+        upstreamResult = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
       } catch (rtdbErr) {
-        rawTournament = await loadTournamentFromPocketBase(pbUrl, slug);
-        if (rawTournament) sourceEngine = "pocketbase";
+        upstreamResult = await loadTournamentFromPocketBase(pbUrl, slug, { projection });
+        if (upstreamResult) sourceEngine = "pocketbase";
         else throw rtdbErr;
       }
-      if (!rawTournament) {
-        rawTournament = await loadTournamentFromPocketBase(pbUrl, slug).catch(() => null);
-        if (rawTournament) sourceEngine = "pocketbase";
+      if (!upstreamResult) {
+        upstreamResult = await loadTournamentFromPocketBase(pbUrl, slug, { projection }).catch(() => null);
+        if (upstreamResult) sourceEngine = "pocketbase";
       }
     } else {
       try {
-        rawTournament = await loadTournamentFromPocketBase(pbUrl, slug);
+        upstreamResult = await loadTournamentFromPocketBase(pbUrl, slug, { projection });
       } catch (pbErr) {
-        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
-        if (rawTournament) sourceEngine = "rtdb";
+        upstreamResult = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+        if (upstreamResult) sourceEngine = "rtdb";
         else throw pbErr;
       }
-      if (!rawTournament) {
-        rawTournament = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug).catch(() => null);
-        if (rawTournament) sourceEngine = "rtdb";
+      if (!upstreamResult) {
+        upstreamResult = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug).catch(() => null);
+        if (upstreamResult) sourceEngine = "rtdb";
       }
     }
   } catch (err) {
@@ -204,6 +472,7 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
     );
   }
 
+  const rawTournament = upstreamResult?.data || null;
   if (!rawTournament) {
     const notFoundResp = jsonResponse(
       { ok: false, notFound: true, slug },
@@ -219,11 +488,36 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
     return notFoundResp;
   }
 
-  const sanitized = sanitizePublicTournamentPayload(rawTournament);
+  const sanitized = sanitizePublicTournamentPayload(rawTournament, projection);
+  const revision = Number(sanitized.revision || upstreamResult?.revision) || 0;
+  sanitized.rev = revision;
+  sanitized.revision = revision;
+
+  // Compute deterministic ETag excluding ephemeral timestamps (`cachedAt`, fallback `Date.now()`)
+  const canReuseUpstreamEtag =
+    sourceEngine === "pocketbase" &&
+    Boolean(upstreamResult?.etag) &&
+    upstreamResult?.projection === projection;
+  const etag = canReuseUpstreamEtag
+    ? upstreamResult.etag
+    : computeWeakEtag(`${slug}-${projection}`, {
+        schemaVersion: sanitized.schemaVersion,
+        storageLayout: sanitized.storageLayout,
+        revision,
+        projection,
+        settings: sanitized.settings,
+        flights: sanitized.flights,
+        matches: sanitized.matches,
+        updatedAt: Number(rawTournament.updatedAt) || 0
+      });
+
   const bodyPayload = {
     ok: true,
     slug,
     sourceEngine,
+    revision,
+    etag,
+    projection,
     cachedAt: Date.now(),
     tournament: sanitized
   };
@@ -236,33 +530,266 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
 
   const cacheableResponse = jsonResponse(bodyPayload, 200, {
     "Cache-Control": cacheControlHeader,
+    ETag: etag,
+    "X-Tournament-Revision": String(revision),
+    Vary: "If-None-Match",
     "X-Edge-Cache": "MISS",
-    "X-Source-Engine": sourceEngine
+    "X-Source-Engine": sourceEngine,
+    "Access-Control-Allow-Origin": "*"
   });
 
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(cacheKey, bypassEdgeRead ? cacheableResponse : cacheableResponse.clone()));
   }
 
+  if (clientIfNoneMatch && etagMatchesIfNoneMatch(clientIfNoneMatch, etag)) {
+    return buildNotModifiedResponse({
+      "Cache-Control": bypassEdgeRead ? "no-store" : cacheControlHeader,
+      ETag: etag,
+      "X-Tournament-Revision": String(revision),
+      Vary: "If-None-Match",
+      "X-Edge-Cache": bypassEdgeRead ? "BYPASS" : "MISS",
+      "X-Source-Engine": sourceEngine
+    });
+  }
+
   if (bypassEdgeRead) {
     return jsonResponse(bodyPayload, 200, {
       "Cache-Control": "no-store",
+      ETag: etag,
+      "X-Tournament-Revision": String(revision),
+      Vary: "If-None-Match",
       "X-Edge-Cache": "BYPASS",
-      "X-Source-Engine": sourceEngine
+      "X-Source-Engine": sourceEngine,
+      "Access-Control-Allow-Origin": "*"
     });
   }
   return cacheableResponse;
 }
 
-async function handlePortalIndexRequest(request, env, ctx, url) {
+async function handleScorecardRequest(request, env, ctx, url) {
+  const slug = sanitizeSlug(url.searchParams.get("slug"));
+  const entityId = String(url.searchParams.get("id") || url.searchParams.get("entityId") || "").trim();
+  const entityType = normalizeScorecardType(url.searchParams.get("type"));
+  if (!slug || !entityId) {
+    return jsonResponse({ ok: false, error: "INVALID_PARAMS" }, 400, { "Cache-Control": "no-store" });
+  }
+
   const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
   const engineHint = rawEngineParam === "rtdb" || rawEngineParam === "realtime" ? "rtdb" : "pocketbase";
-  const cacheKeyUrl = new URL(url.origin + "/api/portal-index");
+  const clientIfNoneMatch = request.headers?.get?.("If-None-Match") || "";
+
+  const cacheKeyUrl = new URL(url.origin + "/api/scorecard");
+  cacheKeyUrl.searchParams.set("slug", slug);
+  cacheKeyUrl.searchParams.set("id", entityId);
+  cacheKeyUrl.searchParams.set("type", entityType || "auto");
   cacheKeyUrl.searchParams.set("engine", engineHint);
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
+
   const cache = caches.default;
   const cached = await cache.match(cacheKey);
   if (cached) {
+    const cachedEtag = cached.headers.get("ETag") || "";
+    if (clientIfNoneMatch && cachedEtag && etagMatchesIfNoneMatch(clientIfNoneMatch, cachedEtag)) {
+      const notModHeaders = {
+        "X-Edge-Cache": "HIT",
+        "Server-Timing": "edge;desc=HIT",
+        ETag: cachedEtag,
+        "Cache-Control": cached.headers.get("Cache-Control") || "public, max-age=0, s-maxage=4, stale-while-revalidate=5",
+        Vary: "If-None-Match",
+        "Access-Control-Allow-Origin": "*"
+      };
+      const cachedRev = cached.headers.get("X-Tournament-Revision");
+      if (cachedRev !== null) notModHeaders["X-Tournament-Revision"] = cachedRev;
+      const cachedSourceEngine = cached.headers.get("X-Source-Engine");
+      if (cachedSourceEngine) notModHeaders["X-Source-Engine"] = cachedSourceEngine;
+      return buildNotModifiedResponse(notModHeaders);
+    }
+    const hitHeaders = new Headers(cached.headers);
+    hitHeaders.set("X-Edge-Cache", "HIT");
+    hitHeaders.set("Server-Timing", "edge;desc=HIT");
+    return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+  }
+
+  const pbUrl = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL).trim();
+  const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL).trim();
+  const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || DEFAULT_RTDB_PATH).trim();
+
+  const extractFromRtdb = async () => {
+    const rtdbRes = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, slug);
+    const raw = rtdbRes?.data;
+    if (!raw) return { notFound: true };
+    const sanitized = sanitizePublicTournamentPayload(raw, "full");
+    const tryOrder = entityType ? [entityType] : ["flight", "match"];
+    for (const t of tryOrder) {
+      const bucket = t === "match" ? sanitized.matches : sanitized.flights;
+      if (bucket && bucket[entityId]) {
+        const entity = bucket[entityId];
+        return {
+          entityType: t,
+          entityId,
+          data: entity,
+          revision: sanitized.revision || 0,
+          etag: "",
+          hiddenByPrivacy: Boolean(t === "match" && entity.hiddenByPrivacy)
+        };
+      }
+    }
+    return { notFound: true };
+  };
+
+  let result = null;
+  let sourceEngine = engineHint;
+  try {
+    if (engineHint === "rtdb") {
+      try {
+        result = await extractFromRtdb();
+      } catch (rtdbErr) {
+        result = await loadScorecardFromPocketBase(pbUrl, slug, entityId, entityType);
+        if (result && !result.notFound) sourceEngine = "pocketbase";
+        else throw rtdbErr;
+      }
+      if (!result || result.notFound) {
+        const pbAlt = await loadScorecardFromPocketBase(pbUrl, slug, entityId, entityType).catch(() => null);
+        if (pbAlt && !pbAlt.notFound) {
+          result = pbAlt;
+          sourceEngine = "pocketbase";
+        }
+      }
+    } else {
+      try {
+        result = await loadScorecardFromPocketBase(pbUrl, slug, entityId, entityType);
+      } catch (pbErr) {
+        result = await extractFromRtdb();
+        if (result && !result.notFound) sourceEngine = "rtdb";
+        else throw pbErr;
+      }
+      if (!result || result.notFound) {
+        const rtdbAlt = await extractFromRtdb().catch(() => null);
+        if (rtdbAlt && !rtdbAlt.notFound) {
+          result = rtdbAlt;
+          sourceEngine = "rtdb";
+        }
+      }
+    }
+  } catch (err) {
+    return jsonResponse(
+      { ok: false, error: err?.message || "UPSTREAM_ERROR" },
+      502,
+      { "Cache-Control": "no-store" }
+    );
+  }
+
+  if (!result || result.notFound) {
+    return jsonResponse(
+      { ok: false, notFound: true, slug, entityId },
+      404,
+      { "Cache-Control": "public, max-age=3, s-maxage=8", "X-Edge-Cache": "MISS" }
+    );
+  }
+
+  if (result.hiddenByPrivacy) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "DAY_HIDDEN",
+        hiddenByPrivacy: true,
+        slug,
+        entityType: result.entityType || "match",
+        entityId,
+        data: redactMatchForPrivacy(result.data || { id: entityId })
+      },
+      403,
+      { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" }
+    );
+  }
+
+  const cleanEntity = { ...result.data };
+  delete cleanEntity.pin;
+  delete cleanEntity.pinHash;
+
+  const revision = Number(result.revision) || 0;
+  const etag = result.etag || computeWeakEtag(`${slug}-${entityId}`, {
+    entityType: result.entityType,
+    revision,
+    data: cleanEntity
+  });
+
+  const isPb = sourceEngine === "pocketbase";
+  const cacheControlHeader = isPb
+    ? `public, max-age=${PB_BROWSER_MAX_AGE_SECONDS}, s-maxage=${PB_EDGE_TTL_SECONDS}, stale-while-revalidate=${PB_EDGE_SWR_SECONDS}`
+    : `public, max-age=${RTDB_BROWSER_MAX_AGE_SECONDS}, s-maxage=${RTDB_EDGE_TTL_SECONDS}, stale-while-revalidate=${RTDB_EDGE_SWR_SECONDS}`;
+
+  const bodyPayload = {
+    ok: true,
+    slug,
+    sourceEngine,
+    entityType: result.entityType,
+    entityId: result.entityId || entityId,
+    revision,
+    etag,
+    cachedAt: Date.now(),
+    data: cleanEntity
+  };
+
+  const response = jsonResponse(bodyPayload, 200, {
+    "Cache-Control": cacheControlHeader,
+    ETag: etag,
+    "X-Tournament-Revision": String(revision),
+    Vary: "If-None-Match",
+    "X-Edge-Cache": "MISS",
+    "X-Source-Engine": sourceEngine,
+    "Access-Control-Allow-Origin": "*"
+  });
+
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  }
+
+  if (clientIfNoneMatch && etagMatchesIfNoneMatch(clientIfNoneMatch, etag)) {
+    return buildNotModifiedResponse({
+      "Cache-Control": cacheControlHeader,
+      ETag: etag,
+      "X-Tournament-Revision": String(revision),
+      Vary: "If-None-Match",
+      "X-Edge-Cache": "MISS",
+      "X-Source-Engine": sourceEngine
+    });
+  }
+
+  return response;
+}
+
+async function handlePortalIndexRequest(request, env, ctx, url) {
+  const rawEngineParam = String(url.searchParams.get("engine") || "").trim().toLowerCase();
+  const engineHint = rawEngineParam === "rtdb" || rawEngineParam === "realtime" ? "rtdb" : "pocketbase";
+  const hasExplicitPage = url.searchParams.has("page") && String(url.searchParams.get("page") || "").trim() !== "";
+  const hasExplicitPerPage = url.searchParams.has("perPage") && String(url.searchParams.get("perPage") || "").trim() !== "";
+  const page = hasExplicitPage ? Math.max(1, parseInt(url.searchParams.get("page"), 10) || 1) : 1;
+  const defaultPerPage = hasExplicitPage ? 24 : 200;
+  const rawPerPage = hasExplicitPerPage ? parseInt(url.searchParams.get("perPage"), 10) : defaultPerPage;
+  const perPage = Math.min(200, Math.max(1, Number.isFinite(rawPerPage) ? rawPerPage : defaultPerPage));
+  const clientIfNoneMatch = request.headers?.get?.("If-None-Match") || "";
+
+  const cacheKeyUrl = new URL(url.origin + "/api/portal-index");
+  cacheKeyUrl.searchParams.set("engine", engineHint);
+  cacheKeyUrl.searchParams.set("page", String(page));
+  cacheKeyUrl.searchParams.set("perPage", String(perPage));
+  const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
+
+  const cache = caches.default;
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    const cachedEtag = cached.headers.get("ETag") || "";
+    if (clientIfNoneMatch && cachedEtag && etagMatchesIfNoneMatch(clientIfNoneMatch, cachedEtag)) {
+      return buildNotModifiedResponse({
+        "X-Edge-Cache": "HIT",
+        ETag: cachedEtag,
+        "Cache-Control": cached.headers.get("Cache-Control") || "public, max-age=0, s-maxage=10, stale-while-revalidate=20",
+        Vary: "If-None-Match",
+        "X-Source-Engine": cached.headers.get("X-Source-Engine") || engineHint
+      });
+    }
     const h = new Headers(cached.headers);
     h.set("X-Edge-Cache", "HIT");
     return new Response(cached.body, { status: cached.status, headers: h });
@@ -274,6 +801,7 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
 
   let rawData = null;
   let sourceEngine = engineHint;
+  const pbPageOpts = { page, perPage, hasExplicitPage, hasExplicitPerPage };
 
   // Ưu tiên đọc từ PocketBase (chính), tự động fallback sang RTDB dự phòng (hoặc ngược lại khi ?engine=rtdb)
   if (engineHint === "rtdb") {
@@ -282,13 +810,13 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
     } catch (e) {}
     if (!rawData && pbUrl) {
       try {
-        rawData = await loadPortalIndexFromPocketBase(pbUrl);
+        rawData = await loadPortalIndexFromPocketBase(pbUrl, pbPageOpts);
         if (rawData) sourceEngine = "pocketbase";
       } catch (e) {}
     }
   } else {
     try {
-      rawData = await loadPortalIndexFromPocketBase(pbUrl);
+      rawData = await loadPortalIndexFromPocketBase(pbUrl, pbPageOpts);
     } catch (e) {}
     if (!rawData && rtdbUrl) {
       try {
@@ -298,9 +826,41 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
     }
   }
 
-  const items = Array.isArray(rawData?.items)
-    ? rawData.items.filter((it) => it && it.isPublicOnPortal === true)
-    : [];
+  const rawList = Array.isArray(rawData?.items)
+    ? rawData.items
+    : rawData?.items && typeof rawData.items === "object"
+      ? Object.values(rawData.items)
+      : [];
+
+  const projectedPublic = rawList
+    .map((it) => projectPortalIndexItem(it))
+    .filter((it) => it && it.isPublicOnPortal === true);
+
+  let items;
+  let totalItems;
+  let totalPages;
+  let hasMore;
+
+  if (rawData?.paginatedByUpstream) {
+    items = projectedPublic;
+    totalItems = Number(rawData.totalItems) || items.length;
+    totalPages = Number(rawData.totalPages) || Math.max(1, Math.ceil(totalItems / perPage));
+    hasMore = typeof rawData.hasMore === "boolean" ? rawData.hasMore : page < totalPages;
+  } else {
+    projectedPublic.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    totalItems = projectedPublic.length;
+    totalPages = Math.max(1, Math.ceil(totalItems / perPage));
+    hasMore = page < totalPages;
+    const startIdx = (page - 1) * perPage;
+    items = projectedPublic.slice(startIdx, startIdx + perPage);
+  }
+
+  const etag = computeWeakEtag(`portal-${page}-${perPage}`, {
+    page,
+    perPage,
+    totalItems,
+    items
+  });
 
   const portalCacheControl =
     sourceEngine === "pocketbase"
@@ -308,17 +868,42 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
       : "public, max-age=10, s-maxage=25, stale-while-revalidate=60";
 
   const response = jsonResponse(
-    { ok: true, sourceEngine, items, cachedAt: Date.now() },
+    {
+      ok: true,
+      sourceEngine,
+      items,
+      page,
+      perPage,
+      totalItems,
+      totalPages,
+      hasMore,
+      etag,
+      cachedAt: Date.now()
+    },
     200,
     {
       "Cache-Control": portalCacheControl,
+      ETag: etag,
+      Vary: "If-None-Match",
       "X-Edge-Cache": "MISS",
-      "X-Source-Engine": sourceEngine
+      "X-Source-Engine": sourceEngine,
+      "Access-Control-Allow-Origin": "*"
     }
   );
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(cacheKey, response.clone()));
   }
+
+  if (clientIfNoneMatch && etagMatchesIfNoneMatch(clientIfNoneMatch, etag)) {
+    return buildNotModifiedResponse({
+      "Cache-Control": portalCacheControl,
+      ETag: etag,
+      Vary: "If-None-Match",
+      "X-Edge-Cache": "MISS",
+      "X-Source-Engine": sourceEngine
+    });
+  }
+
   return response;
 }
 
@@ -342,6 +927,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/api/leaderboard") {
       return handleLeaderboardRequest(request, env, ctx, url);
+    }
+    if (url.pathname === "/api/scorecard") {
+      return handleScorecardRequest(request, env, ctx, url);
     }
     if (url.pathname === "/api/portal-index") {
       return handlePortalIndexRequest(request, env, ctx, url);

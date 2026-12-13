@@ -75,16 +75,273 @@ function readJsonField(record, fieldName, fallback) {
   }
 }
 
+const SETTINGS_LEADERBOARD_STRIP_KEYS = [
+  "auditLog",
+  "auditLogs",
+  "backups",
+  "backupHistory",
+  "importDraft",
+  "importDrafts",
+  "excelImportDraft",
+  "rawImport",
+  "rawImportRows",
+  "draftRoster",
+  "setupDraft",
+  "caddieNotes",
+  "internalNotes",
+  "internalSync",
+  "syncDebug",
+  "debugState",
+  "migrationLog",
+  "snapshots"
+];
+
+const SETTINGS_TV_STRIP_KEYS = [
+  "caddieScoringMode",
+  "autoLockEnabled",
+  "autoLockDelaySeconds",
+  "resultStatusReason",
+  "resultStatusUpdatedBy"
+];
+
+const ENTITY_LEADERBOARD_STRIP_KEYS = [
+  "pin",
+  "pinHash",
+  "caddieNote",
+  "caddieNotes",
+  "notes",
+  "internalNote",
+  "syncMeta",
+  "internalSync",
+  "auditLog",
+  "history",
+  "draftScores"
+];
+
+const ENTITY_TV_STRIP_KEYS = [
+  "adminUnlockedOverride",
+  "startHoleExplicit"
+];
+
 /**
- * Lọc bỏ `adminPin` khỏi `settings` trước khi trả ra public / mirror.
+ * Chuẩn hóa tên projection công khai: "full" | "leaderboard" | "tv".
+ */
+function normalizeProjection(rawProjection) {
+  const val = String(rawProjection || "").trim().toLowerCase();
+  if (val === "leaderboard" || val === "tv") return val;
+  return "full";
+}
+
+/**
+ * Băm nhanh chuỗi sang 16 ký tự hex ổn định (dùng $security.sha256 trong PocketBase,
+ * fallback FNV-1a kép khi chạy unit test Node.js).
+ */
+function hashStringShort(input) {
+  const str = String(input || "");
+  if (typeof $security !== "undefined" && $security && typeof $security.sha256 === "function") {
+    try {
+      return String($security.sha256(str)).slice(0, 16);
+    } catch (_) {}
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + ((i & 0xff) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+/**
+ * Chuẩn hóa 1 token ETag về phần chuỗi bên trong dấu ngoặc kép (hỗ trợ so sánh yếu RFC 7232).
+ */
+function stripWeakPrefix(tag) {
+  const trimmed = String(tag || "").trim();
+  if (trimmed.startsWith("W/") || trimmed.startsWith("w/")) {
+    return trimmed.slice(2).trim();
+  }
+  return trimmed;
+}
+
+/**
+ * Kiểm tra header `If-None-Match` (hỗ trợ danh sách phân tách dấu phẩy, `*`, weak/strong ETag).
+ */
+function etagMatchesIfNoneMatch(ifNoneMatchHeader, etag) {
+  const raw = String(ifNoneMatchHeader || "").trim();
+  const target = stripWeakPrefix(etag);
+  if (!raw || !target) return false;
+  if (raw === "*") return true;
+  const parts = raw.split(",");
+  for (let i = 0; i < parts.length; i++) {
+    const candidate = stripWeakPrefix(parts[i]);
+    if (candidate === "*" || (candidate && candidate === target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Đọc header request an toàn trong PocketBase JSVM v0.40.6.
+ */
+function getRequestHeader(e, headerName) {
+  if (!e) return "";
+  try {
+    if (e.request && e.request.header && typeof e.request.header.get === "function") {
+      const val = e.request.header.get(headerName);
+      if (val) return String(val);
+    }
+  } catch (_) {}
+  try {
+    const info = typeof e.requestInfo === "function" ? e.requestInfo() : null;
+    const headers = info && info.headers ? info.headers : null;
+    if (headers) {
+      const lower = String(headerName || "").toLowerCase();
+      const under = lower.replace(/-/g, "_");
+      const val = headers[under] || headers[lower] || headers[headerName];
+      if (val) return String(val);
+    }
+  } catch (_) {}
+  return "";
+}
+
+/**
+ * Ghi header response an toàn trong PocketBase JSVM v0.40.6.
+ */
+function setResponseHeader(e, name, value) {
+  if (!e || !e.response) return;
+  try {
+    const hdr = typeof e.response.header === "function" ? e.response.header() : e.response.header;
+    if (hdr && typeof hdr.set === "function") {
+      hdr.set(String(name), String(value));
+    }
+  } catch (_) {}
+}
+
+/**
+ * Lọc bỏ `adminPin` và mọi trường PIN nhạy cảm khỏi `settings` trước khi trả ra public / mirror.
  */
 function sanitizeSettingsForPublic(settings) {
   const src = settings && typeof settings === "object" ? settings : {};
   const copy = Object.assign({}, src);
   const hasAdminPin = Boolean(copy.adminPin || copy.hasAdminPin);
   delete copy.adminPin;
+  delete copy.pin;
+  delete copy.pinHash;
+  delete copy.privatePins;
+  delete copy.pinClaims;
   copy.hasAdminPin = hasAdminPin;
   return copy;
+}
+
+/**
+ * Kiểm tra xem Match Play Ngày 2/3 có phải đang ẩn công khai hay không.
+ */
+function shouldHideMatchPlayLaterDays(settings, opts) {
+  if (opts && opts.includePrivateDays === true) return false;
+  if (!settings || typeof settings !== "object") return false;
+  const fmt = String(settings.formatType || "").trim().toLowerCase();
+  if (fmt.startsWith("stroke_")) return false;
+  return Boolean(settings.multiDayMatchPlay && !settings.showDay2Public);
+}
+
+/**
+ * Che kín thông tin cặp đấu & điểm của trận Match Play Ngày 2/3 đang ẩn công khai.
+ */
+function redactMatchForPrivacy(match) {
+  if (!match || typeof match !== "object") return match;
+  const copy = Object.assign({}, match);
+  delete copy.pin;
+  delete copy.pinHash;
+  copy.teamAPlayers = [];
+  copy.teamBPlayers = [];
+  copy.holes = {};
+  copy.scores = {};
+  copy.startingUp = 0;
+  copy.hiddenByPrivacy = true;
+  return copy;
+}
+
+/**
+ * Lọc projection cho `settings` (giữ 100% trường cần render Leaderboard/TV).
+ */
+function projectSettingsForPublic(settings, projection) {
+  const clean = sanitizeSettingsForPublic(settings);
+  const proj = normalizeProjection(projection);
+  if (proj === "full") return clean;
+
+  for (let i = 0; i < SETTINGS_LEADERBOARD_STRIP_KEYS.length; i++) {
+    delete clean[SETTINGS_LEADERBOARD_STRIP_KEYS[i]];
+  }
+  if (proj === "tv") {
+    for (let i = 0; i < SETTINGS_TV_STRIP_KEYS.length; i++) {
+      delete clean[SETTINGS_TV_STRIP_KEYS[i]];
+    }
+  }
+  return clean;
+}
+
+/**
+ * Lọc projection cho 1 flight công khai (giữ nguyên `scores` & `players` để tính điểm chuẩn).
+ */
+function projectFlightForPublic(flight, projection) {
+  if (!flight || typeof flight !== "object") return flight;
+  const copy = Object.assign({}, flight);
+  delete copy.pin;
+  delete copy.pinHash;
+  const proj = normalizeProjection(projection);
+  if (proj === "full") return copy;
+
+  for (let i = 0; i < ENTITY_LEADERBOARD_STRIP_KEYS.length; i++) {
+    delete copy[ENTITY_LEADERBOARD_STRIP_KEYS[i]];
+  }
+  if (proj === "tv") {
+    for (let i = 0; i < ENTITY_TV_STRIP_KEYS.length; i++) {
+      delete copy[ENTITY_TV_STRIP_KEYS[i]];
+    }
+  }
+  return copy;
+}
+
+/**
+ * Lọc projection + privacy cho 1 match công khai.
+ */
+function projectMatchForPublic(match, projection, hideLaterDays) {
+  if (!match || typeof match !== "object") return match;
+  let copy = Object.assign({}, match);
+  delete copy.pin;
+  delete copy.pinHash;
+  if (hideLaterDays && Number(copy.day || 1) >= 2) {
+    copy = redactMatchForPrivacy(copy);
+  }
+  const proj = normalizeProjection(projection);
+  if (proj === "full") return copy;
+
+  for (let i = 0; i < ENTITY_LEADERBOARD_STRIP_KEYS.length; i++) {
+    delete copy[ENTITY_LEADERBOARD_STRIP_KEYS[i]];
+  }
+  if (proj === "tv") {
+    for (let i = 0; i < ENTITY_TV_STRIP_KEYS.length; i++) {
+      delete copy[ENTITY_TV_STRIP_KEYS[i]];
+    }
+  }
+  return copy;
+}
+
+/**
+ * Kiểm tra xem `authRecord` có phải là Admin hợp lệ của giải đấu hay không.
+ */
+function isAuthorizedTournamentAdmin(app, authRecord, rawSlug) {
+  if (!authRecord || !app) return false;
+  try {
+    const actor = resolveActor(app, authRecord, rawSlug);
+    return Boolean(actor && actor.isAdmin);
+  } catch (_) {
+    return false;
+  }
 }
 
 /**
@@ -351,39 +608,235 @@ function serializeMatchRecord(rec) {
 }
 
 /**
- * Đóng gói payload công khai `sharded_v2` cho 1 giải đấu (dùng bởi `/api/dgl/public/{slug}` & mirror).
+ * Trích xuất nhanh danh sách object/record từ mảng hoặc map `{ [id]: item }`.
  */
-function buildPublicTournamentPayload(app, tournamentRecord) {
-  const tid = tournamentRecord.id;
-  const settings = sanitizeSettingsForPublic(readJsonField(tournamentRecord, "settings", {}));
+function toEntityList(collection) {
+  if (!collection) return [];
+  if (Array.isArray(collection)) return collection;
+  if (typeof collection === "object") {
+    const keys = Object.keys(collection);
+    const out = [];
+    for (let i = 0; i < keys.length; i++) {
+      if (collection[keys[i]]) out.push(collection[keys[i]]);
+    }
+    return out;
+  }
+  return [];
+}
 
-  const flightRecords = app.findRecordsByFilter(
-    "flights",
-    "tournament = {:tid}",
-    "order,flightNumber",
-    500,
-    0,
-    { tid: tid }
-  );
+/**
+ * Đọc trường số nguyên / thực / chuỗi an toàn cho cả PocketBase Record lẫn plain JS object.
+ */
+function readRecInt(obj, field) {
+  if (!obj) return 0;
+  if (typeof obj.getInt === "function") return Number(obj.getInt(field)) || 0;
+  return Number(obj[field]) || 0;
+}
+
+function readRecFloat(obj, field) {
+  if (!obj) return 0;
+  if (typeof obj.getFloat === "function") return Number(obj.getFloat(field)) || 0;
+  return Number(obj[field]) || 0;
+}
+
+function readRecString(obj, field) {
+  if (!obj) return "";
+  if (typeof obj.getString === "function") return String(obj.getString(field) || "");
+  return obj[field] !== undefined && obj[field] !== null ? String(obj[field]) : "";
+}
+
+/**
+ * Tính ETag yếu ổn định cho payload giải đấu công khai.
+ */
+function computePublicTournamentEtag(tourn, flights, matches, projection, includePrivateDays) {
+  const proj = normalizeProjection(projection);
+  const slug = sanitizeSlug(readRecString(tourn, "slug")) || "t";
+  const tournRev = readRecInt(tourn, "rev");
+  const tournUpdated = readRecString(tourn, "updated") || String(readRecFloat(tourn, "updatedAt"));
+
+  const settings =
+    tourn && typeof tourn.getString === "function"
+      ? readJsonField(tourn, "settings", {})
+      : tourn && tourn.settings && typeof tourn.settings === "object"
+        ? tourn.settings
+        : {};
+  const showDay2Public = settings && settings.showDay2Public ? "1" : "0";
+  const multiDay = settings && settings.multiDayMatchPlay ? "1" : "0";
+  const privFlag = includePrivateDays ? "1" : "0";
+
+  const summarizeEntities = (list, idField) => {
+    const arr = toEntityList(list);
+    let maxRev = 0;
+    let sumRev = 0;
+    let maxUpdated = 0;
+    const parts = [];
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      if (!item) continue;
+      const eid = readRecString(item, idField) || readRecString(item, "id") || String(i);
+      const rev = readRecInt(item, "rev");
+      const upd = readRecFloat(item, "updatedAt");
+      if (rev > maxRev) maxRev = rev;
+      sumRev += rev;
+      if (upd > maxUpdated) maxUpdated = upd;
+      parts.push(`${eid}:${rev}:${upd}`);
+    }
+    parts.sort();
+    return `${arr.length}|${maxRev}|${sumRev}|${maxUpdated}|${parts.join(",")}`;
+  };
+
+  const flightSig = summarizeEntities(flights, "flight_id");
+  const matchSig = summarizeEntities(matches, "match_id");
+
+  const seed = [
+    "dgl_pub_v1",
+    slug,
+    String(tournRev),
+    tournUpdated,
+    multiDay,
+    showDay2Public,
+    privFlag,
+    proj,
+    flightSig,
+    matchSig
+  ].join("#");
+
+  return `W/"${slug}-${hashStringShort(seed)}"`;
+}
+
+/**
+ * Tính ETag yếu ổn định cho 1 phiếu điểm đơn lẻ (`/api/dgl/public/{slug}/scorecard/{entityId}`).
+ */
+function computeScorecardEtag(slug, entityType, entity, tournRev, hiddenByPrivacy) {
+  const cleanSlug = sanitizeSlug(slug) || "t";
+  const eid = readRecString(entity, entityType === "match" ? "match_id" : "flight_id") || readRecString(entity, "id") || "e";
+  const rev = readRecInt(entity, "rev");
+  const upd = readRecFloat(entity, "updatedAt");
+  const seed = [
+    "dgl_sc_v1",
+    cleanSlug,
+    String(entityType || "flight"),
+    eid,
+    String(tournRev || 0),
+    String(rev),
+    String(upd),
+    hiddenByPrivacy ? "1" : "0"
+  ].join("#");
+  return `W/"${cleanSlug}-${eid}-${hashStringShort(seed)}"`;
+}
+
+/**
+ * Tính ETag yếu ổn định cho trang danh mục Portal Index.
+ */
+function computePortalIndexEtag(items, page, perPage, totalItems) {
+  const arr = Array.isArray(items) ? items : [];
+  const safePage = Number(page) || 1;
+  const safePerPage = Number(perPage) || arr.length || 24;
+  const total = typeof totalItems === "number" && !isNaN(totalItems) ? totalItems : arr.length;
+  const parts = [];
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i];
+    if (!it) continue;
+    parts.push(
+      [
+        String(it.slug || ""),
+        String(Number(it.updatedAt) || 0),
+        it.isPublicOnPortal ? "1" : "0",
+        String(it.status || ""),
+        String(it.name || ""),
+        String(it.bannerThumbUrl || "")
+      ].join(":")
+    );
+  }
+  const seed = `dgl_portal_v1#${safePage}#${safePerPage}#${total}#${parts.join("|")}`;
+  return `W/"portal-${safePage}-${safePerPage}-${hashStringShort(seed)}"`;
+}
+
+/**
+ * Chiếu 1 bản ghi `tournaments` sang mục Portal Index gọn nhẹ (chuẩn P1.8).
+ */
+function projectPortalIndexRecord(rec) {
+  const settings = sanitizeSettingsForPublic(readJsonField(rec, "settings", {}));
+  const meta = readJsonField(rec, "meta", {});
+  const updatedAt = Number(rec.getFloat("updatedAt")) || 0;
+  const primaryCombo = String(meta.courseCombo || settings.courseCombo || "AB");
+  return {
+    slug: rec.getString("slug"),
+    pbId: rec.id,
+    name: String(meta.name || settings.name || settings.tournamentName || rec.getString("slug")),
+    subtitle: String(meta.subtitle || settings.subtitle || "Dragon Golf Links"),
+    startDate: String(meta.startDate || settings.startDate || ""),
+    endDate: String(meta.endDate || settings.endDate || ""),
+    dateRangeText: String(meta.dateRangeText || settings.dateRangeText || ""),
+    formatType: String(meta.formatType || settings.formatType || "stroke_net"),
+    courseCombo: primaryCombo,
+    activeCourseCombos: Array.isArray(meta.activeCourseCombos)
+      ? meta.activeCourseCombos
+      : Array.isArray(settings.activeCourseCombos)
+        ? settings.activeCourseCombos
+        : [primaryCombo],
+    bannerThumbUrl: String(meta.bannerThumbUrl || settings.bannerThumbUrl || ""),
+    isPublicOnPortal: rec.getBool("isPublicOnPortal"),
+    status: String(meta.status || settings.resultStatus || "active"),
+    createdAt: Number(meta.createdAt) || updatedAt,
+    updatedAt: updatedAt
+  };
+}
+
+/**
+ * Đóng gói payload công khai `sharded_v2` cho 1 giải đấu (dùng bởi `/api/dgl/public/{slug}` & mirror).
+ * Hỗ trợ cả chữ ký `(app, tournamentRecord, opts)` lẫn `(tournamentRecord, opts)`.
+ */
+function buildPublicTournamentPayload(appOrTournament, tournamentOrOpts, maybeOpts) {
+  let app = appOrTournament;
+  let tournamentRecord = tournamentOrOpts;
+  let opts = maybeOpts && typeof maybeOpts === "object" ? maybeOpts : {};
+
+  if (appOrTournament && typeof appOrTournament.findRecordsByFilter !== "function") {
+    tournamentRecord = appOrTournament;
+    opts = tournamentOrOpts && typeof tournamentOrOpts === "object" ? tournamentOrOpts : {};
+    app = typeof $app !== "undefined" ? $app : null;
+  }
+
+  const projection = normalizeProjection(opts.projection);
+  const tid = tournamentRecord.id;
+  const rawSettings = readJsonField(tournamentRecord, "settings", {});
+  const settings = projectSettingsForPublic(rawSettings, projection);
+  const hideLaterDays = shouldHideMatchPlayLaterDays(rawSettings, opts);
+  const tournRev = Number(tournamentRecord.getInt("rev")) || 0;
+
+  const flightRecords = app
+    ? app.findRecordsByFilter(
+        "flights",
+        "tournament = {:tid}",
+        "order,flightNumber",
+        500,
+        0,
+        { tid: tid }
+      )
+    : [];
   const flightsMap = {};
-  let maxUpdated = Number(tournamentRecord.getFloat("updatedAt")) || 0;
+  const tournUpdatedAt = Number(tournamentRecord.getFloat("updatedAt")) || 0;
+  let maxUpdated = tournUpdatedAt;
   for (let i = 0; i < flightRecords.length; i++) {
-    const fl = serializeFlightRecord(flightRecords[i]);
+    const fl = projectFlightForPublic(serializeFlightRecord(flightRecords[i]), projection);
     flightsMap[fl.id] = fl;
     if (fl.updatedAt > maxUpdated) maxUpdated = fl.updatedAt;
   }
 
-  const matchRecords = app.findRecordsByFilter(
-    "matches",
-    "tournament = {:tid}",
-    "order,matchNumber",
-    500,
-    0,
-    { tid: tid }
-  );
+  const matchRecords = app
+    ? app.findRecordsByFilter(
+        "matches",
+        "tournament = {:tid}",
+        "order,matchNumber",
+        500,
+        0,
+        { tid: tid }
+      )
+    : [];
   const matchesMap = {};
   for (let i = 0; i < matchRecords.length; i++) {
-    const m = serializeMatchRecord(matchRecords[i]);
+    const m = projectMatchForPublic(serializeMatchRecord(matchRecords[i]), projection, hideLaterDays);
     matchesMap[m.id] = m;
     if (m.updatedAt > maxUpdated) maxUpdated = m.updatedAt;
   }
@@ -393,10 +846,88 @@ function buildPublicTournamentPayload(app, tournamentRecord) {
     slug: tournamentRecord.getString("slug"),
     schemaVersion: Number(tournamentRecord.getInt("schemaVersion")) || 6,
     storageLayout: tournamentRecord.getString("storageLayout") || "sharded_v2",
+    rev: tournRev,
+    revision: tournRev,
+    projection: projection,
     settings: settings,
     flights: flightsMap,
     matches: matchesMap,
+    tournamentUpdatedAt: tournUpdatedAt,
     updatedAt: maxUpdated || Date.now()
+  };
+}
+
+/**
+ * Đóng gói chi tiết 1 phiếu điểm đơn lẻ (flight hoặc match) cho endpoint on-demand.
+ * Luôn tôn trọng quy tắc ẩn Match Play Ngày 2/3 cho người xem công khai.
+ * Hỗ trợ cả `(app, tourn, entityType, entityId, opts)` lẫn `(tourn, entityType, entityId, opts)`.
+ */
+function buildSingleScorecardDetailPayload(appOrTourn, tournOrType, typeOrId, idOrOpts, maybeOpts) {
+  let app = appOrTourn;
+  let tourn = tournOrType;
+  let entityType = typeOrId;
+  let entityId = idOrOpts;
+  let opts = maybeOpts && typeof maybeOpts === "object" ? maybeOpts : {};
+
+  if (appOrTourn && typeof appOrTourn.findFirstRecordByFilter !== "function") {
+    tourn = appOrTourn;
+    entityType = tournOrType;
+    entityId = typeOrId;
+    opts = idOrOpts && typeof idOrOpts === "object" ? idOrOpts : {};
+    app = typeof $app !== "undefined" ? $app : null;
+  }
+
+  const cleanId = String(entityId || "").trim();
+  if (!app || !tourn || !cleanId) return null;
+
+  const slug = tourn.getString("slug");
+  const rawSettings = readJsonField(tourn, "settings", {});
+  const hideLaterDays = shouldHideMatchPlayLaterDays(rawSettings, opts);
+  const tournRev = Number(tourn.getInt("rev")) || 0;
+  const rawType = String(entityType || "").trim().toLowerCase();
+
+  let resolvedType = rawType === "match" || rawType === "flight" ? rawType : "";
+  let rec = null;
+
+  if (resolvedType) {
+    rec = findEntityRecord(app, resolvedType, tourn.id, cleanId);
+  } else {
+    const preferMatch = !String(rawSettings.formatType || "").toLowerCase().startsWith("stroke_");
+    const order = preferMatch ? ["match", "flight"] : ["flight", "match"];
+    for (let i = 0; i < order.length; i++) {
+      const candidate = findEntityRecord(app, order[i], tourn.id, cleanId);
+      if (candidate) {
+        resolvedType = order[i];
+        rec = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!rec || !resolvedType) return null;
+
+  let entity = resolvedType === "match" ? serializeMatchRecord(rec) : serializeFlightRecord(rec);
+  delete entity.pin;
+  delete entity.pinHash;
+
+  let hiddenByPrivacy = false;
+  if (resolvedType === "match" && hideLaterDays && Number(entity.day || 1) >= 2) {
+    entity = redactMatchForPrivacy(entity);
+    hiddenByPrivacy = true;
+  }
+
+  const etag = computeScorecardEtag(slug, resolvedType, entity, tournRev, hiddenByPrivacy);
+  return {
+    slug: slug,
+    entityType: resolvedType,
+    entityId: entity.id || cleanId,
+    hiddenByPrivacy: hiddenByPrivacy,
+    rev: Number(entity.rev) || 0,
+    tournamentRev: tournRev,
+    revision: tournRev,
+    updatedAt: Number(entity.updatedAt) || Number(tourn.getFloat("updatedAt")) || Date.now(),
+    etag: etag,
+    entity: entity
   };
 }
 
@@ -418,7 +949,18 @@ module.exports = {
   normalizePinValue,
   computePinHash,
   readJsonField,
+  normalizeProjection,
+  hashStringShort,
+  etagMatchesIfNoneMatch,
+  getRequestHeader,
+  setResponseHeader,
   sanitizeSettingsForPublic,
+  shouldHideMatchPlayLaterDays,
+  redactMatchForPrivacy,
+  projectSettingsForPublic,
+  projectFlightForPublic,
+  projectMatchForPublic,
+  isAuthorizedTournamentAdmin,
   findTournamentBySlug,
   findEntityRecord,
   resolveActor,
@@ -426,6 +968,11 @@ module.exports = {
   checkAndRecordOpId,
   serializeFlightRecord,
   serializeMatchRecord,
+  computePublicTournamentEtag,
+  computeScorecardEtag,
+  computePortalIndexEtag,
+  projectPortalIndexRecord,
   buildPublicTournamentPayload,
+  buildSingleScorecardDetailPayload,
   clampHoleNumber
 };

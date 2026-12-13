@@ -386,8 +386,941 @@ export function compareEnginePayloads(
   };
 }
 
+export const DEFAULT_LATENCY_SAMPLE_CAP = 60;
+
+export const FRESHNESS_THRESHOLDS = Object.freeze({
+  sseHealthySec: 5,
+  edgeHealthySec: 15,
+  warningSec: 30,
+  criticalSec: 60
+});
+
+export const FAILOVER_STATES = Object.freeze({
+  HEALTHY: "healthy",
+  DEGRADED: "degraded",
+  FAILOVER_PENDING: "failover_pending",
+  FAILED_OVER: "failed_over",
+  RECOVERING: "recovering"
+});
+
+export const FAILOVER_DEFAULTS = Object.freeze({
+  failureThreshold: 3,
+  cooldownMs: 60000,
+  recoverySuccessThreshold: 3
+});
+
+const VALID_FAILOVER_STATUSES = new Set(Object.values(FAILOVER_STATES));
+
+function toPositiveMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function roundOneDecimal(value) {
+  return Math.round(value * 10) / 10;
+}
+
 /**
- * Tổng hợp báo cáo số liệu vận hành theo tiêu chí Task P1.1.
+ * Tính phân vị (p50, p95...) cho mảng mẫu thời gian (ms), làm tròn 1 chữ số thập phân.
+ * Trả về `null` nếu không có mẫu hợp lệ.
+ */
+export function computePercentile(samples, pct) {
+  if (!Array.isArray(samples) || samples.length === 0) return null;
+  const clean = [];
+  for (let i = 0; i < samples.length; i++) {
+    const num = Number(samples[i]);
+    if (Number.isFinite(num) && num >= 0) {
+      clean.push(num);
+    }
+  }
+  if (clean.length === 0) return null;
+  clean.sort((a, b) => a - b);
+  const clampedPct = Math.min(100, Math.max(0, Number(pct) || 0));
+  if (clean.length === 1) return roundOneDecimal(clean[0]);
+  const rank = (clampedPct / 100) * (clean.length - 1);
+  const lower = Math.floor(rank);
+  const upper = Math.ceil(rank);
+  if (lower === upper) return roundOneDecimal(clean[lower]);
+  const weight = rank - lower;
+  return roundOneDecimal(clean[lower] + (clean[upper] - clean[lower]) * weight);
+}
+
+function pushRollingSample(list, value, cap = DEFAULT_LATENCY_SAMPLE_CAP) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return Array.isArray(list) ? list : [];
+  const next = Array.isArray(list) ? list : [];
+  next.push(roundOneDecimal(num));
+  const limit = Math.max(1, Number(cap) || DEFAULT_LATENCY_SAMPLE_CAP);
+  if (next.length > limit) {
+    next.splice(0, next.length - limit);
+  }
+  return next;
+}
+
+export function buildDimensionKey({
+  engine = "unknown",
+  transport = "unknown",
+  view = "unknown",
+  visibility = "visible"
+} = {}) {
+  const e = String(engine || "unknown").trim().toLowerCase() || "unknown";
+  const t = String(transport || "unknown").trim().toLowerCase() || "unknown";
+  const v = String(view || "unknown").trim().toLowerCase() || "unknown";
+  const vis = String(visibility || "visible").trim().toLowerCase() || "visible";
+  return `${e}|${t}|${v}|${vis}`;
+}
+
+export function ensurePerformanceStats(stats = {}) {
+  const target = stats && typeof stats === "object" ? stats : {};
+  if (!Array.isArray(target.fetchLatencySamples)) target.fetchLatencySamples = [];
+  if (!Number.isFinite(Number(target.lastFetchLatencyMs))) target.lastFetchLatencyMs = null;
+  if (!Number.isFinite(Number(target.fetchCount))) target.fetchCount = 0;
+  if (!Number.isFinite(Number(target.sseReconnectCount))) target.sseReconnectCount = 0;
+  if (!Number.isFinite(Number(target.sseConnectedDurationMs))) target.sseConnectedDurationMs = 0;
+  if (!Number.isFinite(Number(target.sseConnectedSince))) target.sseConnectedSince = 0;
+  if (!Number.isFinite(Number(target.sseFallbackCount))) target.sseFallbackCount = 0;
+  if (!Number.isFinite(Number(target.lastEventAt))) target.lastEventAt = 0;
+  if (!Number.isFinite(Number(target.fullRenderCount))) target.fullRenderCount = 0;
+  if (!Number.isFinite(Number(target.incrementalRenderCount))) target.incrementalRenderCount = 0;
+  if (!Array.isArray(target.renderDurationSamples)) target.renderDurationSamples = [];
+  if (!Number.isFinite(Number(target.lastRenderDurationMs))) target.lastRenderDurationMs = null;
+  if (!Number.isFinite(Number(target.edgeHitCount))) target.edgeHitCount = 0;
+  if (!Number.isFinite(Number(target.edgeMissCount))) target.edgeMissCount = 0;
+  if (!Number.isFinite(Number(target.edgeBypassCount))) target.edgeBypassCount = 0;
+  if (!Number.isFinite(Number(target.fallbackCount))) target.fallbackCount = 0;
+  if (!Number.isFinite(Number(target.offlineQueueOldestAgeMs))) target.offlineQueueOldestAgeMs = 0;
+  if (!Number.isFinite(Number(target.offlineQueueOldestQueuedAt))) target.offlineQueueOldestQueuedAt = 0;
+  if (!Number.isFinite(Number(target.offlineQueueRetryCount))) target.offlineQueueRetryCount = 0;
+  if (!Number.isFinite(Number(target.offlineQueueNextRetryAt))) target.offlineQueueNextRetryAt = 0;
+  if (!target.byDimension || typeof target.byDimension !== "object") target.byDimension = {};
+  return target;
+}
+
+function getOrCreateDimensionBucket(stats, dimInput = {}) {
+  const engine = String(dimInput.engine || "unknown").trim().toLowerCase() || "unknown";
+  const transport = String(dimInput.transport || "unknown").trim().toLowerCase() || "unknown";
+  const view = String(dimInput.view || "unknown").trim().toLowerCase() || "unknown";
+  const visibility = String(dimInput.visibility || "visible").trim().toLowerCase() || "visible";
+  const key = buildDimensionKey({ engine, transport, view, visibility });
+  if (!stats.byDimension[key]) {
+    stats.byDimension[key] = {
+      engine,
+      transport,
+      view,
+      visibility,
+      count: 0,
+      errorCount: 0,
+      lastSyncAt: 0,
+      lastEventAt: 0,
+      samples: []
+    };
+  }
+  return stats.byDimension[key];
+}
+
+export function recordFetchMetric(
+  stats,
+  {
+    latencyMs = null,
+    engine = "unknown",
+    transport = "unknown",
+    view = "unknown",
+    visibility = "visible",
+    ok = true,
+    edgeCache = "",
+    fallback = false,
+    now = Date.now(),
+    cap = DEFAULT_LATENCY_SAMPLE_CAP
+  } = {}
+) {
+  const target = ensurePerformanceStats(stats);
+  const ts = toPositiveMs(now) || Date.now();
+  const bucket = getOrCreateDimensionBucket(target, { engine, transport, view, visibility });
+
+  target.fetchCount++;
+  bucket.count++;
+
+  if (latencyMs !== null && latencyMs !== undefined && Number.isFinite(Number(latencyMs)) && Number(latencyMs) >= 0) {
+    const rounded = roundOneDecimal(Number(latencyMs));
+    target.fetchLatencySamples = pushRollingSample(target.fetchLatencySamples, rounded, cap);
+    target.lastFetchLatencyMs = rounded;
+    bucket.samples = pushRollingSample(bucket.samples, rounded, cap);
+  }
+
+  if (ok) {
+    bucket.lastSyncAt = ts;
+    target.lastSyncAt = Math.max(toPositiveMs(target.lastSyncAt), ts);
+  } else {
+    bucket.errorCount++;
+  }
+
+  const normEdge = String(edgeCache || "").trim().toUpperCase();
+  if (normEdge === "HIT") {
+    target.edgeHitCount++;
+  } else if (normEdge === "MISS") {
+    target.edgeMissCount++;
+  } else if (normEdge === "BYPASS") {
+    target.edgeBypassCount++;
+  }
+
+  if (fallback) {
+    target.fallbackCount++;
+  }
+
+  return target;
+}
+
+export function recordSseLifecycleMetric(
+  stats,
+  {
+    event = "event",
+    engine = "pocketbase",
+    transport = "tv_sse",
+    view = "tv",
+    visibility = "visible",
+    now = Date.now()
+  } = {}
+) {
+  const target = ensurePerformanceStats(stats);
+  const ts = toPositiveMs(now) || Date.now();
+  const bucket = getOrCreateDimensionBucket(target, { engine, transport, view, visibility });
+
+  if (event === "connected") {
+    if (!target.sseConnectedSince) {
+      target.sseConnectedSince = ts;
+    }
+  } else if (event === "reconnect") {
+    target.sseReconnectCount++;
+    if (target.sseConnectedSince > 0 && ts > target.sseConnectedSince) {
+      target.sseConnectedDurationMs += ts - target.sseConnectedSince;
+    }
+    target.sseConnectedSince = ts;
+  } else if (event === "disconnected") {
+    if (target.sseConnectedSince > 0 && ts > target.sseConnectedSince) {
+      target.sseConnectedDurationMs += ts - target.sseConnectedSince;
+    }
+    target.sseConnectedSince = 0;
+  } else if (event === "event") {
+    target.lastEventAt = Math.max(toPositiveMs(target.lastEventAt), ts);
+    bucket.lastEventAt = ts;
+    bucket.count++;
+  } else if (event === "fallback") {
+    target.sseFallbackCount++;
+    target.fallbackCount++;
+    bucket.errorCount++;
+    if (target.sseConnectedSince > 0 && ts > target.sseConnectedSince) {
+      target.sseConnectedDurationMs += ts - target.sseConnectedSince;
+    }
+    target.sseConnectedSince = 0;
+  }
+
+  return target;
+}
+
+export function recordRenderMetric(
+  stats,
+  { mode = "incremental", durationMs = null, cap = DEFAULT_LATENCY_SAMPLE_CAP } = {}
+) {
+  const target = ensurePerformanceStats(stats);
+  if (mode === "full") {
+    target.fullRenderCount++;
+  } else {
+    target.incrementalRenderCount++;
+  }
+  if (durationMs !== null && durationMs !== undefined && Number.isFinite(Number(durationMs)) && Number(durationMs) >= 0) {
+    const rounded = roundOneDecimal(Number(durationMs));
+    target.renderDurationSamples = pushRollingSample(target.renderDurationSamples, rounded, cap);
+    target.lastRenderDurationMs = rounded;
+  }
+  return target;
+}
+
+export function recordOfflineQueueTelemetry(
+  stats,
+  { queue = [], retryCount, nextRetryAt, now = Date.now() } = {}
+) {
+  const target = ensurePerformanceStats(stats);
+  const ts = toPositiveMs(now) || Date.now();
+  const items = Array.isArray(queue) ? queue : [];
+
+  let oldestQueuedAt = 0;
+  let maxRetry = 0;
+  let earliestNextRetryAt = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || typeof item !== "object") continue;
+    const qAt = toPositiveMs(item.queuedAt || item.createdAt);
+    if (qAt > 0 && (oldestQueuedAt === 0 || qAt < oldestQueuedAt)) {
+      oldestQueuedAt = qAt;
+    }
+    const rCount = Math.max(0, Number(item.retryCount) || 0);
+    if (rCount > maxRetry) maxRetry = rCount;
+    const nRetry = toPositiveMs(item.nextRetryAt);
+    if (nRetry > 0 && (earliestNextRetryAt === 0 || nRetry < earliestNextRetryAt)) {
+      earliestNextRetryAt = nRetry;
+    }
+  }
+
+  target.offlineQueueOldestQueuedAt = oldestQueuedAt;
+  target.offlineQueueOldestAgeMs = oldestQueuedAt > 0 ? Math.max(0, ts - oldestQueuedAt) : 0;
+  target.offlineQueueRetryCount =
+    retryCount !== undefined && retryCount !== null ? Math.max(0, Number(retryCount) || 0) : maxRetry;
+  target.offlineQueueNextRetryAt =
+    nextRetryAt !== undefined && nextRetryAt !== null ? toPositiveMs(nextRetryAt) : earliestNextRetryAt;
+
+  return target;
+}
+
+export function summarizePerformanceMetrics(stats = {}, { now = Date.now(), localOfflineQueue = null } = {}) {
+  const s = stats && typeof stats === "object" ? stats : {};
+  const ts = toPositiveMs(now) || Date.now();
+
+  const fetchSamples = Array.isArray(s.fetchLatencySamples) ? s.fetchLatencySamples : [];
+  const fetchLatencyMs = {
+    p50: fetchSamples.length > 0 ? computePercentile(fetchSamples, 50) : s.fetchLatencyMs?.p50 ?? null,
+    p95: fetchSamples.length > 0 ? computePercentile(fetchSamples, 95) : s.fetchLatencyMs?.p95 ?? null,
+    last:
+      s.lastFetchLatencyMs !== undefined && s.lastFetchLatencyMs !== null && Number.isFinite(Number(s.lastFetchLatencyMs))
+        ? roundOneDecimal(Number(s.lastFetchLatencyMs))
+        : fetchSamples.length > 0
+          ? roundOneDecimal(Number(fetchSamples[fetchSamples.length - 1]))
+          : s.fetchLatencyMs?.last ?? null,
+    count: Math.max(fetchSamples.length, Number(s.fetchCount) || Number(s.fetchLatencyMs?.count) || 0)
+  };
+
+  const renderSamples = Array.isArray(s.renderDurationSamples) ? s.renderDurationSamples : [];
+  const renderDurationMs = {
+    p50: renderSamples.length > 0 ? computePercentile(renderSamples, 50) : s.renderDurationMs?.p50 ?? null,
+    p95: renderSamples.length > 0 ? computePercentile(renderSamples, 95) : s.renderDurationMs?.p95 ?? null,
+    last:
+      s.lastRenderDurationMs !== undefined && s.lastRenderDurationMs !== null && Number.isFinite(Number(s.lastRenderDurationMs))
+        ? roundOneDecimal(Number(s.lastRenderDurationMs))
+        : renderSamples.length > 0
+          ? roundOneDecimal(Number(renderSamples[renderSamples.length - 1]))
+          : s.renderDurationMs?.last ?? null,
+    count: Math.max(
+      renderSamples.length,
+      (Number(s.fullRenderCount) || 0) + (Number(s.incrementalRenderCount) || 0),
+      Number(s.renderDurationMs?.count) || 0
+    )
+  };
+
+  const sseConnectedSince = toPositiveMs(s.sseConnectedSince);
+  const activeSseMs = sseConnectedSince > 0 && ts > sseConnectedSince ? ts - sseConnectedSince : 0;
+  const sseConnectedDurationMs = Math.max(0, Math.round((Number(s.sseConnectedDurationMs) || 0) + activeSseMs));
+  const sseReconnectCount = Math.max(0, Number(s.sseReconnectCount) || 0);
+  const lastEventAt = toPositiveMs(s.lastEventAt);
+  const lastSyncAt = toPositiveMs(s.lastSyncAt);
+  const latestUpdateAt = Math.max(lastEventAt, lastSyncAt);
+  const leaderboardFreshnessMs =
+    latestUpdateAt > 0
+      ? Math.max(0, ts - latestUpdateAt)
+      : Number.isFinite(Number(s.leaderboardFreshnessMs)) && Number(s.leaderboardFreshnessMs) >= 0
+        ? Math.round(Number(s.leaderboardFreshnessMs))
+        : null;
+
+  const edgeBypassCount = Math.max(0, Number(s.edgeBypassCount) || 0);
+  const edgeHitCount = Math.max(
+    Math.max(0, Number(s.edgeHitCount) || 0),
+    Math.max(0, Number(s.edgeCacheHits) || 0)
+  );
+  const rawEdgeMiss = Math.max(0, Number(s.edgeMissCount) || 0);
+  const compatEdgeMiss = Math.max(0, (Number(s.edgeCacheMisses) || 0) - edgeBypassCount);
+  const edgeMissCount = rawEdgeMiss > 0 ? rawEdgeMiss : compatEdgeMiss;
+
+  const fallbackCount = Math.max(
+    Math.max(0, Number(s.fallbackCount) || 0),
+    Math.max(0, Number(s.edgeFallbackCount) || 0) + Math.max(0, Number(s.sseFallbackCount) || 0)
+  );
+
+  // Offline queue telemetry: ưu tiên dữ liệu queue trực tiếp nếu được truyền vào
+  let offlineQueueOldestQueuedAt = toPositiveMs(s.offlineQueueOldestQueuedAt);
+  let offlineQueueOldestAgeMs =
+    offlineQueueOldestQueuedAt > 0
+      ? Math.max(0, ts - offlineQueueOldestQueuedAt)
+      : Math.max(0, Number(s.offlineQueueOldestAgeMs) || 0);
+  let offlineQueueRetryCount = Math.max(0, Number(s.offlineQueueRetryCount) || 0);
+  let offlineQueueNextRetryAt = toPositiveMs(s.offlineQueueNextRetryAt);
+
+  if (Array.isArray(localOfflineQueue)) {
+    const tmp = {};
+    recordOfflineQueueTelemetry(tmp, { queue: localOfflineQueue, now: ts });
+    if (localOfflineQueue.length > 0) {
+      offlineQueueOldestQueuedAt = tmp.offlineQueueOldestQueuedAt;
+      offlineQueueOldestAgeMs = tmp.offlineQueueOldestAgeMs;
+      offlineQueueRetryCount = Math.max(offlineQueueRetryCount, tmp.offlineQueueRetryCount);
+      if (tmp.offlineQueueNextRetryAt > 0) {
+        offlineQueueNextRetryAt = tmp.offlineQueueNextRetryAt;
+      }
+    } else if (!offlineQueueOldestQueuedAt) {
+      offlineQueueOldestAgeMs = 0;
+    }
+  }
+
+  const byDimension = {};
+  const rawDims = s.byDimension && typeof s.byDimension === "object" ? s.byDimension : {};
+  for (const [key, bucket] of Object.entries(rawDims)) {
+    if (!bucket || typeof bucket !== "object") continue;
+    const bSamples = Array.isArray(bucket.samples) ? bucket.samples : [];
+    byDimension[key] = {
+      engine: String(bucket.engine || "unknown"),
+      transport: String(bucket.transport || "unknown"),
+      view: String(bucket.view || "unknown"),
+      visibility: String(bucket.visibility || "visible"),
+      count: Math.max(0, Number(bucket.count) || 0),
+      errorCount: Math.max(0, Number(bucket.errorCount) || 0),
+      lastSyncAt: toPositiveMs(bucket.lastSyncAt),
+      lastEventAt: toPositiveMs(bucket.lastEventAt),
+      p50Ms: bSamples.length > 0 ? computePercentile(bSamples, 50) : bucket.p50Ms ?? null,
+      p95Ms: bSamples.length > 0 ? computePercentile(bSamples, 95) : bucket.p95Ms ?? null
+    };
+  }
+
+  return {
+    fetchLatencyMs,
+    sseReconnectCount,
+    sseConnectedDurationMs,
+    lastEventAt,
+    leaderboardFreshnessMs,
+    fullRenderCount: Math.max(0, Number(s.fullRenderCount) || 0),
+    incrementalRenderCount: Math.max(0, Number(s.incrementalRenderCount) || 0),
+    renderDurationMs,
+    edgeHitCount,
+    edgeMissCount,
+    edgeBypassCount,
+    fallbackCount,
+    offlineQueueOldestAgeMs,
+    offlineQueueOldestQueuedAt,
+    offlineQueueRetryCount,
+    offlineQueueNextRetryAt,
+    byDimension
+  };
+}
+
+export function createTelemetryStore(initial = {}) {
+  const stats = ensurePerformanceStats({ ...(initial && typeof initial === "object" ? initial : {}) });
+  return {
+    stats,
+    recordFetch(opts = {}) {
+      return recordFetchMetric(stats, opts);
+    },
+    recordSse(opts = {}) {
+      return recordSseLifecycleMetric(stats, opts);
+    },
+    recordRender(opts = {}) {
+      return recordRenderMetric(stats, opts);
+    },
+    recordOfflineQueue(opts = {}) {
+      return recordOfflineQueueTelemetry(stats, opts);
+    },
+    getSummary(opts = {}) {
+      return summarizePerformanceMetrics(stats, opts);
+    },
+    reset() {
+      Object.keys(stats).forEach((k) => {
+        delete stats[k];
+      });
+      return ensurePerformanceStats(stats);
+    }
+  };
+}
+
+/**
+ * Đánh giá độ tươi dữ liệu (P1.3) cho Leaderboard / TV Mode với nhãn văn bản rõ ràng.
+ */
+export function computeFreshnessStatus({
+  now = Date.now(),
+  lastSyncAt = 0,
+  lastEventAt = 0,
+  sseHeartbeatAt = 0,
+  transport = "",
+  isOnline = true,
+  connected = null,
+  isTvMode = false
+} = {}) {
+  const refNow = toPositiveMs(now) || Date.now();
+  const normTransport = String(transport || "").trim().toLowerCase();
+  const isSse =
+    normTransport === "tv_sse" || normTransport === "caddie_sse" || normTransport === "admin_sse";
+  const isEdgeRest = normTransport === "edge_rest";
+  const isRtdb =
+    normTransport === "rtdb_rest" ||
+    normTransport === "caddie_rest" ||
+    normTransport === "rtdb_ws" ||
+    normTransport === "full_realtime" ||
+    normTransport === "caddie_narrow";
+
+  const transportLabel = isSse
+    ? "Trực tiếp SSE"
+    : isEdgeRest
+      ? "Cập nhật Edge"
+      : isRtdb
+        ? "Cập nhật trực tiếp"
+        : isTvMode
+          ? "Cập nhật TV"
+          : "Cập nhật Edge";
+
+  const syncTs = toPositiveMs(lastSyncAt);
+  const eventTs = toPositiveMs(lastEventAt);
+  const hbTs = toPositiveMs(sseHeartbeatAt);
+  const refTs = Math.max(syncTs, eventTs) || hbTs;
+
+  if (isOnline === false) {
+    if (refTs > 0) {
+      const ageSec = Math.max(0, Math.floor((refNow - refTs) / 1000));
+      return {
+        level: "offline",
+        ageSec,
+        label: `Mất kết nối • ${ageSec} giây trước`,
+        transportLabel,
+        isStale: true
+      };
+    }
+    return {
+      level: "offline",
+      ageSec: null,
+      label: "Mất kết nối • Chưa có dữ liệu",
+      transportLabel,
+      isStale: true
+    };
+  }
+
+  if (!refTs) {
+    return {
+      level: "syncing",
+      ageSec: null,
+      label: "Đang đồng bộ...",
+      transportLabel,
+      isStale: false
+    };
+  }
+
+  const ageSec = Math.max(0, Math.floor((refNow - refTs) / 1000));
+
+  if (isSse) {
+    if (connected === false) {
+      if (ageSec > FRESHNESS_THRESHOLDS.criticalSec) {
+        return {
+          level: "critical",
+          ageSec,
+          label: `Dữ liệu có thể đã cũ • ${ageSec} giây trước`,
+          transportLabel,
+          isStale: true
+        };
+      }
+      return {
+        level: "warning",
+        ageSec,
+        label:
+          ageSec > FRESHNESS_THRESHOLDS.warningSec
+            ? `Cập nhật chậm • ${ageSec} giây trước`
+            : `Mất kết nối SSE • ${ageSec} giây trước`,
+        transportLabel,
+        isStale: true
+      };
+    }
+
+    const hbAgeSec = hbTs > 0 ? Math.max(0, Math.floor((refNow - hbTs) / 1000)) : null;
+    const sseHeartbeatFresh =
+      connected === true && hbAgeSec !== null && hbAgeSec <= FRESHNESS_THRESHOLDS.warningSec;
+
+    if (
+      ageSec <= FRESHNESS_THRESHOLDS.sseHealthySec ||
+      sseHeartbeatFresh ||
+      (connected === true && ageSec <= FRESHNESS_THRESHOLDS.warningSec)
+    ) {
+      return {
+        level: "healthy",
+        ageSec,
+        label: `Trực tiếp SSE • ${ageSec} giây trước`,
+        transportLabel,
+        isStale: false
+      };
+    }
+
+    if (ageSec <= FRESHNESS_THRESHOLDS.warningSec) {
+      return {
+        level: "healthy",
+        ageSec,
+        label: `Trực tiếp SSE • ${ageSec} giây trước`,
+        transportLabel,
+        isStale: false
+      };
+    }
+
+    if (ageSec <= FRESHNESS_THRESHOLDS.criticalSec) {
+      return {
+        level: "warning",
+        ageSec,
+        label: `Cập nhật chậm • ${ageSec} giây trước`,
+        transportLabel,
+        isStale: true
+      };
+    }
+
+    return {
+      level: "critical",
+      ageSec,
+      label: `Dữ liệu có thể đã cũ • ${ageSec} giây trước`,
+      transportLabel,
+      isStale: true
+    };
+  }
+
+  if (ageSec <= FRESHNESS_THRESHOLDS.warningSec) {
+    return {
+      level: "healthy",
+      ageSec,
+      label: `${transportLabel} • ${ageSec} giây trước`,
+      transportLabel,
+      isStale: false
+    };
+  }
+
+  if (ageSec <= FRESHNESS_THRESHOLDS.criticalSec) {
+    return {
+      level: "warning",
+      ageSec,
+      label: `Cập nhật chậm • ${ageSec} giây trước`,
+      transportLabel,
+      isStale: true
+    };
+  }
+
+  return {
+    level: "critical",
+    ageSec,
+    label: `Dữ liệu có thể đã cũ • ${ageSec} giây trước`,
+    transportLabel,
+    isStale: true
+  };
+}
+
+/**
+ * ============================================================================
+ * P1.11 FAILOVER STATE MACHINE (Thuần túy, chống flapping bằng hysteresis + cooldown)
+ * ============================================================================
+ */
+export function createFailoverStateMachineState(initial = {}) {
+  const raw = initial && typeof initial === "object" ? initial : {};
+  let status = String(raw.status || "").trim().toLowerCase();
+  if (!VALID_FAILOVER_STATUSES.has(status)) {
+    status = raw.active ? FAILOVER_STATES.FAILED_OVER : FAILOVER_STATES.HEALTHY;
+  }
+  return {
+    status,
+    active: Boolean(raw.active),
+    attempted: Boolean(raw.attempted),
+    readyForFailback: Boolean(raw.readyForFailback),
+    fromEngine: raw.fromEngine ? String(raw.fromEngine) : null,
+    toEngine: raw.toEngine ? String(raw.toEngine) : null,
+    reason: raw.reason ? String(raw.reason) : null,
+    error: raw.error ? String(raw.error) : null,
+    at: toPositiveMs(raw.at),
+    consecutiveFailures: Math.max(0, Number(raw.consecutiveFailures) || 0),
+    consecutiveRecoverySuccesses: Math.max(0, Number(raw.consecutiveRecoverySuccesses) || 0),
+    lastTransitionAt: toPositiveMs(raw.lastTransitionAt),
+    cooldownUntil: toPositiveMs(raw.cooldownUntil),
+    lastKnownGoodChecksum: raw.lastKnownGoodChecksum ? String(raw.lastKnownGoodChecksum) : null,
+    lastKnownGoodAt: toPositiveMs(raw.lastKnownGoodAt),
+    standbyLagWarning: Math.max(0, Number(raw.standbyLagWarning) || 0),
+    history: Array.isArray(raw.history) ? raw.history.slice(0, 20) : []
+  };
+}
+
+function appendFailoverHistory(history, entry) {
+  const prev = Array.isArray(history) ? history : [];
+  return [entry, ...prev].slice(0, 20);
+}
+
+export function recordFailoverFailure(
+  state,
+  {
+    now = Date.now(),
+    reason = "",
+    error = "",
+    engine = null,
+    failureThreshold = FAILOVER_DEFAULTS.failureThreshold,
+    cooldownMs = FAILOVER_DEFAULTS.cooldownMs
+  } = {}
+) {
+  const cur = createFailoverStateMachineState(state);
+  const ts = toPositiveMs(now) || Date.now();
+  const threshold = Math.max(1, Number(failureThreshold) || FAILOVER_DEFAULTS.failureThreshold);
+  const nextFailures = cur.consecutiveFailures + 1;
+  const inCooldown = cur.cooldownUntil > 0 && ts < cur.cooldownUntil;
+  const cleanReason = reason ? String(reason) : cur.reason;
+  const cleanError = error ? String(error) : cur.error;
+
+  if (nextFailures >= threshold) {
+    if (inCooldown) {
+      const nextStatus =
+        cur.status === FAILOVER_STATES.HEALTHY ? FAILOVER_STATES.DEGRADED : cur.status;
+      const nextState = {
+        ...cur,
+        status: nextStatus,
+        reason: cleanReason,
+        error: cleanError,
+        consecutiveFailures: nextFailures,
+        consecutiveRecoverySuccesses: 0,
+        lastTransitionAt: nextStatus !== cur.status ? ts : cur.lastTransitionAt,
+        history: appendFailoverHistory(cur.history, {
+          at: ts,
+          from: cur.status,
+          to: nextStatus,
+          engine: engine || cur.fromEngine || null,
+          reason: cleanReason || "COOLDOWN_ACTIVE",
+          error: cleanError || "",
+          skippedByCooldown: true
+        })
+      };
+      return { state: nextState, shouldTriggerFailover: false, skippedByCooldown: true };
+    }
+
+    const nextState = {
+      ...cur,
+      status: FAILOVER_STATES.FAILOVER_PENDING,
+      reason: cleanReason,
+      error: cleanError,
+      consecutiveFailures: nextFailures,
+      consecutiveRecoverySuccesses: 0,
+      lastTransitionAt: ts,
+      history: appendFailoverHistory(cur.history, {
+        at: ts,
+        from: cur.status,
+        to: FAILOVER_STATES.FAILOVER_PENDING,
+        engine: engine || cur.fromEngine || null,
+        reason: cleanReason || "FAILURE_THRESHOLD_REACHED",
+        error: cleanError || "",
+        cooldownMs: Math.max(0, Number(cooldownMs) || FAILOVER_DEFAULTS.cooldownMs)
+      })
+    };
+    return { state: nextState, shouldTriggerFailover: true, skippedByCooldown: false };
+  }
+
+  const nextStatus =
+    cur.status === FAILOVER_STATES.RECOVERING
+      ? FAILOVER_STATES.FAILED_OVER
+      : cur.status === FAILOVER_STATES.FAILED_OVER
+        ? FAILOVER_STATES.FAILED_OVER
+        : FAILOVER_STATES.DEGRADED;
+
+  const statusChanged = nextStatus !== cur.status;
+  const nextState = {
+    ...cur,
+    status: nextStatus,
+    reason: cleanReason,
+    error: cleanError,
+    consecutiveFailures: nextFailures,
+    consecutiveRecoverySuccesses: 0,
+    lastTransitionAt: statusChanged ? ts : cur.lastTransitionAt,
+    history: statusChanged
+      ? appendFailoverHistory(cur.history, {
+          at: ts,
+          from: cur.status,
+          to: nextStatus,
+          engine: engine || cur.fromEngine || null,
+          reason: cleanReason || "ENGINE_FAILURE",
+          error: cleanError || ""
+        })
+      : cur.history
+  };
+  return { state: nextState, shouldTriggerFailover: false, skippedByCooldown: false };
+}
+
+export function markFailoverCommitted(
+  state,
+  {
+    now = Date.now(),
+    fromEngine = null,
+    toEngine = null,
+    reason = null,
+    error = "",
+    standbyLagWarning = 0,
+    cooldownMs = FAILOVER_DEFAULTS.cooldownMs
+  } = {}
+) {
+  const cur = createFailoverStateMachineState(state);
+  const ts = toPositiveMs(now) || Date.now();
+  const cd = Math.max(0, Number(cooldownMs ?? FAILOVER_DEFAULTS.cooldownMs) || 0);
+  const cleanFrom = fromEngine ? String(fromEngine) : cur.fromEngine;
+  const cleanTo = toEngine ? String(toEngine) : cur.toEngine;
+  const cleanReason = reason ? String(reason) : cur.reason;
+  const cleanError = error ? String(error) : "";
+
+  return {
+    ...cur,
+    status: FAILOVER_STATES.FAILED_OVER,
+    active: true,
+    attempted: true,
+    readyForFailback: false,
+    fromEngine: cleanFrom,
+    toEngine: cleanTo,
+    reason: cleanReason,
+    error: cleanError,
+    at: ts,
+    consecutiveFailures: 0,
+    consecutiveRecoverySuccesses: 0,
+    lastTransitionAt: ts,
+    cooldownUntil: ts + cd,
+    standbyLagWarning: Math.max(0, Number(standbyLagWarning) || 0),
+    history: appendFailoverHistory(cur.history, {
+      at: ts,
+      from: cur.status,
+      to: FAILOVER_STATES.FAILED_OVER,
+      fromEngine: cleanFrom,
+      toEngine: cleanTo,
+      reason: cleanReason,
+      error: cleanError,
+      ok: true
+    })
+  };
+}
+
+export function recordFailoverRecoveryProbe(
+  state,
+  {
+    now = Date.now(),
+    ok = false,
+    reason = "",
+    recoverySuccessThreshold = FAILOVER_DEFAULTS.recoverySuccessThreshold,
+    keepActiveUntilFailback = false
+  } = {}
+) {
+  const cur = createFailoverStateMachineState(state);
+  const ts = toPositiveMs(now) || Date.now();
+  const threshold = Math.max(
+    1,
+    Number(recoverySuccessThreshold) || FAILOVER_DEFAULTS.recoverySuccessThreshold
+  );
+
+  if (cur.status !== FAILOVER_STATES.FAILED_OVER && cur.status !== FAILOVER_STATES.RECOVERING) {
+    if (ok) {
+      const changed = cur.status !== FAILOVER_STATES.HEALTHY;
+      const nextState = {
+        ...cur,
+        status: FAILOVER_STATES.HEALTHY,
+        readyForFailback: false,
+        consecutiveFailures: 0,
+        lastTransitionAt: changed ? ts : cur.lastTransitionAt,
+        history: changed
+          ? appendFailoverHistory(cur.history, {
+              at: ts,
+              from: cur.status,
+              to: FAILOVER_STATES.HEALTHY,
+              reason: reason || "HEALTHY_PROBE",
+              ok: true
+            })
+          : cur.history
+      };
+      return { state: nextState, readyForFailback: false, recovered: true };
+    }
+    return { state: cur, readyForFailback: false, recovered: false };
+  }
+
+  if (!ok) {
+    const changed = cur.status !== FAILOVER_STATES.FAILED_OVER || cur.readyForFailback;
+    const nextState = {
+      ...cur,
+      status: FAILOVER_STATES.FAILED_OVER,
+      readyForFailback: false,
+      consecutiveRecoverySuccesses: 0,
+      lastTransitionAt: changed ? ts : cur.lastTransitionAt,
+      history: changed
+        ? appendFailoverHistory(cur.history, {
+            at: ts,
+            from: cur.status,
+            to: FAILOVER_STATES.FAILED_OVER,
+            reason: reason || "RECOVERY_PROBE_FAILED",
+            ok: false
+          })
+        : cur.history
+    };
+    return { state: nextState, readyForFailback: false, recovered: false };
+  }
+
+  const nextSuccesses = cur.consecutiveRecoverySuccesses + 1;
+  if (nextSuccesses >= threshold) {
+    if (keepActiveUntilFailback === true) {
+      const changed = cur.status !== FAILOVER_STATES.RECOVERING || !cur.readyForFailback;
+      const nextState = {
+        ...cur,
+        status: FAILOVER_STATES.RECOVERING,
+        active: true,
+        readyForFailback: true,
+        consecutiveFailures: 0,
+        consecutiveRecoverySuccesses: nextSuccesses,
+        lastTransitionAt: changed ? ts : cur.lastTransitionAt,
+        history: appendFailoverHistory(cur.history, {
+          at: ts,
+          from: cur.status,
+          to: FAILOVER_STATES.RECOVERING,
+          reason: reason || "RECOVERY_VERIFIED",
+          ok: true,
+          readyForFailback: true,
+          consecutiveRecoverySuccesses: nextSuccesses
+        })
+      };
+      return { state: nextState, readyForFailback: true, recovered: true };
+    }
+    const nextState = {
+      ...cur,
+      status: FAILOVER_STATES.HEALTHY,
+      active: false,
+      readyForFailback: false,
+      consecutiveFailures: 0,
+      consecutiveRecoverySuccesses: nextSuccesses,
+      lastTransitionAt: ts,
+      history: appendFailoverHistory(cur.history, {
+        at: ts,
+        from: cur.status,
+        to: FAILOVER_STATES.HEALTHY,
+        reason: reason || "RECOVERY_VERIFIED",
+        ok: true,
+        consecutiveRecoverySuccesses: nextSuccesses
+      })
+    };
+    return { state: nextState, readyForFailback: true, recovered: true };
+  }
+
+  const changed = cur.status !== FAILOVER_STATES.RECOVERING;
+  const nextState = {
+    ...cur,
+    status: FAILOVER_STATES.RECOVERING,
+    readyForFailback: false,
+    consecutiveRecoverySuccesses: nextSuccesses,
+    lastTransitionAt: changed ? ts : cur.lastTransitionAt,
+    history: changed
+      ? appendFailoverHistory(cur.history, {
+          at: ts,
+          from: cur.status,
+          to: FAILOVER_STATES.RECOVERING,
+          reason: reason || "RECOVERY_PROBE_OK",
+          ok: true,
+          consecutiveRecoverySuccesses: nextSuccesses
+        })
+      : cur.history
+  };
+  return { state: nextState, readyForFailback: false, recovered: false };
+}
+
+export function recordHealthyChecksum(state, { checksum, now = Date.now() } = {}) {
+  const cur = createFailoverStateMachineState(state);
+  const cleanChecksum = checksum ? String(checksum).trim() : "";
+  if (!cleanChecksum || cur.status !== FAILOVER_STATES.HEALTHY) {
+    return cur;
+  }
+  const ts = toPositiveMs(now) || Date.now();
+  return {
+    ...cur,
+    lastKnownGoodChecksum: cleanChecksum,
+    lastKnownGoodAt: ts
+  };
+}
+
+/**
+ * Tổng hợp báo cáo số liệu vận hành theo tiêu chí Task P1.1 & P1.2.
  */
 export function buildEngineTelemetryReport(input = {}) {
   const mode = String(input.mode || "local");
@@ -396,7 +1329,15 @@ export function buildEngineTelemetryReport(input = {}) {
   const presenceStats = input.presenceStats || {};
   const standbyState = input.standbyState || {};
   const failoverState = input.failoverState || {};
-  const failoverHistory = Array.isArray(input.failoverHistory) ? input.failoverHistory : [];
+  const failoverMachine = createFailoverStateMachineState(failoverState);
+  const failoverHistory = Array.isArray(input.failoverHistory)
+    ? input.failoverHistory
+    : failoverMachine.history;
+  const generatedAt = Number(input.now) || Date.now();
+  const performance = summarizePerformanceMetrics(stats, {
+    now: generatedAt,
+    localOfflineQueue: input.localOfflineQueue
+  });
 
   const rtdbEvents = Math.max(0, Number(stats.rtdbEvents) || 0);
   const rtdbWrites = Math.max(0, Number(stats.rtdbWrites) || 0);
@@ -446,7 +1387,7 @@ export function buildEngineTelemetryReport(input = {}) {
   const digest = computeTournamentParityDigest(input.currentData || null);
 
   return {
-    generatedAt: Number(input.now) || Date.now(),
+    generatedAt,
     slug: String(input.slug || ""),
     mode,
     activeEngine,
@@ -505,11 +1446,15 @@ export function buildEngineTelemetryReport(input = {}) {
       edgeHits,
       edgeCacheHits,
       edgeCacheMisses,
+      edgeHitCount: performance.edgeHitCount,
+      edgeMissCount: performance.edgeMissCount,
+      edgeBypassCount: performance.edgeBypassCount,
       edgeFallbackCount: Math.max(0, Number(stats.edgeFallbackCount) || 0),
       hitRatePct,
       lastEdgeSourceEngine: String(stats.lastEdgeSourceEngine || ""),
       edgeApiSupported: input.edgeApiSupported ?? null
     },
+    performance,
     standby: {
       targetEngine: String(standbyState.targetEngine || targetStandbyEngine),
       configured: standbyConfigured,
@@ -524,6 +1469,7 @@ export function buildEngineTelemetryReport(input = {}) {
       error: String(standbyState.error || "")
     },
     failover: {
+      status: failoverMachine.status,
       active: Boolean(failoverState.active),
       attempted: Boolean(failoverState.attempted),
       fromEngine: String(failoverState.fromEngine || ""),
@@ -531,6 +1477,12 @@ export function buildEngineTelemetryReport(input = {}) {
       reason: String(failoverState.reason || ""),
       error: String(failoverState.error || ""),
       at: Number(failoverState.at) || 0,
+      consecutiveFailures: failoverMachine.consecutiveFailures,
+      consecutiveRecoverySuccesses: failoverMachine.consecutiveRecoverySuccesses,
+      lastTransitionAt: failoverMachine.lastTransitionAt,
+      cooldownUntil: failoverMachine.cooldownUntil,
+      lastKnownGoodChecksum: failoverMachine.lastKnownGoodChecksum,
+      lastKnownGoodAt: failoverMachine.lastKnownGoodAt,
       history: failoverHistory.slice(0, 10)
     },
     lastSwitchRecord: input.lastSwitchRecord ? { ...input.lastSwitchRecord } : null,

@@ -94,10 +94,8 @@ export const syncPollingMixin = {
       if (this.mode !== "firebase" || !this.tournamentSlug) return;
 
       if (document.hidden) {
-        if (this._ecoPollTimer) {
-          clearTimeout(this._ecoPollTimer);
-          this._ecoPollTimer = null;
-        }
+        this._stopEcoPolling();
+        this.flushPendingPersistence?.();
         if (this._caddieRestPollTimer) {
           clearTimeout(this._caddieRestPollTimer);
           this._caddieRestPollTimer = null;
@@ -153,6 +151,7 @@ export const syncPollingMixin = {
     });
 
     window.addEventListener("pagehide", () => {
+      this.flushPendingPersistence?.();
       if (this.mode !== "firebase" || !this.tournamentSlug) return;
       if (this._rtdbTransportMode === "caddie_rest" && this._rtdbPresenceRestPath) {
         this._unregisterRtdbPresence?.({ keepalive: true });
@@ -160,6 +159,10 @@ export const syncPollingMixin = {
         // Giải phóng WebSocket ngay lập tức khi đóng tab / vào bfcache (tránh giữ socket bóng 30–60s!)
         this._pauseRtdbSocketWhileHidden?.({ fromPageHide: true });
       }
+    });
+
+    window.addEventListener("beforeunload", () => {
+      this.flushPendingPersistence?.();
     });
 
     window.addEventListener("pageshow", (evt) => {
@@ -211,14 +214,38 @@ export const syncPollingMixin = {
     return this.fetchPocketBaseOnce?.(isManual);
   },
 
-  _scheduleNextEcoPoll() {
+  _stopEcoPolling() {
     if (this._ecoPollTimer) {
       clearTimeout(this._ecoPollTimer);
       this._ecoPollTimer = null;
     }
+  },
+
+  _startEcoPolling({ immediate = false } = {}) {
+    this._stopEcoPolling();
+    if (this.mode !== "firebase") return false;
+    if (!this._isEcoPollingActive()) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (this.clientContext.view === "caddie") return false;
+    if (immediate) {
+      Promise.resolve(this._pollActiveEngineOnce(false))
+        .catch(() => {})
+        .finally(() => {
+          if (this._isEcoPollingActive()) {
+            this._scheduleNextEcoPoll();
+          }
+        });
+      return true;
+    }
+    this._scheduleNextEcoPoll();
+    return true;
+  },
+
+  _scheduleNextEcoPoll() {
+    this._stopEcoPolling();
     if (this.mode !== "firebase") return;
     if (!this._isEcoPollingActive()) return;
-    if (document.hidden || this.clientContext.view === "caddie") return;
+    if ((typeof document !== "undefined" && document.hidden) || this.clientContext.view === "caddie") return;
 
     const idleMs = Date.now() - this._lastUserActivityAt;
     const interval = this._getEcoPollIntervalMs(idleMs);
@@ -230,9 +257,12 @@ export const syncPollingMixin = {
 
     this._ecoPollTimer = setTimeout(async () => {
       this._ecoPollTimer = null;
-      if (document.hidden || this.clientContext.view === "caddie") return;
+      if ((typeof document !== "undefined" && document.hidden) || this.clientContext.view === "caddie") return;
+      if (!this._isEcoPollingActive()) return;
       await this._pollActiveEngineOnce(false);
-      this._scheduleNextEcoPoll();
+      if (this._isEcoPollingActive()) {
+        this._scheduleNextEcoPoll();
+      }
     }, interval);
   },
 
@@ -301,32 +331,64 @@ export const syncPollingMixin = {
       }
 
       if (this.rtdbRef) {
+        const t0 =
+          typeof performance !== "undefined" && typeof performance.now === "function"
+            ? performance.now()
+            : Date.now();
         try {
           const snap = await this.rtdbRef.get();
+          const latencyMs = Math.max(
+            0,
+            Math.round(
+              ((typeof performance !== "undefined" && typeof performance.now === "function"
+                ? performance.now()
+                : Date.now()) -
+                t0) *
+                10
+            ) / 10
+          );
+          const tsNow = Date.now();
           this.stats.rtdbEvents++;
-          this.stats.lastSyncAt = Date.now();
+          this.stats.lastSyncAt = tsNow;
+          this.recordFetchTelemetry?.({
+            latencyMs,
+            engine: "rtdb",
+            transport: this._rtdbTransportMode || "full_realtime",
+            ok: true,
+            now: tsNow
+          });
           this._bumpStats();
           const val = snap.val();
           if (hasValidTournamentPayload(val)) {
             const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(val), {
               forceAccept: true
             });
-            this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
-            const withQueue = this._applyOfflineQueueOverlay(normalized);
-            this.writeLocal(withQueue);
+            this._serverConfirmedData = normalized;
+            const withQueue = this._applyOfflineQueueOverlay(
+              this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+            );
+            this.writeLocal(withQueue, { alreadyNormalized: true, immediate: true });
             this._deliverData(withQueue, true);
+            this._recordEngineSuccess?.("rtdb");
           }
           this._emitConnection({ connected: true, error: "" });
           return { ok: true, throttled: false };
         } catch (err) {
           this.lastRtdbError = err?.code || err?.message || "RTDB_ERROR";
+          this.recordFetchTelemetry?.({
+            engine: "rtdb",
+            transport: this._rtdbTransportMode || "full_realtime",
+            ok: false
+          });
           return { ok: false, error: this.lastRtdbError };
         }
       }
     }
 
     if (this.engine === "pocketbase") {
-      const ok = await this.fetchPocketBaseOnce?.(true);
+      const ok = await this.fetchPocketBaseOnce?.(true, {
+        skipEdge: this._pbTransportMode === "tv_sse"
+      });
       if (this._isEcoPollingActive()) {
         this._scheduleNextEcoPoll();
       }

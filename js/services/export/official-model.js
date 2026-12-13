@@ -26,6 +26,7 @@ import {
 import { getResultStatusMeta, normalizeResultStatus } from "../audit-service.js";
 import { sanitizeClubName, sanitizeLogoUrl, normalizeTournamentLogoUrls } from "../data/branding.js";
 import { sanitizeTournamentSlug } from "../data/constants.js";
+import { buildExportManifest, formatVietnamDateStamp } from "./manifest.js";
 
 export const DEFAULT_EXPORT_OPTIONS = Object.freeze({
   includeTechnicalPrizes: true,
@@ -66,11 +67,43 @@ export function resolveExportOptions(tournament, overrides = {}) {
 }
 
 function formatDateYMDCompact(ts) {
-  const d = new Date(Number(ts) || Date.now());
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}${m}${day}`;
+  return formatVietnamDateStamp(ts);
+}
+
+function compareTextDeterministic(a, b) {
+  return String(a || "").localeCompare(String(b || ""), "vi");
+}
+
+function compareFlightsDeterministic(a, b) {
+  const numA = Number(a?.flightNumber);
+  const numB = Number(b?.flightNumber);
+  const safeA = Number.isFinite(numA) ? numA : Infinity;
+  const safeB = Number.isFinite(numB) ? numB : Infinity;
+  if (safeA !== safeB) return safeA - safeB;
+  return compareTextDeterministic(a?.id, b?.id);
+}
+
+function compareMatchesDeterministic(a, b) {
+  const dayA = normalizeMatchDay(a?.day);
+  const dayB = normalizeMatchDay(b?.day);
+  if (dayA !== dayB) return dayA - dayB;
+  const numA = Number(a?.matchNumber);
+  const numB = Number(b?.matchNumber);
+  const safeA = Number.isFinite(numA) ? numA : Infinity;
+  const safeB = Number.isFinite(numB) ? numB : Infinity;
+  if (safeA !== safeB) return safeA - safeB;
+  return compareTextDeterministic(a?.id, b?.id);
+}
+
+function compareExcludedGolfersDeterministic(a, b) {
+  const flA = Number(a?.flightNumber);
+  const flB = Number(b?.flightNumber);
+  const safeFlA = Number.isFinite(flA) ? flA : Infinity;
+  const safeFlB = Number.isFinite(flB) ? flB : Infinity;
+  if (safeFlA !== safeFlB) return safeFlA - safeFlB;
+  const nameCmp = compareTextDeterministic(a?.name, b?.name);
+  if (nameCmp !== 0) return nameCmp;
+  return compareTextDeterministic(a?.id, b?.id);
 }
 
 export function formatDateTimeVN(ts) {
@@ -608,11 +641,26 @@ function buildStrokeTeamExportSection(ev) {
 }
 
 function buildStrokeScorecards(ev, formatType) {
-  const cards = [];
-  (ev.evaluatedFlights || []).forEach((fl) => {
+  const rankById = new Map();
+  const primaryBoard =
+    formatType === "stroke_gross"
+      ? ev.grossLeaderboard || []
+      : ev.netLeaderboard || ev.grossLeaderboard || [];
+  primaryBoard.forEach((g, idx) => {
+    const gid = String(g?.id || "");
+    if (!gid) return;
+    const numericRank = Number(g?.rank);
+    rankById.set(gid, Number.isFinite(numericRank) ? numericRank : idx + 1);
+  });
+
+  const sortedFlights = [...(ev.evaluatedFlights || [])].sort(compareFlightsDeterministic);
+  const cardEntries = [];
+  sortedFlights.forEach((fl) => {
     const course = fl.stats?.courseData || getCourseData(fl.courseCombo || "AB");
     const frontHoles = course.frontNine.holes;
     const backHoles = course.backNine.holes;
+    const flightNum = Number(fl?.flightNumber);
+    const safeFlightNum = Number.isFinite(flightNum) ? flightNum : Infinity;
     (fl.players || []).forEach((p) => {
       if (p.excluded) return;
       const row = projectGolferPublicRow(p);
@@ -625,35 +673,55 @@ function buildStrokeScorecards(ev, formatType) {
           text: d?.rawGross !== null && d?.rawGross !== undefined ? String(d.rawGross) : "-"
         };
       };
-      cards.push({
-        kind: "stroke",
-        entityId: row.id,
-        title: row.name,
-        subtitle: `${fl.flightName} • ${course.name} • HDC ${row.effectiveHdc} • ${row.divisionName}`,
-        summaryLine:
-          formatType === "stroke_stableford"
-            ? `Gross: ${row.grossText} | Điểm Stableford: ${row.stablefordTotal}`
-            : `Gross: ${row.grossText} (${row.grossToParText}) | Net: ${row.netText} (${row.netToParText})`,
-        frontLabel: course.frontNine.shortLabel,
-        backLabel: course.backNine.shortLabel,
-        frontPar: course.frontPar,
-        backPar: course.backPar,
-        totalPar: course.totalPar,
-        frontOutGross: p.outStats?.rawGross ?? "-",
-        backInGross: p.inStats?.rawGross ?? "-",
-        totalGross: row.grossText,
-        frontHoles: frontHoles.map(mapHole),
-        backHoles: backHoles.map(mapHole)
+      const rankNum = rankById.has(row.id)
+        ? rankById.get(row.id)
+        : Number.isFinite(Number(row.rank))
+          ? Number(row.rank)
+          : Infinity;
+      cardEntries.push({
+        sortRank: rankNum,
+        sortFlight: safeFlightNum,
+        sortName: row.name,
+        sortId: row.id,
+        card: {
+          kind: "stroke",
+          entityId: row.id,
+          title: row.name,
+          subtitle: `${fl.flightName} • ${course.name} • HDC ${row.effectiveHdc} • ${row.divisionName}`,
+          summaryLine:
+            formatType === "stroke_stableford"
+              ? `Gross: ${row.grossText} | Điểm Stableford: ${row.stablefordTotal}`
+              : `Gross: ${row.grossText} (${row.grossToParText}) | Net: ${row.netText} (${row.netToParText})`,
+          frontLabel: course.frontNine.shortLabel,
+          backLabel: course.backNine.shortLabel,
+          frontPar: course.frontPar,
+          backPar: course.backPar,
+          totalPar: course.totalPar,
+          frontOutGross: p.outStats?.rawGross ?? "-",
+          backInGross: p.inStats?.rawGross ?? "-",
+          totalGross: row.grossText,
+          frontHoles: frontHoles.map(mapHole),
+          backHoles: backHoles.map(mapHole)
+        }
       });
     });
   });
-  return cards;
+
+  cardEntries.sort((a, b) => {
+    if (a.sortRank !== b.sortRank) return a.sortRank - b.sortRank;
+    if (a.sortFlight !== b.sortFlight) return a.sortFlight - b.sortFlight;
+    const nameCmp = compareTextDeterministic(a.sortName, b.sortName);
+    if (nameCmp !== 0) return nameCmp;
+    return compareTextDeterministic(a.sortId, b.sortId);
+  });
+
+  return cardEntries.map((entry) => entry.card);
 }
 
 function buildMatchPlayExportSection(ev, settings) {
   const teamAName = String(settings.teamAName || "ĐỘI A").trim();
   const teamBName = String(settings.teamBName || "ĐỘI B").trim();
-  const matches = ev.evaluatedMatches || [];
+  const matches = [...(ev.evaluatedMatches || [])].sort(compareMatchesDeterministic);
   const daysPresent = Array.from(
     new Set(matches.map((m) => normalizeMatchDay(m.day)))
   ).sort((a, b) => a - b);
@@ -729,7 +797,8 @@ function buildMatchPlayScorecards(ev, settings) {
   const shortA = String(settings.teamAShort || teamAName).trim();
   const shortB = String(settings.teamBShort || teamBName).trim();
 
-  return (ev.evaluatedMatches || []).map((m) => {
+  const sortedMatches = [...(ev.evaluatedMatches || [])].sort(compareMatchesDeterministic);
+  return sortedMatches.map((m) => {
     const s = m.stats || {};
     const course = s.courseData || MatchPlayEngine.getCourseForDay(normalizeMatchDay(m.day), settings, m);
     const mapHole = (h) => {
@@ -776,15 +845,28 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
   const settings = safeTournament.settings && typeof safeTournament.settings === "object" ? safeTournament.settings : {};
   const formatType = settings.formatType || "stroke_net";
   const isStroke = isStrokePlayFormat(formatType);
-  const ev =
-    evaluation && evaluation.mode
+  const isEvaluationObj = Boolean(evaluation && typeof evaluation === "object" && evaluation.mode);
+  const effectiveRawOptions =
+    !isEvaluationObj &&
+    evaluation &&
+    typeof evaluation === "object" &&
+    (!rawOptions || Object.keys(rawOptions).length === 0)
       ? evaluation
-      : isStroke
-        ? StrokePlayEngine.evaluateTournament(safeTournament)
-        : MatchPlayEngine.evaluateTournament(safeTournament);
+      : rawOptions && typeof rawOptions === "object"
+        ? rawOptions
+        : {};
+  const ev = isEvaluationObj
+    ? evaluation
+    : isStroke
+      ? StrokePlayEngine.evaluateTournament(safeTournament)
+      : MatchPlayEngine.evaluateTournament(safeTournament);
 
-  const options = resolveExportOptions(safeTournament, rawOptions);
-  const exportedAt = Number(rawOptions.exportedAt) || Date.now();
+  const options = resolveExportOptions(safeTournament, effectiveRawOptions);
+  const rawExportedAt = effectiveRawOptions.exportedAt;
+  const exportedAt =
+    rawExportedAt instanceof Date
+      ? rawExportedAt.getTime()
+      : Number(rawExportedAt) || Date.now();
   const resultStatus = normalizeResultStatus(settings.resultStatus, "LIVE");
   const statusMeta = getResultStatusMeta(resultStatus);
   const usedCombos = Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
@@ -816,7 +898,18 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
 
   const technicalPrizes = buildTechnicalPrizePlaceholders(usedCombos);
 
-  const fileName = buildOfficialExportFilename(safeTournament, exportedAt, rawOptions?.slug || "");
+  const resolvedSlug = String(effectiveRawOptions?.slug || safeTournament.slug || settings.slug || "").trim();
+  const fileName = buildOfficialExportFilename(safeTournament, exportedAt, effectiveRawOptions?.slug || "");
+  const manifest = buildExportManifest({
+    tournament: safeTournament,
+    slug: resolvedSlug,
+    sourceEngine: effectiveRawOptions?.sourceEngine || safeTournament.sourceEngine || "pocketbase",
+    officialStatus: resultStatus,
+    exportKind: "result",
+    options,
+    generatedAt: new Date(exportedAt).toISOString()
+  });
+
   if (isStroke) {
     const mainPrizes = buildStrokeMainPrizes(ev, settings, formatType);
     const useRawBestNet = formatType !== "stroke_stableford";
@@ -824,6 +917,9 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     const netLeaderboard = (ev.netLeaderboard || []).map((g) =>
       projectGolferPublicRow(g, { useRawNet: useRawBestNet })
     );
+    const excludedGolfers = [...(ev.excludedGolfers || [])]
+      .sort(compareExcludedGolfersDeterministic)
+      .map((g) => projectGolferPublicRow(g));
     const divisionLeaderboards = (ev.divisions || []).map((div) => ({
       divisionId: div.id,
       headerTitle: buildDivisionHeaderTitle(div),
@@ -838,6 +934,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
       formatType,
       fileName,
       exportedAt,
+      manifest,
       options,
       header,
       summary: {
@@ -850,6 +947,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
       mainPrizes,
       grossLeaderboard,
       netLeaderboard,
+      excludedGolfers,
       divisionLeaderboards,
       teamCompetition,
       matchPlay: null,
@@ -865,6 +963,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     formatType,
     fileName,
     exportedAt,
+    manifest,
     options,
     header,
     summary: {
@@ -875,6 +974,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     mainPrizes: null,
     grossLeaderboard: [],
     netLeaderboard: [],
+    excludedGolfers: [],
     divisionLeaderboards: [],
     teamCompetition: null,
     matchPlay,

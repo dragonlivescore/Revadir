@@ -2,8 +2,8 @@
  * Định tuyến URL đa giải đấu, Portal, đồng bộ dữ liệu, điều hướng view & bộ lọc Leaderboard.
  */
 
-import { MatchPlayEngine } from "../engines/match-play-engine.js";
-import { StrokePlayEngine, isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { evaluateTournamentCached, resetEvaluationCache } from "../services/evaluation-cache.js";
 import {
   DataService,
   sanitizeTournamentSlug,
@@ -103,9 +103,26 @@ export const navigationMixin = {
     const tvParams = parseTvUrlParams(window.location.search || "");
     this._pendingUrlTvConfig = tvParams.enabled && !tvParams.hasPin ? tvParams : null;
 
+    const dlDivision = String(params.get("division") || "").trim();
+    const dlStatus = String(params.get("status") || "").trim().toLowerCase();
+    const dlQuery = String(params.get("q") || "").trim();
+    const dlFlight = String(params.get("flight") || "").trim();
+    const dlGolfer = String(params.get("golfer") || "").trim();
+    this._pendingLeaderboardDeepLink =
+      dlDivision || dlStatus || dlQuery || dlFlight || dlGolfer
+        ? {
+            division: dlDivision,
+            status: dlStatus,
+            q: dlQuery,
+            flight: dlFlight,
+            golfer: dlGolfer
+          }
+        : null;
+
     const slug = this.getRouteSlugFromLocation();
 
     if (!slug) {
+      this._stopLeaderboardFreshnessTimer();
       DataService.disconnectTournament();
       this._caddieResumeAttemptedForSlug = "";
       this.state.currentSlug = "";
@@ -170,6 +187,7 @@ export const navigationMixin = {
     this.flushAllPendingCaddieDrafts();
     this.clearCaddieLockTimer();
     this._clearPeriodicBackupTimer();
+    this._stopLeaderboardFreshnessTimer();
 
     if (!this.state.systemAdminLoggedIn) {
       this.state.adminUnlocked = false;
@@ -196,8 +214,30 @@ export const navigationMixin = {
     this.state.strokeCompetitionTab = "individual";
     this.state.strokeTeamViewMode = "by_club";
     this.state.strokeTeamClubFilter = "all";
+    this.state.strokeDivisionTab = "gross";
+    this.state.strokeDisplayMode = "table";
+    this.state.strokeStatusFilter = "all";
+    this.state.strokeCourseFilter = "all";
+    this.state.strokeSearchQuery = "";
+    this.state.strokeFiltersOpen = false;
+    this.state.matchSearchQuery = "";
+    this.state.leaderboardFilter = "all";
     this.state.teamRosterDraft = {};
+    this.state.strokeVisibleRowLimit = 200;
+    this.state.strokeShowAllRows = false;
+    this.state.highlightedGolferId = "";
+    this.state.evaluationRevisionKey = "";
+    this.state.preflightReport = null;
+    this.state.preflightLoading = false;
+    this.state.officialExportOptions = null;
+    this.state.officialExportProgress = null;
+    this.state.lastDryRunParity = null;
     this._initializedDefaultDayTab = false;
+    if (typeof document !== "undefined") {
+      const strokeSearchEl = document.getElementById("stroke-search-input");
+      if (strokeSearchEl) strokeSearchEl.value = "";
+    }
+    resetEvaluationCache();
     LeaderboardUI.resetRenderCache?.();
 
     setElText("loading-slug-text", `Đang tải giải đấu "/${cleanSlug}"...`);
@@ -324,18 +364,52 @@ export const navigationMixin = {
     this.flushAllPendingCaddieDrafts();
     this.clearCaddieLockTimer();
     this._clearPeriodicBackupTimer();
+    this._stopLeaderboardFreshnessTimer();
     this.closeOpsDashboard?.();
     this.closeAuditModal?.();
+    this.closePreflightModal?.();
+    this.closeOfficialExportModal?.();
     DataService.disconnectTournament();
 
     this.state.currentSlug = "";
     this.state.notFoundSlug = "";
     this.state.tournament = null;
     this.state.evaluation = null;
+    this.state.prevItemSignatures = {};
     this.state.activeCaddieMatchId = null;
     this.state.activeCaddieFlightId = null;
     this.state.caddieSoftUnlockedHoles = {};
+    this.state.serverBackups = [];
+    this.state.serverBackupsLoadedOnce = false;
+    this.state.strokeCompetitionTab = "individual";
+    this.state.strokeTeamViewMode = "by_club";
+    this.state.strokeTeamClubFilter = "all";
+    this.state.strokeDivisionTab = "gross";
+    this.state.strokeDisplayMode = "table";
+    this.state.strokeStatusFilter = "all";
+    this.state.strokeCourseFilter = "all";
+    this.state.strokeSearchQuery = "";
+    this.state.strokeFiltersOpen = false;
+    this.state.matchSearchQuery = "";
+    this.state.leaderboardFilter = "all";
+    this.state.teamRosterDraft = {};
+    this.state.strokeVisibleRowLimit = 200;
+    this.state.strokeShowAllRows = false;
+    this.state.highlightedGolferId = "";
+    this.state.evaluationRevisionKey = "";
+    this.state.preflightReport = null;
+    this.state.preflightLoading = false;
+    this.state.officialExportOptions = null;
+    this.state.officialExportProgress = null;
+    this.state.lastDryRunParity = null;
+    this._initializedDefaultDayTab = false;
     this._pendingUrlPin = null;
+    if (typeof document !== "undefined") {
+      const strokeSearchEl = document.getElementById("stroke-search-input");
+      if (strokeSearchEl) strokeSearchEl.value = "";
+    }
+    resetEvaluationCache();
+    LeaderboardUI.resetRenderCache?.();
 
     if (window.history?.pushState && (window.location.pathname !== "/" || window.location.search || window.location.hash)) {
       window.history.pushState({}, "", "/");
@@ -348,19 +422,82 @@ export const navigationMixin = {
 
   async loadPortalTournaments() {
     this.state.portalLoading = true;
+    this.state.portalLoadingMore = false;
+    this.state.portalPage = 1;
+    this.state.portalHasMore = false;
+    this.state.portalTotalItems = 0;
     this.renderPortalAuthButtons();
     toggleElHidden("portal-public-loading", false);
     toggleElHidden("portal-public-empty", true);
+    toggleElHidden("portal-public-load-more-wrap", true);
 
     try {
-      const list = await DataService.loadTournamentsIndex();
-      this.state.portalPublicTournaments = Array.isArray(list) ? list : [];
+      if (typeof DataService.loadPublicPortalPage === "function") {
+        const pageRes = await DataService.loadPublicPortalPage({ page: 1, perPage: 24 });
+        const items = Array.isArray(pageRes?.items) ? pageRes.items : [];
+        this.state.portalPublicTournaments = items;
+        this.state.portalPage = Number(pageRes?.page) || 1;
+        this.state.portalHasMore = Boolean(pageRes?.hasMore);
+        this.state.portalTotalItems = Number(pageRes?.totalItems) || items.length;
+      } else {
+        const list = await DataService.loadTournamentsIndex();
+        const items = Array.isArray(list) ? list : [];
+        this.state.portalPublicTournaments = items;
+        this.state.portalPage = 1;
+        this.state.portalHasMore = false;
+        this.state.portalTotalItems = items.length;
+      }
     } catch (err) {
       log.logError(err, { details: { action: "loadPortalTournaments" } });
       this.state.portalPublicTournaments = [];
+      this.state.portalPage = 1;
+      this.state.portalHasMore = false;
+      this.state.portalTotalItems = 0;
     } finally {
       this.state.portalLoading = false;
       toggleElHidden("portal-public-loading", true);
+      this.renderPortalPublicTournaments();
+    }
+  },
+
+  async loadMorePortalTournaments() {
+    if (
+      this.state.portalLoading ||
+      this.state.portalLoadingMore ||
+      !this.state.portalHasMore ||
+      typeof DataService.loadPublicPortalPage !== "function"
+    ) {
+      return;
+    }
+
+    this.state.portalLoadingMore = true;
+    this.renderPortalPublicTournaments();
+
+    try {
+      const nextPage = (Number(this.state.portalPage) || 1) + 1;
+      const pageRes = await DataService.loadPublicPortalPage({ page: nextPage, perPage: 24 });
+      const newItems = Array.isArray(pageRes?.items) ? pageRes.items : [];
+      const existing = Array.isArray(this.state.portalPublicTournaments)
+        ? this.state.portalPublicTournaments
+        : [];
+      const seenSlugs = new Set(existing.map((it) => String(it?.slug || "")));
+      const merged = [...existing];
+      for (const item of newItems) {
+        const slugKey = String(item?.slug || "");
+        if (!slugKey || !seenSlugs.has(slugKey)) {
+          if (slugKey) seenSlugs.add(slugKey);
+          merged.push(item);
+        }
+      }
+      this.state.portalPublicTournaments = merged;
+      this.state.portalPage = Number(pageRes?.page) || nextPage;
+      this.state.portalHasMore = Boolean(pageRes?.hasMore);
+      this.state.portalTotalItems = Number(pageRes?.totalItems) || merged.length;
+    } catch (err) {
+      log.logError(err, { details: { action: "loadMorePortalTournaments" } });
+      this.showToast("⚠️ Không tải thêm được danh sách giải đấu. Vui lòng thử lại!");
+    } finally {
+      this.state.portalLoadingMore = false;
       this.renderPortalPublicTournaments();
     }
   },
@@ -392,6 +529,7 @@ export const navigationMixin = {
     if (publicList.length === 0) {
       listEl.innerHTML = "";
       toggleElHidden("portal-public-empty", false);
+      toggleElHidden("portal-public-load-more-wrap", true);
       return;
     }
 
@@ -450,6 +588,29 @@ export const navigationMixin = {
         `;
       })
       .join("");
+
+    const loadMoreWrap = document.getElementById("portal-public-load-more-wrap");
+    if (loadMoreWrap) {
+      if (this.state.portalHasMore) {
+        const totalItems = Math.max(publicList.length, Number(this.state.portalTotalItems) || 0);
+        const loadingMore = Boolean(this.state.portalLoadingMore);
+        loadMoreWrap.classList.remove("hidden");
+        loadMoreWrap.innerHTML = `
+          <button type="button" onclick="App.loadMorePortalTournaments()" ${loadingMore ? "disabled" : ""}
+            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-sm transition">
+            <span>${loadingMore ? "Đang tải thêm giải đấu..." : "Xem thêm giải đấu"}</span>
+            ${
+              totalItems > publicList.length
+                ? `<span class="px-2 py-0.5 rounded-full bg-white/15 text-[11px] font-bold tabular-nums">${publicList.length}/${totalItems}</span>`
+                : ""
+            }
+          </button>
+        `;
+      } else {
+        loadMoreWrap.classList.add("hidden");
+        loadMoreWrap.innerHTML = "";
+      }
+    }
   },
 
   onHeroBannerImageLoad(imgEl) {
@@ -572,13 +733,18 @@ export const navigationMixin = {
       getAdminUI()?.renderScoreEntryTopbar?.(this);
     }
     this._updateTvFooterStatus?.();
+    LeaderboardUI.renderFreshnessBar?.(this);
   },
 
   handleDataUpdate(tournament) {
     const isStroke = isStrokePlayFormat(tournament.settings.formatType);
-    const evaluation = isStroke
-      ? StrokePlayEngine.evaluateTournament(tournament)
-      : MatchPlayEngine.evaluateTournament(tournament);
+    const evalResult = evaluateTournamentCached(tournament, {
+      slug: this.state.currentSlug || this.state.slug || ""
+    });
+    const evaluation = evalResult.evaluation;
+    this.state.evaluationRevisionKey = evalResult.revisionKey || "";
+    this.state.lastEvalMode = evalResult.mode || "full";
+    this.state.lastDataUpdatedAt = Date.now();
 
     const prevSigs = this.state.prevItemSignatures;
     const changedIds = new Set();
@@ -607,6 +773,8 @@ export const navigationMixin = {
     this.state.evaluation = evaluation;
     this.state.prevItemSignatures = nextSigs;
     this._onTvDataUpdated?.(tournament, evaluation);
+
+    const deepLinkOpenGolferId = this._applyPendingLeaderboardDeepLink(tournament, evaluation, isStroke);
 
     this.applyTeamThemeColors(tournament.settings);
 
@@ -672,6 +840,16 @@ export const navigationMixin = {
       } else {
         LeaderboardUI.render(this, changedIds);
       }
+      LeaderboardUI.renderFreshnessBar?.(this);
+    }
+
+    if (
+      deepLinkOpenGolferId &&
+      this.state.view === "leaderboard" &&
+      !this.state.tvMode &&
+      typeof this.openGolferScorecard === "function"
+    ) {
+      this.openGolferScorecard(deepLinkOpenGolferId);
     }
 
     // Tự động khôi phục màn hình Caddie nếu reload trang trong vòng 24h (không cần nhập lại PIN)
@@ -778,8 +956,14 @@ export const navigationMixin = {
     if (viewName !== "admin" && this.state.officialExportModalOpen) {
       this.closeOfficialExportModal?.();
     }
+    if (viewName !== "admin" && this.state.preflightModalOpen) {
+      this.closePreflightModal?.();
+    }
     if (viewName !== "admin" && this.state.swapGolfersModal?.open) {
       this.closeSwapGolfersModal?.();
+    }
+    if (viewName !== "leaderboard") {
+      this.state.highlightedGolferId = "";
     }
 
     if (this.state.view === "caddie" && viewName !== "caddie") {
@@ -816,6 +1000,9 @@ export const navigationMixin = {
 
     if (viewName !== "leaderboard" && this.state.tvMode) {
       this.setTvMode(false);
+    }
+    if (viewName !== "leaderboard") {
+      this._stopLeaderboardFreshnessTimer();
     }
 
     const caddieEntityType =
@@ -864,6 +1051,8 @@ export const navigationMixin = {
       }
     } else if (viewName === "leaderboard") {
       LeaderboardUI.render(this);
+      LeaderboardUI.renderFreshnessBar?.(this);
+      this._startLeaderboardFreshnessTimer();
     } else if (viewName === "caddie") {
       CaddieUI.render(this);
     } else if (viewName === "admin") {
@@ -938,12 +1127,224 @@ export const navigationMixin = {
   setStrokeDivisionTab(tabId) {
     this.state.strokeDivisionTab = tabId;
     this.state.strokeDisplayMode = "table";
+    this.state.strokeVisibleRowLimit = 200;
+    this.state.strokeShowAllRows = false;
+    this.state.highlightedGolferId = "";
     LeaderboardUI.render(this, new Set(), { forceFullRender: true });
   },
 
   setStrokeDisplayMode(mode) {
     this.state.strokeDisplayMode = mode === "flights" ? "flights" : "table";
     LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+  },
+
+  expandStrokeLeaderboardWindow() {
+    const cur = Math.max(200, Number(this.state.strokeVisibleRowLimit) || 200);
+    this.state.strokeVisibleRowLimit = cur + 200;
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  showAllStrokeLeaderboardRows() {
+    this.state.strokeShowAllRows = true;
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  _applyPendingLeaderboardDeepLink(tournament, evaluation, isStroke) {
+    const dl = this._pendingLeaderboardDeepLink;
+    if (!dl || this._pendingUrlPin) return "";
+    this._pendingLeaderboardDeepLink = null;
+
+    const statusAliasMap = {
+      all: "all",
+      live: "live",
+      playing: "live",
+      finished: "finished",
+      upcoming: "upcoming",
+      not_started: "upcoming"
+    };
+
+    if (isStroke) {
+      if (dl.division) {
+        const divLower = dl.division.toLowerCase();
+        if (divLower === "team" && evaluation?.teamCompetition?.enabled) {
+          this.state.strokeCompetitionTab = "team";
+        } else if (divLower === "best_gross" || divLower === "gross") {
+          this.state.strokeCompetitionTab = "individual";
+          this.state.strokeDivisionTab = "gross";
+        } else if (
+          (divLower === "best_net" || divLower === "net_all") &&
+          tournament?.settings?.prizeConfig?.enableBestNet
+        ) {
+          this.state.strokeCompetitionTab = "individual";
+          this.state.strokeDivisionTab = "net_all";
+        } else {
+          const matchedDiv = (evaluation?.divisions || []).find(
+            (d) => String(d.id || "").toLowerCase() === divLower
+          );
+          if (matchedDiv) {
+            this.state.strokeCompetitionTab = "individual";
+            this.state.strokeDivisionTab = matchedDiv.id;
+          }
+        }
+      }
+
+      if (dl.status && statusAliasMap[dl.status]) {
+        this.state.strokeStatusFilter = statusAliasMap[dl.status];
+      }
+
+      if (dl.q) {
+        this.state.strokeSearchQuery = dl.q;
+        this.state.strokeFiltersOpen = true;
+        if (typeof document !== "undefined") {
+          const searchInput = document.getElementById("stroke-search-input");
+          if (searchInput) searchInput.value = dl.q;
+        }
+      }
+
+      if (dl.flight) {
+        const fTarget = dl.flight.toLowerCase();
+        const matchedFlight = (evaluation?.evaluatedFlights || []).find(
+          (fl) =>
+            String(fl.id || "").toLowerCase() === fTarget ||
+            String(fl.flightCode || "").toLowerCase() === fTarget ||
+            String(fl.flightName || "").toLowerCase() === fTarget
+        );
+        this.state.strokeCompetitionTab = "individual";
+        this.state.strokeDisplayMode = "flights";
+        if (!dl.q && matchedFlight) {
+          this.state.strokeSearchQuery = matchedFlight.flightName || dl.flight;
+          this.state.strokeFiltersOpen = true;
+          if (typeof document !== "undefined") {
+            const searchInput = document.getElementById("stroke-search-input");
+            if (searchInput) searchInput.value = this.state.strokeSearchQuery;
+          }
+        }
+      }
+
+      if (dl.golfer) {
+        const gTarget = dl.golfer.toLowerCase();
+        const allPool = [
+          ...(evaluation?.grossLeaderboard || []),
+          ...(evaluation?.excludedGolfers || [])
+        ];
+        const matchedGolfer = allPool.find((g) => String(g.id || "").toLowerCase() === gTarget);
+        if (matchedGolfer) {
+          this.state.highlightedGolferId = matchedGolfer.id;
+          this.state.strokeCompetitionTab = "individual";
+          this.state.strokeDisplayMode = "table";
+          return matchedGolfer.id;
+        }
+      }
+      return "";
+    }
+
+    // Match Play deep links
+    if (dl.status) {
+      const mapped = statusAliasMap[dl.status] || (dl.status === "4b" ? "4B" : dl.status === "sm" ? "SM" : "");
+      if (mapped) {
+        this.state.leaderboardFilter = mapped;
+      }
+    }
+    if (dl.q) {
+      this.state.matchSearchQuery = dl.q;
+    }
+    return "";
+  },
+
+  buildLeaderboardDeepLink(extraParams = {}) {
+    if (typeof window === "undefined") return "";
+    const slug = this.state.currentSlug || this.getRouteSlugFromLocation?.() || "";
+    const origin = window.location?.origin || "";
+    const basePath = slug ? `/${encodeURIComponent(slug)}` : window.location?.pathname || "/";
+    const params = new URLSearchParams();
+    const isStroke = isStrokePlayFormat(this.state.tournament?.settings?.formatType);
+
+    if (isStroke) {
+      if (this.state.strokeCompetitionTab === "team") {
+        params.set("division", "team");
+      } else if (this.state.strokeDivisionTab === "net_all") {
+        params.set("division", "best_net");
+      } else if (this.state.strokeDivisionTab && this.state.strokeDivisionTab !== "gross") {
+        params.set("division", String(this.state.strokeDivisionTab));
+      }
+      if (this.state.strokeStatusFilter && this.state.strokeStatusFilter !== "all") {
+        params.set("status", String(this.state.strokeStatusFilter));
+      }
+      const qVal = String(this.state.strokeSearchQuery || "").trim();
+      if (qVal) {
+        params.set("q", qVal);
+      }
+      if (this.state.openScorecardType === "golfer" && this.state.openScorecardId) {
+        params.set("golfer", String(this.state.openScorecardId));
+      } else if (this.state.highlightedGolferId) {
+        params.set("golfer", String(this.state.highlightedGolferId));
+      }
+    } else {
+      if (this.state.leaderboardFilter && this.state.leaderboardFilter !== "all") {
+        params.set("status", String(this.state.leaderboardFilter));
+      }
+      const qVal = String(this.state.matchSearchQuery || "").trim();
+      if (qVal) {
+        params.set("q", qVal);
+      }
+    }
+
+    if (extraParams && typeof extraParams === "object") {
+      Object.entries(extraParams).forEach(([k, v]) => {
+        if (v === null || v === undefined || v === "") params.delete(k);
+        else params.set(k, String(v));
+      });
+    }
+
+    const qs = params.toString();
+    return `${origin}${basePath}${qs ? `?${qs}` : ""}`;
+  },
+
+  async copyLeaderboardDeepLink(extraParams = {}) {
+    const url = this.buildLeaderboardDeepLink(extraParams);
+    if (!url) return "";
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      this.showToast?.("🔗 Đã sao chép liên kết bảng xếp hạng!");
+    } catch (e) {
+      this.showToast?.("⚠️ Không thể sao chép tự động — vui lòng sao chép link trên thanh địa chỉ.");
+    }
+    return url;
+  },
+
+  _startLeaderboardFreshnessTimer() {
+    this._stopLeaderboardFreshnessTimer();
+    if (this.state.view !== "leaderboard" || this.state.tvMode) return;
+    this._leaderboardFreshnessTimer = setInterval(() => {
+      if (this.state.view !== "leaderboard" || this.state.tvMode) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      LeaderboardUI.renderFreshnessBar?.(this);
+    }, 5000);
+    if (!this._freshnessUnloadBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      this._freshnessUnloadBound = true;
+      window.addEventListener("beforeunload", () => {
+        this._stopLeaderboardFreshnessTimer();
+      });
+    }
+  },
+
+  _stopLeaderboardFreshnessTimer() {
+    if (this._leaderboardFreshnessTimer) {
+      clearInterval(this._leaderboardFreshnessTimer);
+      this._leaderboardFreshnessTimer = null;
+    }
   },
 
   setStrokeStatusFilter(status) {
@@ -982,9 +1383,14 @@ export const navigationMixin = {
       icon.classList.add("spin-once");
     }
     const res = await DataService.manualRefresh();
+    LeaderboardUI.renderFreshnessBar?.(this);
     if (res.throttled) this.showToast("Dữ liệu vừa được cập nhật tức thì!");
     else if (res.ok) this.showToast("Đã làm mới bảng điểm mới nhất!");
     else this.showToast("Không thể làm mới lúc này. Kiểm tra mạng!");
+  },
+
+  manualRefreshData() {
+    return this.manualRefreshNow();
   },
 
   onSyncBadgeClick(event) {

@@ -9,10 +9,19 @@
 
 import { buildZipArchive } from "./zip-writer.js";
 import { buildOfficialExportModel } from "./official-model.js";
+import { buildExportManifest } from "./manifest.js";
 import { ERROR_CODES, createAppError } from "../../utils/errors.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("official-docx");
+
+function emitProgress(onProgress, percent, label) {
+  if (typeof onProgress !== "function") return;
+  try {
+    const safePct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    onProgress(safePct, String(label || ""));
+  } catch (_) {}
+}
 
 function toRoman(num) {
   const map = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
@@ -536,7 +545,7 @@ function buildMatchPlaySectionXml(model, romanNum) {
   return parts.join("");
 }
 
-function buildScorecardsSectionXml(model, romanNum) {
+function buildScorecardsSectionXml(model, romanNum, onProgress = null) {
   const cards = model.scorecards || [];
   const parts = [buildSectionHeadingXml(`${toRoman(romanNum)}. PHIẾU KẾT QUẢ CHI TIẾT (18 HỐ)`, { pageBreakBefore: true })];
   if (cards.length === 0) {
@@ -546,11 +555,11 @@ function buildScorecardsSectionXml(model, romanNum) {
 
   const cols = [1500, 740, 740, 740, 740, 740, 740, 740, 740, 740, 1540]; // 9700 dxa
 
-  const makeNineTable = (nineLabel, holes, sumLabel, parSum, scoreSum) => {
+  const makeNineTable = (nineLabel, holes, sumLabel, parSum, scoreSum, kind = "stroke") => {
     const hCells = [nineLabel, ...holes.map((h) => String(h.holeNumber)), sumLabel];
     const pCells = ["Par", ...holes.map((h) => String(h.par)), String(parSum)];
     const sCells = [
-      cards[0]?.kind === "stroke" ? "Gậy" : "Thắng",
+      kind === "stroke" ? "Gậy" : "Thắng",
       ...holes.map((h) => h.text),
       scoreSum !== undefined ? String(scoreSum) : "-"
     ];
@@ -574,7 +583,8 @@ function buildScorecardsSectionXml(model, romanNum) {
     return buildTableXml(cols, mkRow(hCells, true) + mkRow(pCells) + mkRow(sCells), { bordered: true });
   };
 
-  cards.forEach((card) => {
+  const reportStep = Math.max(1, Math.floor(cards.length / 10));
+  cards.forEach((card, idx) => {
     parts.push(
       buildParagraphXml(
         [
@@ -584,16 +594,21 @@ function buildScorecardsSectionXml(model, romanNum) {
         { spaceBefore: 120, spaceAfter: 20, keepNext: true }
       ),
       buildParagraphXml(card.summaryLine, { italic: true, size: 19, spaceBefore: 0, spaceAfter: 40, keepNext: true }),
-      makeNineTable(card.frontLabel, card.frontHoles, "OUT", card.frontPar, card.frontOutGross),
+      makeNineTable(card.frontLabel, card.frontHoles, "OUT", card.frontPar, card.frontOutGross, card.kind),
       buildParagraphXml("", { size: 8, spaceBefore: 0, spaceAfter: 20 }),
       makeNineTable(
         card.backLabel,
         card.backHoles,
         card.kind === "stroke" ? "IN" : "TOT",
         card.backPar,
-        card.kind === "stroke" ? card.backInGross : "-"
+        card.kind === "stroke" ? card.backInGross : "-",
+        card.kind
       )
     );
+    if (onProgress && ((idx + 1) % reportStep === 0 || idx === cards.length - 1)) {
+      const pct = 50 + Math.round(((idx + 1) / cards.length) * 35);
+      emitProgress(onProgress, pct, `Đang dựng phiếu điểm (${idx + 1}/${cards.length})...`);
+    }
   });
 
   return parts.join("");
@@ -686,6 +701,14 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
   const safeModel = model || {};
   const opts = rawOptions || safeModel.options || {};
   const h = safeModel.header || {};
+  const onProgress =
+    typeof assetOptions?.onProgress === "function"
+      ? assetOptions.onProgress
+      : typeof opts?.onProgress === "function"
+        ? opts.onProgress
+        : null;
+
+  emitProgress(onProgress, 20, "Đang dựng tiêu đề và cấu trúc tài liệu Word...");
 
   const logoBytes =
     opts.includeWatermark && assetOptions?.logoBytes instanceof Uint8Array && assetOptions.logoBytes.length > 0
@@ -743,9 +766,13 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
     bodyBlocks.push(buildMatchPlaySectionXml(safeModel, romanIdx++));
   }
 
+  emitProgress(onProgress, 48, "Đang hoàn thiện bảng kết quả chính...");
+
   if (opts.includeScorecards) {
-    bodyBlocks.push(buildScorecardsSectionXml(safeModel, romanIdx++));
+    bodyBlocks.push(buildScorecardsSectionXml(safeModel, romanIdx++, onProgress));
   }
+
+  emitProgress(onProgress, 88, "Đang đóng gói tệp Word (.docx) và manifest...");
 
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -795,11 +822,22 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="json" ContentType="application/json"/>
   ${imgContentType}
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
 </Types>`;
+
+  const manifestPayload =
+    safeModel.manifest && typeof safeModel.manifest === "object"
+      ? safeModel.manifest
+      : buildExportManifest({
+          officialStatus: h.resultStatus || "DRAFT",
+          exportKind: "result",
+          options: opts,
+          generatedAt: safeModel.exportedAt ? new Date(safeModel.exportedAt).toISOString() : undefined
+        });
 
   const entries = [
     { name: "[Content_Types].xml", data: contentTypesXml },
@@ -807,7 +845,8 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
     { name: "word/document.xml", data: documentXml },
     { name: "word/styles.xml", data: stylesXml },
     { name: "word/_rels/document.xml.rels", data: docRelsXml },
-    { name: "word/header1.xml", data: buildHeaderXml(safeModel, opts, hasLogoMedia) }
+    { name: "word/header1.xml", data: buildHeaderXml(safeModel, opts, hasLogoMedia) },
+    { name: "dgl-manifest.json", data: JSON.stringify(manifestPayload, null, 2) }
   ];
 
   if (hasLogoMedia) {
@@ -823,7 +862,9 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
     );
   }
 
-  return buildZipArchive(entries, new Date(safeModel.exportedAt || Date.now()));
+  const archiveBytes = buildZipArchive(entries, new Date(safeModel.exportedAt || Date.now()));
+  emitProgress(onProgress, 100, "Hoàn tất tạo tệp Word (.docx)");
+  return archiveBytes;
 }
 
 function decodeBase64ToBytes(b64) {
@@ -918,11 +959,26 @@ export async function downloadOfficialDocx(tournament, evaluation = null, option
     });
   }
 
-  const model = buildOfficialExportModel(tournament, evaluation, options);
+  const isEvaluationObj = Boolean(evaluation && typeof evaluation === "object" && evaluation.mode);
+  const resolvedEval = isEvaluationObj ? evaluation : null;
+  const resolvedOptions =
+    !isEvaluationObj &&
+    evaluation &&
+    typeof evaluation === "object" &&
+    (!options || Object.keys(options).length === 0)
+      ? evaluation
+      : options && typeof options === "object"
+        ? options
+        : {};
+  const onProgress = typeof resolvedOptions.onProgress === "function" ? resolvedOptions.onProgress : null;
+
+  emitProgress(onProgress, 5, "Đang tổng hợp dữ liệu kết quả giải đấu...");
+  const model = buildOfficialExportModel(tournament, resolvedEval, resolvedOptions);
+  emitProgress(onProgress, 12, "Đang chuẩn bị tài nguyên logo watermark...");
   const logoAsset = model.options.includeWatermark
     ? await resolveLogoAssetBytes(model.header.logoUrl)
     : null;
-  const bytes = buildOfficialDocxBytes(model, model.options, logoAsset || {});
+  const bytes = buildOfficialDocxBytes(model, model.options, { ...(logoAsset || {}), onProgress });
 
   if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof Blob !== "undefined") {
     const blob = new Blob([bytes], {
@@ -940,7 +996,9 @@ export async function downloadOfficialDocx(tournament, evaluation = null, option
 
   return {
     ok: true,
+    filename: model.fileName,
     fileName: model.fileName,
+    manifest: model.manifest,
     byteLength: bytes.length,
     model
   };

@@ -480,9 +480,13 @@ export const offlineQueueMixin = {
       { type: "match", prop: "matches" }
     ];
 
+    let result = incoming;
+    let clonedRoot = false;
+
     for (const { type, prop } of entityGroups) {
-      const list = incoming[prop];
+      let list = result[prop];
       if (!Array.isArray(list)) continue;
+      let clonedList = false;
       const fallbackList = Array.isArray(fallbackState?.[prop]) ? fallbackState[prop] : null;
 
       for (let i = 0; i < list.length; i++) {
@@ -500,6 +504,15 @@ export const offlineQueueMixin = {
             const fallbackItem = fallbackList?.find((x) => x && x.id === item.id);
             const fallbackTs = Number(fallbackItem?.updatedAt) || 0;
             if (fallbackItem && fallbackTs >= incomingTs) {
+              if (!clonedRoot) {
+                result = { ...result };
+                clonedRoot = true;
+              }
+              if (!clonedList) {
+                list = list.slice();
+                result[prop] = list;
+                clonedList = true;
+              }
               list[i] = JSON.parse(JSON.stringify(fallbackItem));
               continue;
             }
@@ -519,7 +532,7 @@ export const offlineQueueMixin = {
       }
     }
 
-    return incoming;
+    return result;
   },
 
   _revertRejectedQueuedOp(op, slug = this.tournamentSlug) {

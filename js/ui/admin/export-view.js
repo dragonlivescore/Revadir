@@ -5,12 +5,42 @@
  */
 
 import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
+import { DataService } from "../../services/data-service.js";
 import { escapeHtml } from "../../utils/dom.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("export-view");
 
+function buildProgressInnerHtml(progress) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(progress?.pct) || 0)));
+  const label = String(progress?.label || "Đang tạo tệp kết quả...");
+  return `
+    <div class="flex items-center justify-between gap-2 text-xs font-extrabold text-emerald-950">
+      <span class="truncate">${escapeHtml(label)}</span>
+      <span class="tabular-nums shrink-0">${pct}%</span>
+    </div>
+    <div class="w-full h-2 rounded-full bg-emerald-100 overflow-hidden mt-1.5">
+      <div class="h-2 rounded-full bg-emerald-600 transition-all duration-150" style="width: ${pct}%"></div>
+    </div>
+  `;
+}
+
 export const adminExportMixin = {
+  renderOfficialExportProgress(app) {
+    try {
+      const box = document.getElementById("official-export-progress");
+      if (!box) return;
+      const progress = app?.state?.officialExportProgress;
+      if (!progress) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+      }
+      box.classList.remove("hidden");
+      box.innerHTML = buildProgressInnerHtml(progress);
+    } catch (_) {}
+  },
+
   renderOfficialExportModal(app, exportSvc) {
     try {
       if (!app?.state?.officialExportModalOpen || !app?.state?.tournament || !exportSvc) return;
@@ -24,9 +54,11 @@ export const adminExportMixin = {
       const options = exportSvc.resolveExportOptions(tournament, app.state.officialExportOptions || {});
       app.state.officialExportOptions = options;
 
+      const sourceEngine = app.state.connection?.engine || DataService.engine || "pocketbase";
       const model = exportSvc.buildOfficialExportModel(tournament, evaluation, {
         ...options,
-        slug: app.state.currentSlug || ""
+        slug: app.state.currentSlug || app.state.slug || DataService.tournamentSlug || "",
+        sourceEngine
       });
       if (subEl) {
         subEl.textContent = `${model.header.tournamentName} • ${model.header.formatLabel}`;
@@ -96,10 +128,69 @@ export const adminExportMixin = {
         .join("");
 
       const previewHtml = exportSvc.renderOfficialExportPreviewHtml(model, options);
+      const manifest = model.manifest || {};
+      const activeProgress = app.state.officialExportProgress || null;
+      const progressBoxHtml = `
+        <div id="official-export-progress" class="${
+          activeProgress ? "" : "hidden "
+        }rounded-2xl bg-emerald-50 border border-emerald-300 px-4 py-3">
+          ${activeProgress ? buildProgressInnerHtml(activeProgress) : ""}
+        </div>
+      `;
+
+      const manifestCardHtml = `
+        <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h4 class="text-xs font-black uppercase tracking-wide text-slate-800">🧾 Manifest &amp; Đối chiếu Export</h4>
+              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-black">🔒 Không chứa mã PIN</span>
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button type="button" onclick="App.printOfficialExportPreview()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-extrabold transition">
+                🖨 In / PDF
+              </button>
+              <button type="button" onclick="App.downloadOfficialExportWord()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition">
+                📥 Tải Word (.docx)
+              </button>
+              <button type="button" onclick="App.downloadOfficialCsvFallback()" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold transition">
+                📄 Xuất CSV dự phòng
+              </button>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+            <div class="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div class="text-[9.5px] font-bold uppercase text-slate-400">Checksum</div>
+              <div class="font-mono font-black text-slate-900 truncate">#${escapeHtml(String(manifest.parityChecksum || "—"))}</div>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div class="text-[9.5px] font-bold uppercase text-slate-400">Revision</div>
+              <div class="font-mono font-extrabold text-slate-900 tabular-nums">${escapeHtml(String(manifest.revision ?? 0))}</div>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div class="text-[9.5px] font-bold uppercase text-slate-400">Nguồn Engine</div>
+              <div class="font-extrabold text-slate-900 uppercase truncate">${escapeHtml(String(manifest.sourceEngine || sourceEngine))}</div>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div class="text-[9.5px] font-bold uppercase text-slate-400">Trạng thái</div>
+              <div class="font-extrabold text-slate-900 uppercase truncate">${escapeHtml(String(manifest.officialStatus || model.header.resultStatus || "DRAFT"))}</div>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div class="text-[9.5px] font-bold uppercase text-slate-400">Múi giờ</div>
+              <div class="font-mono font-bold text-slate-800 truncate">${escapeHtml(String(manifest.timezone || "Asia/Ho_Chi_Minh"))}</div>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div class="text-[9.5px] font-bold uppercase text-slate-400">Schema</div>
+              <div class="font-mono font-bold text-slate-800">v${escapeHtml(String(manifest.schemaVersion ?? 1))}</div>
+            </div>
+          </div>
+        </div>
+      `;
 
       bodyEl.innerHTML = `
         <div class="space-y-4">
           ${statusBannerHtml}
+          ${progressBoxHtml}
+          ${manifestCardHtml}
 
           <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">

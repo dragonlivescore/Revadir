@@ -7,29 +7,90 @@
 
 import { hasValidTournamentPayload } from "./constants.js";
 
+function _perfNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
 export const syncEdgeMixin = {
   async fetchEdgeLeaderboardOnce(isManual = false) {
     if (!this.tournamentSlug || this._edgeApiSupported === false) {
       return { handled: false, ok: false };
     }
     const slugAtFetch = this.tournamentSlug;
+    const t0 = _perfNow();
     try {
       const isRtdb = this.engine === "rtdb";
+      const isTvMode = Boolean(this.clientContext?.tvMode === true);
+      const forceFresh = Boolean(isManual);
       const q = new URLSearchParams({
         slug: slugAtFetch,
         engine: isRtdb ? "rtdb" : "pocketbase"
       });
-      if (isManual && !isRtdb) {
+      if (isTvMode) {
+        q.set("projection", "tv");
+      }
+      if (forceFresh && !isRtdb) {
         q.set("fresh", "1");
       }
-      const fetchOpts = {
-        headers: { Accept: "application/json" }
-      };
-      if (!isRtdb || isManual) {
+
+      const etagKey = `edge:${slugAtFetch}:${isRtdb ? "rtdb" : "pocketbase"}:${isTvMode ? "tv" : "default"}`;
+      const cachedEtag =
+        !forceFresh && this._etagCache instanceof Map ? this._etagCache.get(etagKey) || "" : "";
+
+      const headers = { Accept: "application/json" };
+      if (cachedEtag) {
+        headers["If-None-Match"] = cachedEtag;
+      }
+
+      const fetchOpts = { headers };
+      if (!isRtdb || forceFresh) {
         fetchOpts.cache = "no-store";
       }
+
       const resp = await fetch(`/api/leaderboard?${q.toString()}`, fetchOpts);
-      const ct = String(resp.headers.get("Content-Type") || "");
+      const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
+
+      const getHeader = (name) =>
+        typeof resp.headers?.get === "function" ? String(resp.headers.get(name) || "").trim() : "";
+
+      const edgeCacheHeader = getHeader("X-Edge-Cache").toUpperCase();
+      const edgeSourceHeader = getHeader("X-Source-Engine");
+      const respEtag = getHeader("ETag");
+
+      // HTTP 304 Not Modified: thường không có body / Content-Type JSON -> xử lý trước khi kiểm tra Content-Type
+      if (resp.status === 304) {
+        this._edgeApiSupported = true;
+        this._updateServerOffsetFromHttpDate(resp.headers);
+        if (this.tournamentSlug !== slugAtFetch) return { handled: true, ok: false };
+
+        if (respEtag && this._etagCache instanceof Map) {
+          this._etagCache.set(etagKey, respEtag);
+        }
+        const now = Date.now();
+        this.stats.edgeHits = (Number(this.stats.edgeHits) || 0) + 1;
+        if (edgeSourceHeader) {
+          this.stats.lastEdgeSourceEngine = edgeSourceHeader;
+        }
+        this.stats.lastSyncAt = now;
+        this._lastPbFetchAt = now;
+        this._lastRtdbRestFetchAt = now;
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: edgeSourceHeader || this.engine,
+          transport: "edge_rest",
+          edgeCache: edgeCacheHeader || "HIT",
+          ok: true,
+          now
+        });
+        this._recordEngineSuccess?.(this.engine, { notModified: true });
+        this._bumpStats();
+        this._emitConnection({ connected: true, error: "" });
+        return { handled: true, ok: true, notModified: true, fromCache: true };
+      }
+
+      const ct = getHeader("Content-Type");
       if (!ct.includes("application/json")) {
         // Trên localhost Vite không có Cloudflare Worker -> trả về HTML SPA fallback
         this._edgeApiSupported = false;
@@ -40,15 +101,14 @@ export const syncEdgeMixin = {
       this._updateServerOffsetFromHttpDate(resp.headers);
       if (this.tournamentSlug !== slugAtFetch) return { handled: true, ok: false };
 
-      const edgeCacheHeader =
-        typeof resp.headers?.get === "function"
-          ? String(resp.headers.get("X-Edge-Cache") || "").trim().toUpperCase()
-          : "";
-      const edgeSourceHeader =
-        typeof resp.headers?.get === "function"
-          ? String(resp.headers.get("X-Source-Engine") || "").trim()
-          : "";
       if (resp.status === 404) {
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: edgeSourceHeader || this.engine,
+          transport: "edge_rest",
+          edgeCache: edgeCacheHeader,
+          ok: true
+        });
         if (!this._hasDeliveredOnce) {
           this._emitNotFound(slugAtFetch);
         }
@@ -56,6 +116,14 @@ export const syncEdgeMixin = {
       }
       if (!resp.ok) {
         this.stats.edgeFallbackCount = (this.stats.edgeFallbackCount || 0) + 1;
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: edgeSourceHeader || this.engine,
+          transport: "edge_rest",
+          edgeCache: edgeCacheHeader,
+          ok: false,
+          fallback: true
+        });
         this._bumpStats();
         return { handled: false, ok: false };
       }
@@ -63,36 +131,67 @@ export const syncEdgeMixin = {
       const json = await resp.json();
       if (!json?.ok || !hasValidTournamentPayload(json.tournament)) {
         this.stats.edgeFallbackCount = (this.stats.edgeFallbackCount || 0) + 1;
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: edgeSourceHeader || this.engine,
+          transport: "edge_rest",
+          edgeCache: edgeCacheHeader,
+          ok: false,
+          fallback: true
+        });
         this._bumpStats();
         return { handled: false, ok: false };
       }
 
-      if (edgeCacheHeader === "HIT") {
-        this.stats.edgeCacheHits = (this.stats.edgeCacheHits || 0) + 1;
-      } else if (edgeCacheHeader === "MISS" || edgeCacheHeader === "BYPASS") {
-        this.stats.edgeCacheMisses = (this.stats.edgeCacheMisses || 0) + 1;
+      const effectiveEtag = respEtag || String(json.etag || "").trim();
+      if (effectiveEtag && this._etagCache instanceof Map) {
+        this._etagCache.set(etagKey, effectiveEtag);
       }
-      this.stats.edgeHits++;
-      if (edgeSourceHeader) {
-        this.stats.lastEdgeSourceEngine = edgeSourceHeader;
-      } else if (json.sourceEngine) {
-        this.stats.lastEdgeSourceEngine = String(json.sourceEngine);
+
+      const now = Date.now();
+      this.stats.edgeHits = (Number(this.stats.edgeHits) || 0) + 1;
+      const sourceEngine = edgeSourceHeader || (json.sourceEngine ? String(json.sourceEngine) : "");
+      if (sourceEngine) {
+        this.stats.lastEdgeSourceEngine = sourceEngine;
       }
-      this.stats.lastSyncAt = Date.now();
-      this._lastPbFetchAt = Date.now();
-      this._lastRtdbRestFetchAt = Date.now();
+      this.stats.lastSyncAt = now;
+      this._lastPbFetchAt = now;
+      this._lastRtdbRestFetchAt = now;
+      this.recordFetchTelemetry?.({
+        latencyMs,
+        engine: sourceEngine || this.engine,
+        transport: "edge_rest",
+        edgeCache: edgeCacheHeader,
+        ok: true,
+        now
+      });
       this._bumpStats();
 
       this.storageLayout = json.tournament.storageLayout || "sharded_v2";
       this._emitConnection({ connected: true, error: "" });
       const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(json.tournament), {
-        forceAccept: Boolean(isManual)
+        forceAccept: forceFresh
       });
-      this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+      const incomingRev = Number(json.revision ?? json.tournament?.rev ?? json.tournament?.revision) || 0;
+      if (incomingRev > 0) {
+        normalized.rev = incomingRev;
+        normalized.revision = incomingRev;
+      }
+      this._serverConfirmedData = normalized;
       this._checkEmbeddedEngineHint(normalized.settings);
-      const withQueue = this._applyOfflineQueueOverlay(normalized);
-      this.writeLocal(withQueue);
-      this._deliverData(withQueue, isManual);
+      const withQueue = this._applyOfflineQueueOverlay(
+        this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+      );
+      const needsInitialPersist = !this._hasDeliveredOnce || !this._lastPersistedSlug;
+      const delivered = this._deliverData(withQueue, isManual);
+      if (needsInitialPersist) {
+        this.writeLocal(withQueue, { alreadyNormalized: true, immediate: true });
+      } else if (delivered) {
+        this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "edge_fetch" });
+      } else if (this._persistenceStats) {
+        this._persistenceStats.skippedWrites = (Number(this._persistenceStats.skippedWrites) || 0) + 1;
+      }
+      this._recordEngineSuccess?.(this.engine);
       return { handled: true, ok: true };
     } catch (err) {
       if (this._edgeApiSupported === null) {

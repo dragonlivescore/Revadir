@@ -298,6 +298,19 @@ export const App = {
           this.closeBannerDesignerModal();
           return;
         }
+        const isModalVisible = (id) => {
+          const el = document.getElementById(id);
+          return Boolean(el && !el.classList.contains("hidden"));
+        };
+        if (this.state.preflightModalOpen || isModalVisible("modal-preflight")) {
+          this.closePreflightModal?.();
+        }
+        if (this.state.officialExportModalOpen || isModalVisible("modal-official-export")) {
+          this.closeOfficialExportModal?.();
+        }
+        if (this.state.swapGolfersModal?.open || isModalVisible("modal-swap-golfers")) {
+          this.closeSwapGolfersModal?.();
+        }
         this.closePinModal();
         this.closeScorecardModal();
         this.closeEngineModal();

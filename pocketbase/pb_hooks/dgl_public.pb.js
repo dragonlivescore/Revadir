@@ -3,10 +3,11 @@
  * ============================================================================
  * Dragon Golf Links — Public Read, Portal Index, Telemetry & Admin Sync Hooks
  * ============================================================================
- *   - GET  /api/dgl/public/{slug}           (dữ liệu sharded_v2 cho Cloudflare _worker.js)
- *   - GET  /api/dgl/portal-index            (danh sách giải trên Trang chủ)
- *   - GET  /api/dgl/stats                   (Admin: số kết nối SSE + presence)
- *   - POST /api/dgl/admin/sync-tournament   (Admin: ghi/đồng bộ nguyên tử toàn bộ giải + PIN claims)
+ *   - GET  /api/dgl/public/{slug}                       (dữ liệu sharded_v2 + ETag/304 + projection)
+ *   - GET  /api/dgl/public/{slug}/scorecard/{entityId}  (chi tiết 1 phiếu điểm on-demand + ETag/304)
+ *   - GET  /api/dgl/portal-index                        (danh sách giải phân trang gọn nhẹ + ETag/304)
+ *   - GET  /api/dgl/stats                               (Admin: số kết nối SSE + presence)
+ *   - POST /api/dgl/admin/sync-tournament               (Admin: ghi/đồng bộ nguyên tử toàn bộ giải + PIN claims)
  */
 
 routerAdd("GET", "/api/dgl/public/{slug}", (e) => {
@@ -22,13 +23,106 @@ routerAdd("GET", "/api/dgl/public/{slug}", (e) => {
     return e.json(404, { ok: false, notFound: true, slug: slug });
   }
 
-  const payload = lib.buildPublicTournamentPayload($app, tournament);
+  const q = e.requestInfo().query || {};
+  const projection = lib.normalizeProjection(q.projection);
+  const includePrivateDays = lib.isAuthorizedTournamentAdmin($app, e.auth, slug);
+  const payload = lib.buildPublicTournamentPayload($app, tournament, {
+    projection: projection,
+    includePrivateDays: includePrivateDays
+  });
+
+  const revision = Number(tournament.getInt("rev")) || 0;
+  const etag = lib.computePublicTournamentEtag(
+    tournament,
+    payload.flights,
+    payload.matches,
+    projection,
+    includePrivateDays
+  );
+
+  lib.setResponseHeader(e, "ETag", etag);
+  lib.setResponseHeader(e, "X-Tournament-Revision", String(revision));
+  lib.setResponseHeader(e, "Vary", "If-None-Match, Authorization");
+  lib.setResponseHeader(e, "Access-Control-Expose-Headers", "ETag, X-Tournament-Revision");
+
+  const ifNoneMatch = lib.getRequestHeader(e, "If-None-Match");
+  if (ifNoneMatch && lib.etagMatchesIfNoneMatch(ifNoneMatch, etag)) {
+    return typeof e.noContent === "function" ? e.noContent(304) : e.string(304, "");
+  }
+
   return e.json(200, {
     ok: true,
     slug: slug,
     sourceEngine: "pocketbase",
+    revision: revision,
+    etag: etag,
+    projection: projection,
     serverTime: Date.now(),
     data: payload
+  });
+});
+
+routerAdd("GET", "/api/dgl/public/{slug}/scorecard/{entityId}", (e) => {
+  const lib = require(`${__hooks}/dgl_lib.js`);
+  const rawSlug = e.request ? e.request.pathValue("slug") : "";
+  const rawEntityId = e.request ? e.request.pathValue("entityId") : "";
+  const slug = lib.sanitizeSlug(rawSlug);
+  const entityId = String(rawEntityId || "").trim();
+
+  if (!slug || !entityId) {
+    throw lib.fail(400, "INVALID_PARAMS", "Thiếu slug giải đấu hoặc mã phiếu điểm.");
+  }
+
+  const tournament = lib.findTournamentBySlug($app, slug);
+  if (!tournament) {
+    return e.json(404, { ok: false, notFound: true, slug: slug, entityId: entityId });
+  }
+
+  const q = e.requestInfo().query || {};
+  const entityType = String(q.type || "").trim().toLowerCase();
+  const includePrivateDays = lib.isAuthorizedTournamentAdmin($app, e.auth, slug);
+
+  const detail = lib.buildSingleScorecardDetailPayload($app, tournament, entityType, entityId, {
+    includePrivateDays: includePrivateDays
+  });
+
+  if (!detail) {
+    return e.json(404, { ok: false, notFound: true, slug: slug, entityId: entityId });
+  }
+
+  if (detail.hiddenByPrivacy) {
+    lib.setResponseHeader(e, "Cache-Control", "no-store");
+    return e.json(403, {
+      ok: false,
+      error: "DAY_HIDDEN",
+      hiddenByPrivacy: true,
+      slug: slug,
+      entityType: detail.entityType,
+      entityId: detail.entityId,
+      data: detail.entity
+    });
+  }
+
+  lib.setResponseHeader(e, "ETag", detail.etag);
+  lib.setResponseHeader(e, "X-Tournament-Revision", String(detail.revision));
+  lib.setResponseHeader(e, "Vary", "If-None-Match, Authorization");
+  lib.setResponseHeader(e, "Access-Control-Expose-Headers", "ETag, X-Tournament-Revision");
+
+  const ifNoneMatch = lib.getRequestHeader(e, "If-None-Match");
+  if (ifNoneMatch && lib.etagMatchesIfNoneMatch(ifNoneMatch, detail.etag)) {
+    return typeof e.noContent === "function" ? e.noContent(304) : e.string(304, "");
+  }
+
+  return e.json(200, {
+    ok: true,
+    slug: slug,
+    sourceEngine: "pocketbase",
+    entityType: detail.entityType,
+    entityId: detail.entityId,
+    revision: detail.revision,
+    etag: detail.etag,
+    serverTime: Date.now(),
+    data: detail.entity
   });
 });
 
@@ -40,45 +134,54 @@ routerAdd("GET", "/api/dgl/portal-index", (e) => {
         (e.auth.collection && e.auth.collection().name === "admins"))
   );
 
+  const q = e.requestInfo().query || {};
+  const hasExplicitPage = q.page !== undefined && String(q.page).trim() !== "";
+  const hasExplicitPerPage = q.perPage !== undefined && String(q.perPage).trim() !== "";
+  const page = hasExplicitPage ? Math.max(1, parseInt(String(q.page), 10) || 1) : 1;
+  const defaultPerPage = hasExplicitPage ? 24 : 200;
+  const rawPerPage = hasExplicitPerPage ? parseInt(String(q.perPage), 10) : defaultPerPage;
+  const perPage = Math.min(200, Math.max(1, isNaN(rawPerPage) ? defaultPerPage : rawPerPage));
+
   const filter = isAdmin ? "" : "isPublicOnPortal = true";
-  const records = $app.findRecordsByFilter("tournaments", filter, "-updatedAt", 200, 0);
-  const items = [];
+  const allRecords = $app.findRecordsByFilter("tournaments", filter, "-updatedAt", 1000, 0);
+  const totalItems = allRecords.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / perPage));
+  const hasMore = page < totalPages;
+
   let maxUpdatedAt = 0;
+  for (let i = 0; i < allRecords.length; i++) {
+    const u = Number(allRecords[i].getFloat("updatedAt")) || 0;
+    if (u > maxUpdatedAt) maxUpdatedAt = u;
+  }
 
-  for (let i = 0; i < records.length; i++) {
-    const rec = records[i];
-    const settings = lib.sanitizeSettingsForPublic(lib.readJsonField(rec, "settings", {}));
-    const meta = lib.readJsonField(rec, "meta", {});
-    const updatedAt = Number(rec.getFloat("updatedAt")) || 0;
-    if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
+  const startIdx = (page - 1) * perPage;
+  const endIdx = Math.min(totalItems, startIdx + perPage);
+  const items = [];
+  for (let i = startIdx; i < endIdx; i++) {
+    items.push(lib.projectPortalIndexRecord(allRecords[i]));
+  }
 
-    items.push({
-      slug: rec.getString("slug"),
-      pbId: rec.id,
-      name: String(meta.name || settings.tournamentName || rec.getString("slug")),
-      subtitle: String(meta.subtitle || settings.subtitle || "Dragon Golf Links"),
-      startDate: String(meta.startDate || settings.startDate || ""),
-      endDate: String(meta.endDate || settings.endDate || ""),
-      dateRangeText: String(meta.dateRangeText || settings.dateRangeText || ""),
-      formatType: String(meta.formatType || settings.formatType || "stroke_net"),
-      courseCombo: String(meta.courseCombo || settings.courseCombo || "AB"),
-      activeCourseCombos: Array.isArray(meta.activeCourseCombos)
-        ? meta.activeCourseCombos
-        : Array.isArray(settings.activeCourseCombos)
-          ? settings.activeCourseCombos
-          : [String(settings.courseCombo || "AB")],
-      bannerThumbUrl: String(meta.bannerThumbUrl || settings.bannerThumbUrl || ""),
-      isPublicOnPortal: rec.getBool("isPublicOnPortal"),
-      status: String(meta.status || settings.resultStatus || "active"),
-      createdAt: Number(meta.createdAt) || updatedAt,
-      updatedAt: updatedAt
-    });
+  const etag = lib.computePortalIndexEtag(items, page, perPage, totalItems);
+  lib.setResponseHeader(e, "ETag", etag);
+  lib.setResponseHeader(e, "Vary", "If-None-Match, Authorization");
+  lib.setResponseHeader(e, "Access-Control-Expose-Headers", "ETag, X-Tournament-Revision");
+
+  const ifNoneMatch = lib.getRequestHeader(e, "If-None-Match");
+  if (ifNoneMatch && lib.etagMatchesIfNoneMatch(ifNoneMatch, etag)) {
+    return typeof e.noContent === "function" ? e.noContent(304) : e.string(304, "");
   }
 
   return e.json(200, {
     ok: true,
     updatedAt: maxUpdatedAt,
-    tournaments: items
+    etag: etag,
+    page: page,
+    perPage: perPage,
+    totalItems: totalItems,
+    totalPages: totalPages,
+    hasMore: hasMore,
+    tournaments: items,
+    items: items
   });
 });
 
@@ -376,3 +479,165 @@ routerAdd(
   },
   $apis.requireAuth()
 );
+
+if (typeof onRecordEnrich === "function") {
+  onRecordEnrich((e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const app = (e && e.app) || $app;
+    const rec = e && e.record;
+    if (!rec || !app) {
+      return e.next();
+    }
+
+    const day = Number(typeof rec.getInt === "function" ? rec.getInt("day") : rec.get("day")) || 1;
+    if (day < 2) {
+      return e.next();
+    }
+
+    let slug = String(
+      (typeof rec.getString === "function" ? rec.getString("slug") : rec.get("slug")) || ""
+    ).trim();
+    let tourn = slug ? lib.findTournamentBySlug(app, slug) : null;
+    if (!tourn) {
+      const tid = String(
+        (typeof rec.getString === "function" ? rec.getString("tournament") : rec.get("tournament")) || ""
+      ).trim();
+      if (tid) {
+        try {
+          tourn = app.findRecordById("tournaments", tid);
+          if (tourn && !slug) {
+            slug = String(tourn.getString("slug") || "").trim();
+          }
+        } catch (_) {
+          tourn = null;
+        }
+      }
+    }
+    if (!tourn) {
+      return e.next();
+    }
+
+    const rawSettings = lib.readJsonField(tourn, "settings", {});
+    if (!lib.shouldHideMatchPlayLaterDays(rawSettings)) {
+      return e.next();
+    }
+
+    const authRecord = (e.requestInfo && e.requestInfo.auth) || e.auth || null;
+    if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+      return e.next();
+    }
+
+    rec.set("teamAPlayers", []);
+    rec.set("teamBPlayers", []);
+    rec.set("holes", {});
+    try {
+      rec.set("scores", {});
+    } catch (_) {}
+    rec.set("startingUp", 0);
+    if (typeof rec.withCustomData === "function") {
+      rec.withCustomData(true);
+    }
+    try {
+      rec.set("hiddenByPrivacy", true);
+    } catch (_) {}
+
+    return e.next();
+  }, "matches");
+}
+
+if (typeof onRealtimeMessageSend === "function") {
+  onRealtimeMessageSend((e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const msg = e && e.message;
+    if (!msg) {
+      return e.next();
+    }
+
+    const topic = String(msg.name || "");
+    const isMatchesTopic =
+      topic === "matches" ||
+      topic.indexOf("matches/") === 0 ||
+      topic.indexOf("matches?") === 0;
+
+    let rawText = "";
+    try {
+      if (typeof msg.data === "string") {
+        rawText = msg.data;
+      } else if (typeof toString === "function" && msg.data != null) {
+        rawText = toString(msg.data);
+      } else if (msg.data != null) {
+        rawText = String(msg.data);
+      }
+    } catch (_) {
+      rawText = "";
+    }
+
+    if (!rawText) {
+      return e.next();
+    }
+    if (!isMatchesTopic && rawText.indexOf('"matches"') === -1) {
+      return e.next();
+    }
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (_) {
+      parsed = null;
+    }
+
+    const rec = parsed && parsed.record && typeof parsed.record === "object" ? parsed.record : null;
+    if (!rec) {
+      return e.next();
+    }
+    if (!isMatchesTopic && rec.collectionName !== "matches") {
+      return e.next();
+    }
+
+    const day = Number(rec.day) || 1;
+    if (day < 2) {
+      return e.next();
+    }
+
+    const app = (e && e.app) || $app;
+    if (!app) {
+      return e.next();
+    }
+
+    let slug = String(rec.slug || "").trim();
+    let tourn = slug ? lib.findTournamentBySlug(app, slug) : null;
+    if (!tourn && rec.tournament) {
+      try {
+        tourn = app.findRecordById("tournaments", String(rec.tournament));
+        if (tourn && !slug) {
+          slug = String(tourn.getString("slug") || "").trim();
+        }
+      } catch (_) {
+        tourn = null;
+      }
+    }
+    if (!tourn) {
+      return e.next();
+    }
+
+    const rawSettings = lib.readJsonField(tourn, "settings", {});
+    if (!lib.shouldHideMatchPlayLaterDays(rawSettings)) {
+      return e.next();
+    }
+
+    const authRecord =
+      (e.client && typeof e.client.get === "function" ? e.client.get("auth") : null) ||
+      (e.requestInfo && e.requestInfo.auth) ||
+      null;
+    if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+      return e.next();
+    }
+
+    const redacted = lib.redactMatchForPrivacy(rec);
+    redacted.startingUp = 0;
+    parsed.record = redacted;
+    msg.data = JSON.stringify(parsed);
+
+    return e.next();
+  });
+}

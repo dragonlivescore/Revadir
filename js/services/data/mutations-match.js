@@ -552,8 +552,12 @@ export const mutationsMatchMixin = {
         this._clearOfflineQueueEntry(holeDedupKey);
       } catch (err) {
         if (this.engine === "pocketbase" && this._isPocketBaseFailoverError?.(err) && this.isRtdbConfigured()) {
-          const switched = await this._tryAutoFailoverToRtdb?.(err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE");
-          if (switched) {
+          const failRes = await this._reportEngineFailure?.(
+            "pocketbase",
+            err,
+            err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE"
+          );
+          if (failRes?.failedOver) {
             await this._writeMatchHoleRemote(
               matchId,
               holeKey,
@@ -576,8 +580,8 @@ export const mutationsMatchMixin = {
             };
           }
         } else if (this.engine === "rtdb" && this._isRtdbFailoverError?.(err) && this.isPocketBaseConfigured()) {
-          const switched = await this._tryAutoFailoverToPocketBase?.(err?.code || "RTDB_ERROR");
-          if (switched) {
+          const failRes = await this._reportEngineFailure?.("rtdb", err, err?.code || "RTDB_ERROR");
+          if (failRes?.failedOver) {
             await this._writeMatchHoleRemote(
               matchId,
               holeKey,

@@ -9,6 +9,7 @@ const textCache = new WeakMap();
 const classCache = new WeakMap();
 const cellCache = new WeakMap();
 const slotCache = new WeakMap();
+const rowVersionCache = new WeakMap();
 
 function getDatasetOrAttr(el, camel, attr) {
   if (!el) return "";
@@ -80,6 +81,7 @@ export function resetElementCache(el) {
   classCache.delete(el);
   cellCache.delete(el);
   slotCache.delete(el);
+  rowVersionCache.delete(el);
 }
 
 export function patchHtmlIfChanged(el, nextHtml) {
@@ -222,7 +224,7 @@ export function patchKeyedSlots(cardEl, slotModels) {
 export function patchKeyedList(
   container,
   items,
-  { getKey, createNode, patchNode, forceFullRebuild = false } = {}
+  { getKey, createNode, patchNode, getItemVersion, forceFullRebuild = false, forcePatch = false } = {}
 ) {
   const stats = {
     total: Array.isArray(items) ? items.length : 0,
@@ -265,19 +267,30 @@ export function patchKeyedList(
     }
   }
 
+  const hasVersionFn = typeof getItemVersion === "function";
+
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     const key = String(getKey(item, i));
+    const nextVersion = hasVersionFn ? getItemVersion(item, i) : undefined;
     let node = existingByKey.get(key);
 
     if (node) {
       stats.reused++;
-      if (typeof patchNode === "function") {
+      const versionUnchanged =
+        hasVersionFn &&
+        !forcePatch &&
+        rowVersionCache.has(node) &&
+        rowVersionCache.get(node) === nextVersion;
+      if (!versionUnchanged && typeof patchNode === "function") {
         const res = patchNode(node, item, i);
         const count = Number(res?.cellsPatched ?? res?.slotsPatched) || 0;
         stats.cellsPatched += count;
         if (res?.mutated || count > 0) {
           stats.nodesPatched++;
+        }
+        if (hasVersionFn) {
+          rowVersionCache.set(node, nextVersion);
         }
       }
       const currentAtIdx = (container.children && container.children[i]) || null;
@@ -288,6 +301,9 @@ export function patchKeyedList(
     } else {
       node = createNode(item, i);
       setDatasetOrAttr(node, "rowKey", "data-row-key", key);
+      if (hasVersionFn) {
+        rowVersionCache.set(node, nextVersion);
+      }
       stats.created++;
       stats.nodesPatched++;
       const refNode = (container.children && container.children[i]) || null;

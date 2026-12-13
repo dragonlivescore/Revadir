@@ -11,6 +11,7 @@ import {
   sanitizeBannerUrl,
   normalizeTournamentLogoUrls
 } from "../services/data-service.js";
+import { computeFreshnessStatus, FRESHNESS_THRESHOLDS } from "../services/engine-telemetry.js";
 import { ECO_TV_POLL_MS, PB_ECO_TV_POLL_MS } from "../services/data/constants.js";
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
@@ -228,49 +229,155 @@ export function formatTvClock(tsMs, includeSeconds = true) {
 }
 
 /**
- * Tính trạng thái kết nối & tuổi dữ liệu cho thanh chân TV (Xanh / Vàng / Đỏ).
+ * Tính trạng thái kết nối & tuổi dữ liệu cho thanh chân TV (Xanh / Vàng / Đỏ — P1.3).
  */
 export function computeTvConnectionState({
   connected = true,
   online = true,
   lastDataAt = 0,
+  lastSyncAt = 0,
+  lastEventAt = 0,
+  sseHeartbeatAt = 0,
   now = Date.now(),
   pollMs = ECO_TV_POLL_MS,
   mode = "firebase",
-  realtime = false
+  realtime = false,
+  transport = ""
 } = {}) {
-  const hasTs = Number(lastDataAt) > 0;
-  const timeText = hasTs ? formatTvClock(lastDataAt, true) : "--:--:--";
+  const refNow = Number(now) || Date.now();
+  const effectiveLastAt = Math.max(
+    Number(lastSyncAt) || 0,
+    Number(lastEventAt) || 0,
+    Number(lastDataAt) || 0
+  );
+  const hbTs = Number(sseHeartbeatAt) || 0;
+  const hasTs = effectiveLastAt > 0;
+  const timeText = hasTs ? formatTvClock(effectiveLastAt, true) : "--:--:--";
+  const ageSec = hasTs ? Math.max(0, Math.floor((refNow - effectiveLastAt) / 1000)) : null;
+
+  const freshness = computeFreshnessStatus({
+    now: refNow,
+    lastSyncAt: effectiveLastAt,
+    lastEventAt: Number(lastEventAt) || 0,
+    sseHeartbeatAt: hbTs,
+    transport: transport || (realtime ? "tv_sse" : "edge_rest"),
+    isOnline: online !== false,
+    connected: connected !== false,
+    isTvMode: true
+  });
 
   if (online === false || connected === false) {
+    const label = hasTs ? `Mất kết nối — dữ liệu lúc ${timeText}` : "Mất kết nối";
     return {
       level: "offline",
       dotClass: "tv-dot-offline",
-      label: hasTs ? `Mất kết nối — dữ liệu lúc ${timeText}` : "Mất kết nối"
+      label,
+      text: label,
+      ageSec,
+      freshnessLevel: "offline",
+      freshnessLabel: freshness.label
     };
   }
 
   if (realtime && mode === "firebase") {
+    if (hbTs > 0) {
+      const sseRefTs = Math.max(effectiveLastAt, hbTs);
+      const sseAgeSec = Math.max(0, Math.floor((refNow - sseRefTs) / 1000));
+      if (sseAgeSec > FRESHNESS_THRESHOLDS.criticalSec) {
+        const label = `Dữ liệu có thể đã cũ • ${sseAgeSec} giây trước (${timeText})`;
+        return {
+          level: "stale",
+          dotClass: "tv-dot-stale",
+          label,
+          text: label,
+          ageSec: sseAgeSec,
+          freshnessLevel: "critical",
+          freshnessLabel: freshness.label
+        };
+      }
+      if (sseAgeSec > FRESHNESS_THRESHOLDS.warningSec) {
+        const label = `Cập nhật chậm • ${sseAgeSec} giây trước (${timeText})`;
+        return {
+          level: "stale",
+          dotClass: "tv-dot-stale",
+          label,
+          text: label,
+          ageSec: sseAgeSec,
+          freshnessLevel: "warning",
+          freshnessLabel: freshness.label
+        };
+      }
+    } else if (hasTs && ageSec !== null && ageSec > 180) {
+      const label = `Dữ liệu có thể đã cũ • ${ageSec} giây trước (${timeText})`;
+      return {
+        level: "stale",
+        dotClass: "tv-dot-stale",
+        label,
+        text: label,
+        ageSec,
+        freshnessLevel: "critical",
+        freshnessLabel: freshness.label
+      };
+    }
+    const label = hasTs
+      ? transport === "tv_sse" && ageSec !== null
+        ? `Trực tiếp SSE • ${ageSec} giây trước (${timeText})`
+        : `Trực tiếp SSE • ${timeText}`
+      : "Trực tiếp SSE...";
     return {
       level: "live",
       dotClass: "tv-dot-live",
-      label: hasTs ? `Trực tiếp SSE • ${timeText}` : "Trực tiếp SSE..."
+      label,
+      text: label,
+      ageSec,
+      freshnessLevel: hasTs ? "healthy" : freshness.level,
+      freshnessLabel: freshness.label
     };
   }
 
-  const staleThresholdMs = Math.max(10000, Number(pollMs) || ECO_TV_POLL_MS) * 2;
-  if (mode === "firebase" && hasTs && Number(now) - Number(lastDataAt) > staleThresholdMs) {
+  const warningThresholdMs = FRESHNESS_THRESHOLDS.warningSec * 1000;
+  const criticalThresholdMs = FRESHNESS_THRESHOLDS.criticalSec * 1000;
+  const elapsedMs = hasTs ? Math.max(0, refNow - effectiveLastAt) : 0;
+
+  if (mode === "firebase" && hasTs && elapsedMs > criticalThresholdMs) {
+    const label = `Dữ liệu có thể đã cũ • ${ageSec} giây trước (${timeText})`;
     return {
       level: "stale",
       dotClass: "tv-dot-stale",
-      label: `Cập nhật lúc ${timeText} (chậm)`
+      label,
+      text: label,
+      ageSec,
+      freshnessLevel: "critical",
+      freshnessLabel: freshness.label
     };
   }
 
+  if (mode === "firebase" && hasTs && elapsedMs > warningThresholdMs) {
+    const label = `Cập nhật chậm • ${ageSec} giây trước (${timeText})`;
+    return {
+      level: "stale",
+      dotClass: "tv-dot-stale",
+      label,
+      text: label,
+      ageSec,
+      freshnessLevel: "warning",
+      freshnessLabel: freshness.label
+    };
+  }
+
+  const label = hasTs
+    ? transport
+      ? `${freshness.transportLabel} • ${ageSec} giây trước (${timeText})`
+      : `Cập nhật lúc ${timeText}`
+    : "Đang đồng bộ...";
   return {
     level: "live",
     dotClass: "tv-dot-live",
-    label: hasTs ? `Cập nhật lúc ${timeText}` : "Đang đồng bộ..."
+    label,
+    text: label,
+    ageSec,
+    freshnessLevel: freshness.level,
+    freshnessLabel: freshness.label
   };
 }
 
@@ -558,6 +665,7 @@ export const tvModeMixin = {
       LeaderboardUI.render(this, new Set(), { forceFullRender: true });
       this._syncTvRotationIndexToCurrentState();
 
+      this._stopLeaderboardFreshnessTimer?.();
       this._bindTvListeners();
       this._startTvClockAndStatusTimers();
       this._resetTvCursorTimer();
@@ -648,8 +756,11 @@ export const tvModeMixin = {
         toggleElHidden("sw-update-banner", false);
       }
 
-      if (wasActive && this.state.view === "leaderboard" && this.state.tournament && this.state.evaluation) {
-        LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+      if (wasActive && this.state.view === "leaderboard") {
+        if (this.state.tournament && this.state.evaluation) {
+          LeaderboardUI.render(this, new Set(), { forceFullRender: true });
+        }
+        this._startLeaderboardFreshnessTimer?.();
       }
     } finally {
       this._tvExiting = false;
@@ -719,19 +830,33 @@ export const tvModeMixin = {
 
   _updateTvFooterStatus() {
     if (!this.state.tvMode) return;
+    const nowMs = Date.now();
     const conn = this.state.connection || {};
     const isPbEngine = DataService.engine === "pocketbase";
     const isPbRealtime =
       isPbEngine &&
       (DataService._pbTransportMode === "tv_sse" || DataService._pbTransportMode === "admin_sse");
+    const freshnessSnap =
+      typeof DataService.getFreshnessSnapshot === "function"
+        ? DataService.getFreshnessSnapshot(nowMs)
+        : null;
+    const effectiveLastSyncAt = Math.max(
+      Number(freshnessSnap?.lastSyncAt) || 0,
+      Number(freshnessSnap?.lastEventAt) || 0,
+      Number(this.state.tvLastDataUpdatedAt) || 0
+    );
     const status = computeTvConnectionState({
-      connected: conn.connected !== false,
+      connected: conn.connected !== false && (freshnessSnap ? freshnessSnap.connected !== false : true),
       online: typeof navigator !== "undefined" ? navigator.onLine !== false : true,
-      lastDataAt: this.state.tvLastDataUpdatedAt || Date.now(),
-      now: Date.now(),
+      lastDataAt: Number(this.state.tvLastDataUpdatedAt) || 0,
+      lastSyncAt: effectiveLastSyncAt,
+      lastEventAt: Number(freshnessSnap?.lastEventAt) || 0,
+      sseHeartbeatAt: Number(freshnessSnap?.sseHeartbeatAt) || 0,
+      now: nowMs,
       pollMs: isPbEngine ? PB_ECO_TV_POLL_MS : ECO_TV_POLL_MS,
       mode: conn.mode || DataService.mode || "firebase",
-      realtime: isPbRealtime
+      realtime: isPbRealtime,
+      transport: freshnessSnap?.transport || (isPbRealtime ? "tv_sse" : "edge_rest")
     });
 
     const dot = document.getElementById("tv-conn-dot");
@@ -742,7 +867,7 @@ export const tvModeMixin = {
 
     const pauseBadge = document.getElementById("tv-pause-badge");
     if (pauseBadge) {
-      const isPaused = Date.now() < (this.state.tvPausedUntil || 0);
+      const isPaused = nowMs < (this.state.tvPausedUntil || 0);
       pauseBadge.classList.toggle("hidden", !isPaused);
     }
   },
@@ -871,7 +996,9 @@ export const tvModeMixin = {
       "modal-banner-designer",
       "modal-ops-dashboard",
       "modal-audit-log",
-      "modal-official-export"
+      "modal-official-export",
+      "modal-preflight",
+      "modal-swap-golfers"
     ];
     for (const id of modalIds) {
       const el = document.getElementById(id);

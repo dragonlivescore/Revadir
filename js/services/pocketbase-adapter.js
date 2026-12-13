@@ -19,6 +19,13 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 let _pbInstance = null;
 let _pbBaseUrl = "";
 const _activeUnsubscribers = new Map();
+const _subOpSeq = new Map();
+let _unsubscribeAllSeq = 0;
+let _realtimeLifecycleHandlers = { onDisconnect: null, onReconnect: null };
+let _boundRealtimeClient = null;
+let _origRealtimeOnDisconnect = null;
+let _pbConnectUnsub = null;
+let _hasConnectedRealtimeOnce = false;
 
 /**
  * Đọc cấu hình PocketBase từ `window.APP_CONFIG` (đặt trong `public/firebase-config.js`).
@@ -376,31 +383,191 @@ export async function healthCheck(options = {}) {
   );
 }
 
+function _getHeaderValue(headers, name) {
+  if (!headers) return "";
+  if (typeof headers.get === "function") {
+    return String(headers.get(name) || headers.get(name.toLowerCase()) || "").trim();
+  }
+  if (typeof headers === "object") {
+    const lower = name.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+      if (String(k).toLowerCase() === lower) {
+        return String(v || "").trim();
+      }
+    }
+  }
+  return "";
+}
+
+function _parseRevisionHeader(headers) {
+  const raw = _getHeaderValue(headers, "x-tournament-revision");
+  if (!raw) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
 export async function fetchPublicTournament(slug, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const encoded = encodeURIComponent(String(slug || "").trim());
-  return _withTimeout(
-    (signal) =>
-      pb.send(`/api/dgl/public/${encoded}`, {
-        method: "GET",
-        signal,
-        requestKey: null
-      }),
-    options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS
-  );
+  const projection = String(options.projection || "").trim();
+  const path = projection
+    ? `/api/dgl/public/${encoded}?projection=${encodeURIComponent(projection)}`
+    : `/api/dgl/public/${encoded}`;
+
+  const headers = { ...(options.headers || {}) };
+  const requestEtag = String(options.etag || "").trim();
+  if (requestEtag) {
+    headers["If-None-Match"] = requestEtag;
+  }
+
+  let capturedResponse = null;
+  const baseFetch =
+    typeof options.fetch === "function"
+      ? options.fetch
+      : typeof fetch === "function"
+        ? fetch.bind(globalThis)
+        : null;
+
+  const sendOptions = {
+    method: "GET",
+    requestKey: null
+  };
+  if (Object.keys(headers).length > 0) {
+    sendOptions.headers = headers;
+  }
+  if (baseFetch) {
+    sendOptions.fetch = async (url, init) => {
+      const resp = await baseFetch(url, init);
+      capturedResponse = resp;
+      return resp;
+    };
+  }
+
+  return _withTimeout(async (signal) => {
+    let res = null;
+    try {
+      res = await pb.send(path, { ...sendOptions, signal });
+    } catch (err) {
+      const status = Number(err?.status ?? err?.response?.status ?? capturedResponse?.status ?? 0);
+      if (status === 304) {
+        const respHeaders = capturedResponse?.headers || err?.response?.headers || err?.headers;
+        return {
+          ok: true,
+          notModified: true,
+          etag: _getHeaderValue(respHeaders, "etag") || requestEtag,
+          revision: _parseRevisionHeader(respHeaders)
+        };
+      }
+      throw err;
+    }
+
+    if (capturedResponse?.status === 304 || res?.status === 304 || res?.notModified === true) {
+      const respHeaders = capturedResponse?.headers || res?.headers;
+      return {
+        ok: true,
+        notModified: true,
+        etag: _getHeaderValue(respHeaders, "etag") || String(res?.etag || requestEtag),
+        revision:
+          _parseRevisionHeader(respHeaders) ??
+          (Number.isFinite(Number(res?.revision)) ? Number(res.revision) : null)
+      };
+    }
+
+    const respEtag = _getHeaderValue(capturedResponse?.headers, "etag");
+    const respRevision = _parseRevisionHeader(capturedResponse?.headers);
+    if (res && typeof res === "object" && !Array.isArray(res) && (respEtag || respRevision !== null)) {
+      return {
+        ...res,
+        ...(respEtag ? { etag: respEtag } : {}),
+        ...(respRevision !== null ? { revision: respRevision } : {})
+      };
+    }
+    return res;
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
 }
 
 export async function fetchPortalIndex(options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
-  return _withTimeout(
-    (signal) =>
-      pb.send("/api/dgl/portal-index", {
-        method: "GET",
-        signal,
-        requestKey: null
-      }),
-    options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS
-  );
+  const params = new URLSearchParams();
+  if (Number.isFinite(Number(options.page)) && Number(options.page) > 0) {
+    params.set("page", String(Math.floor(Number(options.page))));
+  }
+  if (Number.isFinite(Number(options.perPage)) && Number(options.perPage) > 0) {
+    params.set("perPage", String(Math.floor(Number(options.perPage))));
+  }
+  const qs = params.toString();
+  const path = qs ? `/api/dgl/portal-index?${qs}` : "/api/dgl/portal-index";
+
+  const headers = { ...(options.headers || {}) };
+  const requestEtag = String(options.etag || "").trim();
+  if (requestEtag) {
+    headers["If-None-Match"] = requestEtag;
+  }
+
+  let capturedResponse = null;
+  const baseFetch =
+    typeof options.fetch === "function"
+      ? options.fetch
+      : typeof fetch === "function"
+        ? fetch.bind(globalThis)
+        : null;
+
+  const sendOptions = {
+    method: "GET",
+    requestKey: null
+  };
+  if (Object.keys(headers).length > 0) {
+    sendOptions.headers = headers;
+  }
+  if (baseFetch) {
+    sendOptions.fetch = async (url, init) => {
+      const resp = await baseFetch(url, init);
+      capturedResponse = resp;
+      return resp;
+    };
+  }
+
+  return _withTimeout(async (signal) => {
+    let res = null;
+    try {
+      res = await pb.send(path, { ...sendOptions, signal });
+    } catch (err) {
+      const status = Number(err?.status ?? err?.response?.status ?? capturedResponse?.status ?? 0);
+      if (status === 304) {
+        const respHeaders = capturedResponse?.headers || err?.response?.headers || err?.headers;
+        return {
+          ok: true,
+          notModified: true,
+          etag: _getHeaderValue(respHeaders, "etag") || requestEtag,
+          revision: _parseRevisionHeader(respHeaders)
+        };
+      }
+      throw err;
+    }
+
+    if (capturedResponse?.status === 304 || res?.status === 304 || res?.notModified === true) {
+      const respHeaders = capturedResponse?.headers || res?.headers;
+      return {
+        ok: true,
+        notModified: true,
+        etag: _getHeaderValue(respHeaders, "etag") || String(res?.etag || requestEtag),
+        revision:
+          _parseRevisionHeader(respHeaders) ??
+          (Number.isFinite(Number(res?.revision)) ? Number(res.revision) : null)
+      };
+    }
+
+    const respEtag = _getHeaderValue(capturedResponse?.headers, "etag");
+    const respRevision = _parseRevisionHeader(capturedResponse?.headers);
+    if (res && typeof res === "object" && !Array.isArray(res) && (respEtag || respRevision !== null)) {
+      return {
+        ...res,
+        ...(respEtag ? { etag: respEtag } : {}),
+        ...(respRevision !== null ? { revision: respRevision } : {})
+      };
+    }
+    return res;
+  }, options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS);
 }
 
 export async function fetchServerStats(slug = "", options = {}) {
@@ -671,16 +838,155 @@ export async function deletePresence(recordId, options = {}) {
  * ============================================================================
  */
 
-async function _registerSubscription(key, subscribeFn) {
-  await unsubscribeKey(key);
-  const unsub = await subscribeFn();
+async function _detachRealtimeLifecycle() {
+  const unsub = _pbConnectUnsub;
+  _pbConnectUnsub = null;
+  if (_boundRealtimeClient && _boundRealtimeClient.realtime) {
+    try {
+      _boundRealtimeClient.realtime.onDisconnect = _origRealtimeOnDisconnect;
+    } catch (_) {}
+  }
+  _boundRealtimeClient = null;
+  _origRealtimeOnDisconnect = null;
+  _hasConnectedRealtimeOnce = false;
+  if (typeof unsub === "function") {
+    try {
+      await unsub();
+    } catch (_) {}
+  }
+}
+
+function _wireRealtimeLifecycle(pb) {
+  if (!pb || !pb.realtime || typeof pb.realtime !== "object") return;
+  if (_activeUnsubscribers.size === 0) return;
+  if (!_realtimeLifecycleHandlers.onDisconnect && !_realtimeLifecycleHandlers.onReconnect) {
+    return;
+  }
+  if (_boundRealtimeClient === pb) return;
+
+  if (_boundRealtimeClient) {
+    void _detachRealtimeLifecycle();
+  }
+  _boundRealtimeClient = pb;
+  _origRealtimeOnDisconnect =
+    typeof pb.realtime.onDisconnect === "function" ? pb.realtime.onDisconnect : null;
+
+  pb.realtime.onDisconnect = (activeSubscriptions) => {
+    if (typeof _origRealtimeOnDisconnect === "function") {
+      try {
+        _origRealtimeOnDisconnect(activeSubscriptions);
+      } catch (_) {}
+    }
+    if (Array.isArray(activeSubscriptions)) {
+      const realTopics = activeSubscriptions.filter((s) => String(s || "") !== "PB_CONNECT");
+      if (realTopics.length === 0) {
+        return;
+      }
+    }
+    if (typeof _realtimeLifecycleHandlers.onDisconnect === "function") {
+      try {
+        _realtimeLifecycleHandlers.onDisconnect(activeSubscriptions);
+      } catch (_) {}
+    }
+  };
+
+  if (typeof pb.realtime.subscribe === "function" && _realtimeLifecycleHandlers.onReconnect) {
+    try {
+      const subPromise = pb.realtime.subscribe("PB_CONNECT", (ev) => {
+        if (_hasConnectedRealtimeOnce) {
+          if (typeof _realtimeLifecycleHandlers.onReconnect === "function") {
+            try {
+              _realtimeLifecycleHandlers.onReconnect(ev);
+            } catch (_) {}
+          }
+        } else {
+          _hasConnectedRealtimeOnce = true;
+        }
+      });
+      Promise.resolve(subPromise)
+        .then((unsub) => {
+          if (_boundRealtimeClient === pb && _activeUnsubscribers.size > 0 && typeof unsub === "function") {
+            _pbConnectUnsub = unsub;
+          } else if (typeof unsub === "function") {
+            try {
+              unsub();
+            } catch (_) {}
+          }
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+}
+
+export function setRealtimeLifecycleHandlers({ onDisconnect, onReconnect } = {}, options = {}) {
+  _realtimeLifecycleHandlers = {
+    onDisconnect: typeof onDisconnect === "function" ? onDisconnect : null,
+    onReconnect: typeof onReconnect === "function" ? onReconnect : null
+  };
+  const pb = options.client || _pbInstance;
+  if (!_realtimeLifecycleHandlers.onDisconnect && !_realtimeLifecycleHandlers.onReconnect) {
+    void _detachRealtimeLifecycle();
+    return;
+  }
+  if (pb && _activeUnsubscribers.size > 0) {
+    if (_boundRealtimeClient === pb) {
+      void _detachRealtimeLifecycle();
+    }
+    _wireRealtimeLifecycle(pb);
+  }
+}
+
+async function _registerSubscription(key, subscribeFn, pb = null) {
+  const nextSeq = (_subOpSeq.get(key) || 0) + 1;
+  _subOpSeq.set(key, nextSeq);
+  const allSeqAtStart = _unsubscribeAllSeq;
+
+  await unsubscribeKey(key, { preserveSeq: true });
+
+  if (_subOpSeq.get(key) !== nextSeq || _unsubscribeAllSeq !== allSeqAtStart) {
+    if (_activeUnsubscribers.size === 0) {
+      await _detachRealtimeLifecycle();
+    }
+    return async () => {};
+  }
+
+  let unsub;
+  try {
+    unsub = await subscribeFn();
+  } catch (err) {
+    if (_activeUnsubscribers.size === 0) {
+      await _detachRealtimeLifecycle();
+    }
+    throw err;
+  }
+
+  if (_subOpSeq.get(key) !== nextSeq || _unsubscribeAllSeq !== allSeqAtStart) {
+    if (typeof unsub === "function") {
+      try {
+        await unsub();
+      } catch (_) {}
+    }
+    if (_activeUnsubscribers.size === 0) {
+      await _detachRealtimeLifecycle();
+    }
+    return async () => {};
+  }
+
   _activeUnsubscribers.set(key, unsub);
+  if (pb) {
+    _wireRealtimeLifecycle(pb);
+  }
   return async () => {
-    await unsubscribeKey(key);
+    if (_subOpSeq.get(key) === nextSeq) {
+      await unsubscribeKey(key);
+    }
   };
 }
 
-export async function unsubscribeKey(key) {
+export async function unsubscribeKey(key, { preserveSeq = false } = {}) {
+  if (!preserveSeq) {
+    _subOpSeq.set(key, (_subOpSeq.get(key) || 0) + 1);
+  }
   const prev = _activeUnsubscribers.get(key);
   if (prev) {
     _activeUnsubscribers.delete(key);
@@ -688,9 +994,15 @@ export async function unsubscribeKey(key) {
       await prev();
     } catch (_) {}
   }
+  if (!preserveSeq && _activeUnsubscribers.size === 0) {
+    await _detachRealtimeLifecycle();
+  }
 }
 
 export async function unsubscribeAll() {
+  _unsubscribeAllSeq++;
+  _realtimeLifecycleHandlers = { onDisconnect: null, onReconnect: null };
+  await _detachRealtimeLifecycle();
   const entries = Array.from(_activeUnsubscribers.entries());
   _activeUnsubscribers.clear();
   for (const [, unsub] of entries) {
@@ -703,8 +1015,10 @@ export async function unsubscribeAll() {
 export async function subscribeTournamentSettings(tournamentPbId, callback, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const key = `tournaments:${tournamentPbId}`;
-  return _registerSubscription(key, () =>
-    pb.collection("tournaments").subscribe(tournamentPbId, (ev) => callback(ev))
+  return _registerSubscription(
+    key,
+    () => pb.collection("tournaments").subscribe(tournamentPbId, (ev) => callback(ev)),
+    pb
   );
 }
 
@@ -714,8 +1028,10 @@ export async function subscribeTournamentSettings(tournamentPbId, callback, opti
 export async function subscribeSingleFlight(flightPbId, callback, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const key = `flights:${flightPbId}`;
-  return _registerSubscription(key, () =>
-    pb.collection("flights").subscribe(flightPbId, (ev) => callback(ev))
+  return _registerSubscription(
+    key,
+    () => pb.collection("flights").subscribe(flightPbId, (ev) => callback(ev)),
+    pb
   );
 }
 
@@ -725,8 +1041,10 @@ export async function subscribeSingleFlight(flightPbId, callback, options = {}) 
 export async function subscribeSingleMatch(matchPbId, callback, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const key = `matches:${matchPbId}`;
-  return _registerSubscription(key, () =>
-    pb.collection("matches").subscribe(matchPbId, (ev) => callback(ev))
+  return _registerSubscription(
+    key,
+    () => pb.collection("matches").subscribe(matchPbId, (ev) => callback(ev)),
+    pb
   );
 }
 
@@ -736,12 +1054,15 @@ export async function subscribeSingleMatch(matchPbId, callback, options = {}) {
 export async function subscribeTournamentFlights(slug, callback, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const key = `flights_slug:${slug}`;
-  return _registerSubscription(key, () =>
-    pb.collection("flights").subscribe(
-      "*",
-      (ev) => callback(ev),
-      { filter: pb.filter("slug = {:slug}", { slug }) }
-    )
+  return _registerSubscription(
+    key,
+    () =>
+      pb.collection("flights").subscribe(
+        "*",
+        (ev) => callback(ev),
+        { filter: pb.filter("slug = {:slug}", { slug }) }
+      ),
+    pb
   );
 }
 
@@ -751,12 +1072,15 @@ export async function subscribeTournamentFlights(slug, callback, options = {}) {
 export async function subscribeTournamentMatches(slug, callback, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const key = `matches_slug:${slug}`;
-  return _registerSubscription(key, () =>
-    pb.collection("matches").subscribe(
-      "*",
-      (ev) => callback(ev),
-      { filter: pb.filter("slug = {:slug}", { slug }) }
-    )
+  return _registerSubscription(
+    key,
+    () =>
+      pb.collection("matches").subscribe(
+        "*",
+        (ev) => callback(ev),
+        { filter: pb.filter("slug = {:slug}", { slug }) }
+      ),
+    pb
   );
 }
 
@@ -797,6 +1121,7 @@ export const PocketBaseAdapter = Object.freeze({
   subscribeSingleMatch,
   subscribeTournamentFlights,
   subscribeTournamentMatches,
+  setRealtimeLifecycleHandlers,
   unsubscribeKey,
   unsubscribeAll
 });

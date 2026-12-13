@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import worker from "../public/_worker.js";
 import { DataService, createBlankTournament } from "../js/services/data-service.js";
 import {
+  subscribeTournamentFlights,
+  subscribeSingleFlight,
+  unsubscribeAll as pbAdapterUnsubscribeAll
+} from "../js/services/pocketbase-adapter.js";
+import {
   ECO_ACTIVE_POLL_MS,
   ECO_TV_POLL_MS,
   ECO_SEMI_IDLE_POLL_MS,
@@ -398,5 +403,592 @@ describe("Hybrid Realtime Optimization (Option 2: PocketBase TV SSE + Fast Edge/
       realtime: true
     });
     expect(sseOffline.level).toBe("offline");
+  });
+});
+
+describe("P1.1 Realtime Lifecycle, Concurrency, Privacy & Event Ordering", () => {
+  let mockPbAdapter;
+  let origLoadAdapter;
+  let origEngine;
+  let origMode;
+  let origSlug;
+  let origEdgeSupported;
+  let origClientContext;
+  let origAuthStatus;
+  let origOnData;
+  let origFetchEdge;
+  let lifecycleHandlers;
+  let settingsCb;
+  let flightsCb;
+  let matchesCb;
+  let unsubSettings;
+  let unsubFlights;
+  let unsubMatches;
+
+  beforeEach(() => {
+    origLoadAdapter = DataService._loadPocketBaseAdapter;
+    origEngine = DataService.engine;
+    origMode = DataService.mode;
+    origSlug = DataService.tournamentSlug;
+    origEdgeSupported = DataService._edgeApiSupported;
+    origClientContext = { ...DataService.clientContext };
+    origAuthStatus = { ...DataService.authStatus };
+    origOnData = DataService.onData;
+    origFetchEdge = DataService.fetchEdgeLeaderboardOnce;
+
+    lifecycleHandlers = {};
+    settingsCb = null;
+    flightsCb = null;
+    matchesCb = null;
+    unsubSettings = vi.fn(async () => {});
+    unsubFlights = vi.fn(async () => {});
+    unsubMatches = vi.fn(async () => {});
+
+    vi.stubGlobal("document", { hidden: false, visibilityState: "visible" });
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal("localStorage", {
+      _m: new Map(),
+      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+      setItem(k, v) { this._m.set(k, String(v)); },
+      removeItem(k) { this._m.delete(k); }
+    });
+    vi.stubGlobal("window", {
+      APP_CONFIG: {
+        defaultEngine: "pocketbase",
+        pocketbaseUrl: "https://api.dragonlivescore.com"
+      },
+      FIREBASE_CONFIG: {
+        apiKey: "AIzaSyTestKey123456",
+        projectId: "dragon-livescore",
+        databaseURL: "https://dragon-livescore-default-rtdb.asia-southeast1.firebasedatabase.app"
+      },
+      location: { search: "" }
+    });
+
+    const sampleStroke = makeSampleStrokeTournament();
+    mockPbAdapter = {
+      fetchPublicTournament: vi.fn(async () => ({
+        ok: true,
+        serverTime: Date.now(),
+        data: { ...sampleStroke, pbId: "pb_t_01", rev: 1 }
+      })),
+      setRealtimeLifecycleHandlers: vi.fn((h) => {
+        lifecycleHandlers = h || {};
+      }),
+      subscribeTournamentSettings: vi.fn(async (_id, cb) => {
+        settingsCb = cb;
+        return unsubSettings;
+      }),
+      subscribeTournamentFlights: vi.fn(async (_slug, cb) => {
+        flightsCb = cb;
+        return unsubFlights;
+      }),
+      subscribeTournamentMatches: vi.fn(async (_slug, cb) => {
+        matchesCb = cb;
+        return unsubMatches;
+      }),
+      subscribeSingleFlight: vi.fn(async () => () => {}),
+      subscribeSingleMatch: vi.fn(async () => () => {}),
+      unsubscribeAll: vi.fn(async () => {}),
+      deletePresence: vi.fn(async () => {}),
+      getAuthState: vi.fn(() => ({ isAuthenticated: false, isTournamentAdmin: false, uid: "" }))
+    };
+
+    DataService._loadPocketBaseAdapter = vi.fn(async () => mockPbAdapter);
+    DataService._pbAdapterInstance = mockPbAdapter;
+    DataService.mode = "firebase";
+    DataService.tournamentSlug = "giai-p1-rt";
+    DataService.engine = "pocketbase";
+    DataService._edgeApiSupported = false;
+    DataService._pbTransportMode = "";
+    DataService._rtdbTransportMode = "";
+    DataService._currentData = null;
+    DataService._serverConfirmedData = null;
+    DataService._pbTournamentId = "";
+    DataService._pbEntityIdMap = { flights: {}, matches: {} };
+    DataService._fetchingPbPromise = null;
+    DataService._ecoPausedByIdle = false;
+    DataService._hasDeliveredOnce = false;
+    DataService._lastDeliveredRevision = -1;
+    DataService._lastDeliveredEntitySig = "";
+    DataService._lastDeliveredSig = "";
+    DataService._lastDeliveredPayloadRef = null;
+    DataService._tournamentRevision = 0;
+    DataService._lastServerEntityRev = new Map();
+    DataService._etagCache = new Map();
+    DataService._lastManualRefreshAt = 0;
+    DataService.onData = null;
+    DataService.authStatus.isSystemAdmin = false;
+    DataService.clientContext = {
+      view: "leaderboard",
+      tvMode: false,
+      adminUnlocked: false,
+      caddieEntityType: "",
+      caddieEntityId: ""
+    };
+  });
+
+  afterEach(async () => {
+    DataService._stopEcoPolling?.();
+    if (DataService._persistTimer) {
+      clearTimeout(DataService._persistTimer);
+      DataService._persistTimer = null;
+    }
+    DataService._pendingPersistPayload = null;
+    DataService._loadPocketBaseAdapter = origLoadAdapter;
+    DataService._pbAdapterInstance = null;
+    DataService.engine = origEngine;
+    DataService.mode = origMode;
+    DataService.tournamentSlug = origSlug;
+    DataService._edgeApiSupported = origEdgeSupported;
+    DataService.clientContext = origClientContext;
+    DataService.authStatus = origAuthStatus;
+    DataService.onData = origOnData;
+    DataService.fetchEdgeLeaderboardOnce = origFetchEdge;
+    await pbAdapterUnsubscribeAll();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("P1.1.1 attaches SSE ONLY when tvMode === true; public viewer never enters admin_sse or opens SSE", async () => {
+    DataService._currentData = DataService.normalizeTournament(makeSampleStrokeTournament());
+    DataService.clientContext = { view: "leaderboard", tvMode: false, adminUnlocked: false };
+
+    await DataService._refreshPocketBaseTransport();
+
+    expect(DataService._pbTransportMode).toBe("edge_rest");
+    expect(DataService._pbTransportMode).not.toBe("admin_sse");
+    expect(mockPbAdapter.subscribeTournamentSettings).not.toHaveBeenCalled();
+    expect(mockPbAdapter.subscribeTournamentFlights).not.toHaveBeenCalled();
+    expect(mockPbAdapter.subscribeTournamentMatches).not.toHaveBeenCalled();
+
+    // Even if view changes to dashboard (non-leaderboard) without admin, public viewer stays on edge_rest
+    DataService.clientContext = { view: "dashboard", tvMode: true, adminUnlocked: false };
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("edge_rest");
+    expect(mockPbAdapter.subscribeTournamentFlights).not.toHaveBeenCalled();
+  });
+
+  it("P1.1.2 turning TV Mode off unsubscribes all subscriptions and clears lifecycle handlers", async () => {
+    DataService._currentData = DataService.normalizeTournament(makeSampleStrokeTournament());
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+    expect(mockPbAdapter.subscribeTournamentFlights).toHaveBeenCalledTimes(1);
+
+    mockPbAdapter.unsubscribeAll.mockClear();
+    mockPbAdapter.setRealtimeLifecycleHandlers.mockClear();
+
+    DataService.clientContext = { view: "leaderboard", tvMode: false, adminUnlocked: false };
+    await DataService._refreshPocketBaseTransport();
+
+    expect(mockPbAdapter.unsubscribeAll).toHaveBeenCalledTimes(1);
+    expect(mockPbAdapter.setRealtimeLifecycleHandlers).toHaveBeenCalledWith({});
+    expect(DataService._pbTransportMode).toBe("edge_rest");
+  });
+
+  it("P1.1.3 route slug change ignores old slug SSE events and never mutates the newly opened tournament", async () => {
+    const tA = makeSampleStrokeTournament({ name: "Tournament A" });
+    DataService._currentData = DataService.normalizeTournament(tA);
+    DataService.tournamentSlug = "giai-a";
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+    const staleFlightsCb = flightsCb;
+    expect(typeof staleFlightsCb).toBe("function");
+
+    // Simulate navigating to Tournament B
+    const tB = makeSampleStrokeTournament({ name: "Tournament B" });
+    tB.flights[0].scores = { p1: { "1": 3 } };
+    DataService.tournamentSlug = "giai-b";
+    const normB = DataService.normalizeTournament(tB);
+    DataService._currentData = normB;
+    DataService._serverConfirmedData = normB;
+    const delivered = [];
+    DataService.onData = (d) => delivered.push(d);
+
+    // Late event from old Tournament A arrives via old callback AND via direct _applyPocketBaseRealtimeEvent
+    staleFlightsCb({
+      action: "update",
+      record: {
+        id: "pb_fl_01",
+        flight_id: "fl_01",
+        slug: "giai-a",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        players: [{ id: "p1", name: "Nguyen Van A", hdc: 12 }],
+        scores: { p1: { "1": 9 } },
+        rev: 99,
+        updatedAt: Date.now() + 10000
+      }
+    });
+    DataService._applyPocketBaseRealtimeEvent("flight", {
+      action: "update",
+      record: {
+        id: "pb_fl_01",
+        flight_id: "fl_01",
+        slug: "giai-a",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        players: [{ id: "p1", name: "Nguyen Van A", hdc: 12 }],
+        scores: { p1: { "1": 8 } },
+        rev: 100,
+        updatedAt: Date.now() + 20000
+      }
+    });
+
+    expect(delivered.length).toBe(0);
+    expect(DataService._currentData.settings.name).toBe("Tournament B");
+    expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(3);
+  });
+
+  it("P1.1.4 mid-stream SSE disconnect falls back to 5s polling with strictly 1 timer (single-timer invariant)", async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    DataService._currentData = DataService.normalizeTournament(makeSampleStrokeTournament());
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+    expect(DataService._ecoPollTimer).toBeNull();
+    expect(typeof lifecycleHandlers.onDisconnect).toBe("function");
+
+    setTimeoutSpy.mockClear();
+    clearTimeoutSpy.mockClear();
+
+    // Trigger mid-stream SSE disconnect
+    lifecycleHandlers.onDisconnect(["flights"]);
+
+    expect(DataService._pbTransportMode).toBe("edge_rest");
+    expect(DataService._isEcoPollingActive()).toBe(true);
+    expect(DataService._ecoPollTimer).not.toBeNull();
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(setTimeoutSpy.mock.calls[0][1]).toBe(PB_ECO_TV_POLL_MS);
+
+    // Triggering _startEcoPolling again MUST cancel old timer so strictly 1 timer exists
+    const firstTimer = DataService._ecoPollTimer;
+    DataService._startEcoPolling();
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(firstTimer);
+    expect(DataService._ecoPollTimer).not.toBeNull();
+
+    // Calling onDisconnect again while already in edge_rest is a no-op
+    const timerBeforeDup = DataService._ecoPollTimer;
+    lifecycleHandlers.onDisconnect(["flights"]);
+    expect(DataService._ecoPollTimer).toBe(timerBeforeDup);
+
+    setTimeoutSpy.mockRestore();
+    clearTimeoutSpy.mockRestore();
+  });
+
+  it("P1.1.5 concurrent SSE attach / reconnect does NOT create duplicate subscriptions (generation guard)", async () => {
+    // 1. Test pocketbase-adapter.js generation guard directly with slow/out-of-order subscribe promises
+    const unsub1 = vi.fn(async () => {});
+    const unsub2 = vi.fn(async () => {});
+    let resolveSub1;
+    let resolveSub2;
+    let callCount = 0;
+
+    const fakePbClient = {
+      filter: (expr, params) => `${expr}:${JSON.stringify(params)}`,
+      realtime: { onDisconnect: null, subscribe: vi.fn(async () => () => {}) },
+      collection: () => ({
+        subscribe: vi.fn(() => {
+          callCount++;
+          if (callCount === 1) {
+            return new Promise((r) => { resolveSub1 = () => r(unsub1); });
+          }
+          return new Promise((r) => { resolveSub2 = () => r(unsub2); });
+        })
+      })
+    };
+
+    const p1 = subscribeTournamentFlights("giai-concurrent", () => {}, { client: fakePbClient });
+    // Let p1 pass await unsubscribeKey and enter subscribeFn
+    await Promise.resolve();
+    const p2 = subscribeTournamentFlights("giai-concurrent", () => {}, { client: fakePbClient });
+    // Let p2 pass await unsubscribeKey and enter subscribeFn
+    await Promise.resolve();
+
+    // Resolve the second (newer) call first, then the first (stale) call later
+    resolveSub2();
+    await p2;
+    resolveSub1();
+    await p1;
+
+    // Stale first subscription MUST be auto-unsubscribed immediately; newer one stays active
+    expect(unsub1).toHaveBeenCalledTimes(1);
+    expect(unsub2).not.toHaveBeenCalled();
+
+    // Single flight concurrent subscribe + unsubscribeAll race
+    let resolveSingle;
+    const unsubSingle = vi.fn(async () => {});
+    const fakeSinglePb = {
+      realtime: { onDisconnect: null },
+      collection: () => ({
+        subscribe: vi.fn(() => new Promise((r) => { resolveSingle = () => r(unsubSingle); }))
+      })
+    };
+    const pSingle = subscribeSingleFlight("pb_fl_race", () => {}, { client: fakeSinglePb });
+    await Promise.resolve();
+    await pbAdapterUnsubscribeAll();
+    resolveSingle();
+    await pSingle;
+    expect(unsubSingle).toHaveBeenCalledTimes(1);
+
+    // 2. Test DataService._refreshPocketBaseTransport concurrent calls (only latest token attaches)
+    let resolveFirstFetch;
+    const firstFetchDeferred = new Promise((r) => {
+      resolveFirstFetch = r;
+    });
+    let fetchCalls = 0;
+    const sample = makeSampleStrokeTournament();
+    mockPbAdapter.fetchPublicTournament = vi.fn(() => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        return firstFetchDeferred;
+      }
+      return Promise.resolve({ ok: true, serverTime: Date.now(), data: { ...sample, pbId: "pb_t_01" } });
+    });
+
+    DataService._currentData = DataService.normalizeTournament(sample);
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    const r1 = DataService._refreshPocketBaseTransport();
+    const r2 = DataService._refreshPocketBaseTransport();
+    resolveFirstFetch({ ok: true, serverTime: Date.now(), data: { ...sample, pbId: "pb_t_01" } });
+    await Promise.all([r1, r2]);
+
+    // Only the winning refresh attaches the flight subscription
+    expect(mockPbAdapter.subscribeTournamentFlights).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1.1.6 late SSE event arriving after unsubscribe is ignored", async () => {
+    const sample = makeSampleStrokeTournament();
+    DataService._currentData = DataService.normalizeTournament(sample);
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+    const capturedFlightsCb = flightsCb;
+
+    const delivered = [];
+    DataService.onData = (d) => delivered.push(d);
+
+    // Detach all PocketBase listeners (increments _pbSubGeneration)
+    await DataService._detachPocketBaseListenersOnly();
+
+    // Fire a late SSE event through the captured callback
+    capturedFlightsCb({
+      action: "update",
+      record: {
+        id: "pb_fl_01",
+        flight_id: "fl_01",
+        slug: "giai-p1-rt",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        players: [{ id: "p1", name: "Nguyen Van A", hdc: 12 }],
+        scores: { p1: { "1": 7 } },
+        rev: 10,
+        updatedAt: Date.now() + 5000
+      }
+    });
+
+    expect(delivered.length).toBe(0);
+    expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(4);
+  });
+
+  it("P1.1.7 Match Play with hidden Day 2/3 never attaches public match SSE and detaches if settings later hide Day 2/3", async () => {
+    vi.useFakeTimers();
+
+    // Case A: Starts hidden -> never attaches
+    const hiddenMatch = makeSampleMatchTournament({ multiDayMatchPlay: true, showDay2Public: false });
+    DataService._currentData = DataService.normalizeTournament(hiddenMatch);
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+    mockPbAdapter.fetchPublicTournament.mockResolvedValue({
+      ok: true,
+      serverTime: Date.now(),
+      data: { ...hiddenMatch, pbId: "pb_t_mp" }
+    });
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("edge_rest");
+    expect(mockPbAdapter.subscribeTournamentMatches).not.toHaveBeenCalled();
+
+    // Case B: Starts public -> attaches tv_sse, then settings event flips showDay2Public=false -> detaches!
+    const publicMatch = makeSampleMatchTournament({ multiDayMatchPlay: true, showDay2Public: true });
+    DataService._currentData = DataService.normalizeTournament(publicMatch);
+    mockPbAdapter.fetchPublicTournament.mockResolvedValue({
+      ok: true,
+      serverTime: Date.now(),
+      data: { ...publicMatch, pbId: "pb_t_mp_pub", rev: 1 }
+    });
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+    expect(mockPbAdapter.subscribeTournamentMatches).toHaveBeenCalledTimes(1);
+    expect(typeof settingsCb).toBe("function");
+
+    // Server updates settings to hide Day 2/3
+    mockPbAdapter.fetchPublicTournament.mockResolvedValue({
+      ok: true,
+      serverTime: Date.now(),
+      data: {
+        ...publicMatch,
+        pbId: "pb_t_mp_pub",
+        rev: 2,
+        settings: { ...publicMatch.settings, showDay2Public: false }
+      }
+    });
+
+    settingsCb({
+      action: "update",
+      record: {
+        id: "pb_t_mp_pub",
+        slug: "giai-p1-rt",
+        rev: 2,
+        updatedAt: Date.now() + 1000,
+        settings: { ...publicMatch.settings, showDay2Public: false }
+      }
+    });
+
+    // Flush the scheduled setTimeout(() => _refreshPocketBaseTransport(), 0)
+    await vi.runOnlyPendingTimersAsync();
+
+    expect(mockPbAdapter.unsubscribeAll).toHaveBeenCalled();
+    expect(DataService._pbTransportMode).toBe("edge_rest");
+    expect(DataService._isEcoPollingActive()).toBe(true);
+  });
+
+  it("P1.1.8 manual refresh while tv_sse is active skips Edge (skipEdge: true) and never hits stale Edge cache", async () => {
+    DataService._edgeApiSupported = true;
+    DataService._currentData = DataService.normalizeTournament(makeSampleStrokeTournament());
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    const edgeSpy = vi.fn(async () => ({ handled: true, ok: true }));
+    DataService.fetchEdgeLeaderboardOnce = edgeSpy;
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+
+    mockPbAdapter.fetchPublicTournament.mockClear();
+    edgeSpy.mockClear();
+
+    const res = await DataService.manualRefresh();
+    expect(res.ok).toBe(true);
+    expect(edgeSpy).not.toHaveBeenCalled();
+    expect(mockPbAdapter.fetchPublicTournament).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1.1.9 Event ordering: settings -> flight rev 2 -> stale flight rev 1 -> reconnect rev 3 never overwrites newer rev or duplicates flights", async () => {
+    const baseTs = 1700000000000;
+    const sample = makeSampleStrokeTournament({ name: "Initial Cup" });
+    sample.flights[0].rev = 1;
+    sample.flights[0].updatedAt = baseTs;
+
+    mockPbAdapter.fetchPublicTournament.mockResolvedValueOnce({
+      ok: true,
+      serverTime: baseTs,
+      data: { ...sample, pbId: "pb_t_01", rev: 1, updatedAt: baseTs }
+    });
+
+    DataService._currentData = DataService.normalizeTournament(sample);
+    DataService.clientContext = { view: "leaderboard", tvMode: true, adminUnlocked: false };
+
+    await DataService._refreshPocketBaseTransport();
+    expect(DataService._pbTransportMode).toBe("tv_sse");
+    expect(typeof settingsCb).toBe("function");
+    expect(typeof flightsCb).toBe("function");
+    expect(typeof lifecycleHandlers.onReconnect).toBe("function");
+
+    // Step 1: settings event
+    settingsCb({
+      action: "update",
+      record: {
+        id: "pb_t_01",
+        slug: "giai-p1-rt",
+        rev: 2,
+        updatedAt: baseTs + 1000,
+        settings: { ...sample.settings, name: "Updated Cup Name" }
+      }
+    });
+    expect(DataService._currentData.settings.name).toBe("Updated Cup Name");
+
+    // Step 2: flight event (rev 2, hole 1 = 3)
+    flightsCb({
+      action: "update",
+      record: {
+        id: "pb_fl_01",
+        flight_id: "fl_01",
+        slug: "giai-p1-rt",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        players: [{ id: "p1", name: "Nguyen Van A", hdc: 12 }],
+        scores: { p1: { "1": 3 } },
+        rev: 2,
+        updatedAt: baseTs + 2000
+      }
+    });
+    expect(DataService._currentData.flights).toHaveLength(1);
+    expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(3);
+
+    // Step 3: stale flight event (rev 1 / older updatedAt, hole 1 = 6) -> MUST BE IGNORED
+    flightsCb({
+      action: "update",
+      record: {
+        id: "pb_fl_01",
+        flight_id: "fl_01",
+        slug: "giai-p1-rt",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        players: [{ id: "p1", name: "Nguyen Van A", hdc: 12 }],
+        scores: { p1: { "1": 6 } },
+        rev: 1,
+        updatedAt: baseTs + 500
+      }
+    });
+    expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(3);
+
+    // Also test same rev with older updatedAt -> MUST BE IGNORED
+    flightsCb({
+      action: "update",
+      record: {
+        id: "pb_fl_01",
+        flight_id: "fl_01",
+        slug: "giai-p1-rt",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        players: [{ id: "p1", name: "Nguyen Van A", hdc: 12 }],
+        scores: { p1: { "1": 7 } },
+        rev: 2,
+        updatedAt: baseTs + 1500
+      }
+    });
+    expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(3);
+
+    // Step 4: reconnect event triggers fresh snapshot fetch (rev 3, hole 1 = 3, hole 2 = 4) -> no duplicate flights
+    const rev3Tournament = makeSampleStrokeTournament({ name: "Updated Cup Name" });
+    rev3Tournament.flights[0].scores = { p1: { "1": 3, "2": 4 } };
+    rev3Tournament.flights[0].rev = 3;
+    rev3Tournament.flights[0].updatedAt = baseTs + 3000;
+    mockPbAdapter.fetchPublicTournament.mockResolvedValueOnce({
+      ok: true,
+      serverTime: baseTs + 3000,
+      revision: 3,
+      data: { ...rev3Tournament, pbId: "pb_t_01", rev: 3, updatedAt: baseTs + 3000 }
+    });
+
+    lifecycleHandlers.onReconnect();
+    await vi.waitFor(() => {
+      expect(DataService._currentData.flights[0].scores.p1["2"]).toBe(4);
+    });
+
+    expect(DataService._currentData.flights).toHaveLength(1);
+    expect(DataService._currentData.flights[0].id).toBe("fl_01");
+    expect(DataService._currentData.flights[0].scores.p1["1"]).toBe(3);
+    expect(DataService._currentData.flights[0].scores.p1["2"]).toBe(4);
   });
 });

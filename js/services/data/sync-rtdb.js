@@ -20,6 +20,12 @@ const PRESENCE_HEARTBEAT_MS = 30 * 1000;
 const PRESENCE_SESSION_STORAGE_KEY = "dragon_ls_presence_sid_v1";
 const CADDIE_SETTINGS_REFRESH_MS = 60 * 1000;
 
+function _perfNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
 export const syncRtdbMixin = {
   _isPublicRtdbViewer() {
     return Boolean(
@@ -628,39 +634,41 @@ export const syncRtdbMixin = {
     }
     const base = this._serverConfirmedData || this._currentData || this.loadLocal();
     if (!base) return;
-    const cloned = JSON.parse(JSON.stringify(base));
-    const list = Array.isArray(cloned[subName]) ? cloned[subName] : [];
 
-    if (!rawEntity || typeof rawEntity !== "object") {
-      cloned[subName] = list.filter((item) => item && item.id !== entityId);
-    } else {
-      const incoming = { id: entityId, ...rawEntity };
-      const idx = list.findIndex((item) => item && item.id === entityId);
-      if (idx >= 0) list[idx] = incoming;
-      else list.push(incoming);
-      cloned[subName] = list;
-    }
+    const kind = subName === "matches" ? "match" : "flight";
+    const isDeleted = !rawEntity || typeof rawEntity !== "object";
+    const patched = this.patchTournamentEntity(
+      base,
+      kind,
+      entityId,
+      isDeleted ? null : { id: entityId, ...rawEntity },
+      { deleted: isDeleted }
+    );
 
-    const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(cloned), {
+    const normalized = this._guardAgainstStaleSnapshot(patched, {
       forceAccept: Boolean(forceAccept)
     });
-    this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
-    const withQueue = this._applyOfflineQueueOverlay(normalized);
-    this.writeLocal(withQueue);
+    this._serverConfirmedData = normalized;
+    const withQueue = this._applyOfflineQueueOverlay(
+      this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+    );
+    this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "rtdb_narrow_entity" });
     this._deliverData(withQueue);
+    this._recordEngineSuccess?.("rtdb");
   },
 
   _applyNarrowRtdbSettingsUpdate(rawSettings) {
     if (!rawSettings || typeof rawSettings !== "object") return;
     const base = this._serverConfirmedData || this._currentData || this.loadLocal();
     if (!base) return;
-    const cloned = JSON.parse(JSON.stringify(base));
-    cloned.settings = { ...(cloned.settings || {}), ...rawSettings };
-    const normalized = this.normalizeTournament(cloned);
-    this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+
+    const normalized = this.patchTournamentSettings(base, rawSettings);
+    this._serverConfirmedData = normalized;
     this._checkEmbeddedEngineHint(normalized.settings);
-    const withQueue = this._applyOfflineQueueOverlay(normalized);
-    this.writeLocal(withQueue);
+    const withQueue = this._applyOfflineQueueOverlay(
+      this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+    );
+    this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "rtdb_narrow_settings" });
     this._deliverData(withQueue);
   },
 
@@ -704,6 +712,7 @@ export const syncRtdbMixin = {
     const slugAtFetch = this.tournamentSlug;
 
     this._fetchingCaddieRestPromise = (async () => {
+      const t0 = _perfNow();
       try {
         const now = Date.now();
         const shouldFetchSettings =
@@ -723,18 +732,27 @@ export const syncRtdbMixin = {
             : Promise.resolve(null)
         ]);
 
+        const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         if (this.tournamentSlug !== slugAtFetch || this._rtdbTransportMode !== "caddie_rest") {
           return false;
         }
 
+        const tsNow = Date.now();
         this.lastRtdbError = "";
-        this._lastCaddieRestFetchAt = Date.now();
-        this.stats.lastSyncAt = Date.now();
+        this._lastCaddieRestFetchAt = tsNow;
+        this.stats.lastSyncAt = tsNow;
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: "rtdb",
+          transport: "caddie_rest",
+          ok: true,
+          now: tsNow
+        });
         this._bumpStats();
         this._emitConnection({ connected: true, error: "" });
 
         if (settingsVal && typeof settingsVal === "object") {
-          this._caddieRestLastSettingsSyncAt = Date.now();
+          this._caddieRestLastSettingsSyncAt = tsNow;
           this._applyNarrowRtdbSettingsUpdate(settingsVal);
         }
 
@@ -743,13 +761,21 @@ export const syncRtdbMixin = {
         if (controlVal && typeof controlVal === "object") {
           this._applyRtdbControlPayload(controlVal);
         }
+        this._recordEngineSuccess?.("rtdb");
         return true;
       } catch (err) {
+        const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         const code = err?.rtdbRestCode || err?.code || err?.message || "RTDB_REST_ERROR";
         this.lastRtdbError = code;
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: "rtdb",
+          transport: "caddie_rest",
+          ok: false
+        });
         if (this._isRtdbFailoverError?.(err || code)) {
-          await this._tryAutoFailoverToPocketBase?.(code);
-          return false;
+          const failRes = await this._reportEngineFailure?.("rtdb", err, String(code));
+          if (failRes?.failedOver) return false;
         }
         this._emitConnection({ connected: navigator.onLine !== false, error: code });
         return false;
@@ -849,12 +875,12 @@ export const syncRtdbMixin = {
       this._emitConnection({ connected: true, error: "" });
       this._applyNarrowRtdbEntityUpdate(subName, entityId, snap.val());
     };
-    this._rtdbEntityRef.on("value", this._rtdbEntityHandler, (err) => {
+    this._rtdbEntityRef.on("value", this._rtdbEntityHandler, async (err) => {
       const code = err?.code || err?.message || "PERMISSION_DENIED";
       this.lastRtdbError = code;
       if (this._isRtdbFailoverError?.(err || code)) {
-        this._tryAutoFailoverToPocketBase?.(code);
-        return;
+        const failRes = await this._reportEngineFailure?.("rtdb", err, String(code), { immediate: true });
+        if (failRes?.failedOver) return;
       }
       this._emitConnection({ connected: false, error: code });
     });
@@ -913,19 +939,31 @@ export const syncRtdbMixin = {
       const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(raw), {
         forceAccept: false
       });
-      this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+      this._serverConfirmedData = normalized;
       this._checkEmbeddedEngineHint(normalized.settings);
-      const withQueue = this._applyOfflineQueueOverlay(normalized);
-      this.writeLocal(withQueue);
-      this._deliverData(withQueue);
+      const withQueue = this._applyOfflineQueueOverlay(
+        this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+      );
+      if (!this._hasDeliveredOnce || !this._lastPersistedSlug) {
+        this.writeLocal(withQueue, { alreadyNormalized: true, immediate: true });
+        this._deliverData(withQueue);
+      } else {
+        const delivered = this._deliverData(withQueue);
+        if (delivered) {
+          this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "rtdb_full_realtime" });
+        } else if (this._persistenceStats) {
+          this._persistenceStats.skippedWrites = (Number(this._persistenceStats.skippedWrites) || 0) + 1;
+        }
+      }
+      this._recordEngineSuccess?.("rtdb");
     };
 
-    this.rtdbRef.on("value", this._rtdbValueHandler, (err) => {
+    this.rtdbRef.on("value", this._rtdbValueHandler, async (err) => {
       const code = err?.code || err?.message || "PERMISSION_DENIED";
       this.lastRtdbError = code;
       if (this._isRtdbFailoverError?.(err || code)) {
-        this._tryAutoFailoverToPocketBase?.(code);
-        return;
+        const failRes = await this._reportEngineFailure?.("rtdb", err, String(code), { immediate: true });
+        if (failRes?.failedOver) return;
       }
       this._emitConnection({ connected: false, error: code });
     });
@@ -1015,6 +1053,7 @@ export const syncRtdbMixin = {
 
     this._fetchingRtdbRestPromise = (async () => {
       const slugAtFetch = this.tournamentSlug;
+      const t0 = _perfNow();
       try {
         // 1. Ưu tiên Cloudflare Edge Cache (0 kết nối RTDB, 0 băng thông Firebase khi HIT!)
         if (this._isPublicRtdbViewer() && !isManual && this._edgeApiSupported !== false) {
@@ -1033,20 +1072,29 @@ export const syncRtdbMixin = {
 
         const restUrl = `${baseUrl}/${encodeURIComponent(this.rtdbPath)}/tournaments/${encodeURIComponent(slugAtFetch)}.json`;
         const resp = await fetch(restUrl, { headers: { Accept: "application/json" } });
+        const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         this._updateServerOffsetFromHttpDate(resp.headers);
         if (this.tournamentSlug !== slugAtFetch) return false;
 
+        const now = Date.now();
         this.stats.rtdbRestHits = (this.stats.rtdbRestHits || 0) + 1;
-        this.stats.lastSyncAt = Date.now();
-        this._lastRtdbRestFetchAt = Date.now();
+        this.stats.lastSyncAt = now;
+        this._lastRtdbRestFetchAt = now;
         this._bumpStats();
 
         if (!resp.ok) {
           const code = `RTDB_REST_${resp.status}`;
           this.lastRtdbError = code;
+          this.recordFetchTelemetry?.({
+            latencyMs,
+            engine: "rtdb",
+            transport: "rtdb_rest",
+            ok: false,
+            now
+          });
           if (this._isRtdbFailoverError?.(code)) {
-            await this._tryAutoFailoverToPocketBase?.(code);
-            return false;
+            const failRes = await this._reportEngineFailure?.("rtdb", new Error(code), code);
+            if (failRes?.failedOver) return false;
           }
           this._emitConnection({ connected: false, error: code });
           if (!this._hasDeliveredOnce) {
@@ -1058,6 +1106,13 @@ export const syncRtdbMixin = {
         const raw = await resp.json();
         this.lastRtdbError = "";
         this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(raw);
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: "rtdb",
+          transport: "rtdb_rest",
+          ok: true,
+          now
+        });
         this._bumpStats();
 
         if (!hasValidTournamentPayload(raw)) {
@@ -1073,15 +1128,38 @@ export const syncRtdbMixin = {
         const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(raw), {
           forceAccept: Boolean(isManual)
         });
-        this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+        this._serverConfirmedData = normalized;
         this._checkEmbeddedEngineHint(normalized.settings);
-        const withQueue = this._applyOfflineQueueOverlay(normalized);
-        this.writeLocal(withQueue);
-        this._deliverData(withQueue, isManual);
+        const withQueue = this._applyOfflineQueueOverlay(
+          this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+        );
+        if (!this._hasDeliveredOnce || !this._lastPersistedSlug) {
+          this.writeLocal(withQueue, { alreadyNormalized: true, immediate: true });
+          this._deliverData(withQueue, isManual);
+        } else {
+          const delivered = this._deliverData(withQueue, isManual);
+          if (delivered) {
+            this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "rtdb_rest" });
+          } else if (this._persistenceStats) {
+            this._persistenceStats.skippedWrites = (Number(this._persistenceStats.skippedWrites) || 0) + 1;
+          }
+        }
+        this._recordEngineSuccess?.("rtdb");
         return true;
       } catch (err) {
+        const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         const code = err?.code || err?.message || "RTDB_REST_ERROR";
         this.lastRtdbError = code;
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: "rtdb",
+          transport: "rtdb_rest",
+          ok: false
+        });
+        if (this._isRtdbFailoverError?.(err || code)) {
+          const failRes = await this._reportEngineFailure?.("rtdb", err, String(code));
+          if (failRes?.failedOver) return false;
+        }
         this._emitConnection({ connected: false, error: code });
         return false;
       } finally {

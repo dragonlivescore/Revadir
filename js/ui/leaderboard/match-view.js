@@ -14,6 +14,7 @@ import {
   normalizeTournamentLogoUrls
 } from "../../services/data-service.js";
 import { getResultStatusMeta, normalizeResultStatus } from "../../services/audit-service.js";
+import { createRevisionMemoCache } from "../../services/evaluation-cache.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import { LEADERBOARD_MATCHPLAY_INNER_HTML } from "../matchplay-templates.js";
 import {
@@ -37,7 +38,46 @@ import {
   patchKeyedList
 } from "./keyed-patcher.js";
 
+const matchEvalIds = new WeakMap();
+let nextMatchEvalId = 1;
+const matchFilterMemo = createRevisionMemoCache(16);
+
+function getMatchEvalRevToken(ev, app) {
+  if (!ev || typeof ev !== "object") return "none";
+  let id = matchEvalIds.get(ev);
+  if (!id) {
+    id = nextMatchEvalId++;
+    matchEvalIds.set(ev, id);
+  }
+  const revKey = app?.state?.evaluationRevisionKey || "";
+  return revKey ? `${id}:${revKey}` : String(id);
+}
+
+function buildMatchCardVersion(m, settings, showDayTag, showCourseBadge, isFlashed, tvMode) {
+  const s = m.stats || {};
+  const lockState = MatchPlayEngine.getMatchLockState(m, s, settings, DataService.nowServer());
+  const order = Array.isArray(s.order) ? s.order : [];
+  let holesSig = "";
+  for (let i = 0; i < order.length; i++) {
+    holesSig += (s.holes?.[String(order[i])] || ".") + ",";
+  }
+  const teamASig = (m.teamAPlayers || []).map((p) => `${p.name ?? ""}:${p.hdc ?? ""}`).join(";");
+  const teamBSig = (m.teamBPlayers || []).map((p) => `${p.name ?? ""}:${p.hdc ?? ""}`).join(";");
+  return (
+    `${m.id}|${m.matchCode ?? ""}|${m.format ?? ""}|${m.day ?? ""}|${m.teeTime ?? ""}|${s.courseCombo ?? ""}|` +
+    `${s.state ?? ""}|${s.played ?? ""}|${s.shortStatus ?? ""}|${s.winner ?? ""}|${s.leader ?? ""}|` +
+    `${s.isFinished ? 1 : 0}|${s.isEarlyFinish ? 1 : 0}|${s.isDormie ? 1 : 0}|${s.startingUp ?? ""}|` +
+    `${s.thruLabel ?? ""}|${s.winsA ?? ""}|${s.winsB ?? ""}|${s.halved ?? ""}|` +
+    `${s.totalHdcA ?? ""}|${s.totalHdcB ?? ""}|${s.startHole ?? ""}|${s.hasKnownStartHole ? 1 : 0}|` +
+    `${lockState.isLocked ? 1 : 0}|${lockState.label || ""}|${isFlashed ? 1 : 0}|${showDayTag ? 1 : 0}|${showCourseBadge ? 1 : 0}|` +
+    `${tvMode ? 1 : 0}|${settings?.teamAName ?? ""}|${settings?.teamBName ?? ""}|${teamASig}|${teamBSig}|${holesSig}`
+  );
+}
+
 export const matchViewMixin = {
+  _resetMatchViewMemoCache() {
+    matchFilterMemo.clear();
+  },
   ensureMatchPlayMounted() {
     const heroEl = document.getElementById("hero-matchplay");
     if (heroEl && heroEl.dataset.mounted !== "1") {
@@ -487,24 +527,38 @@ export const matchViewMixin = {
       return;
     }
 
-    const dayMatches = ev.evaluatedMatches.filter((m) => {
-      if (hasMultiDay && !showDay2 && m.day >= 2) return false;
-      if (!hasMultiDay || app.state.leaderboardDay === "all") return true;
-      return String(m.day) === app.state.leaderboardDay;
-    });
+    const evalRevToken = getMatchEvalRevToken(ev, app);
+    const searchQ = String(app.state.matchSearchQuery || "").trim().toLowerCase();
+    const filterKey = `${app.state.leaderboardDay}|${app.state.leaderboardFilter}|${searchQ}|${app.state.tvMode ? 1 : 0}|${showDay2 ? 1 : 0}|${hasMultiDay ? 1 : 0}`;
+    const filtered = matchFilterMemo.getOrCompute(evalRevToken, filterKey, () => {
+      const dayMatches = ev.evaluatedMatches.filter((m) => {
+        if (hasMultiDay && !showDay2 && m.day >= 2) return false;
+        if (!hasMultiDay || app.state.leaderboardDay === "all") return true;
+        return String(m.day) === app.state.leaderboardDay;
+      });
 
-    const rawFiltered = dayMatches.filter((m) => {
-      const f = app.state.leaderboardFilter;
-      if (f === "all") return true;
-      if (f === "4B" || f === "SM") return m.format === f;
-      return m.stats.state === f;
+      const rawFiltered = dayMatches.filter((m) => {
+        const f = app.state.leaderboardFilter;
+        if (f !== "all") {
+          if (f === "4B" || f === "SM") {
+            if (m.format !== f) return false;
+          } else if (m.stats.state !== f) {
+            return false;
+          }
+        }
+        if (!searchQ) return true;
+        if (String(m.matchCode || "").toLowerCase().includes(searchQ)) return true;
+        const players = [...(m.teamAPlayers || []), ...(m.teamBPlayers || [])];
+        return players.some((p) => String(p?.name || "").toLowerCase().includes(searchQ));
+      });
+
+      return app.state.tvMode
+        ? [...rawFiltered].sort((a, b) => {
+            const order = { live: 0, finished: 1, upcoming: 2 };
+            return (order[a.stats?.state] ?? 2) - (order[b.stats?.state] ?? 2);
+          })
+        : rawFiltered;
     });
-    const filtered = app.state.tvMode
-      ? [...rawFiltered].sort((a, b) => {
-          const order = { live: 0, finished: 1, upcoming: 2 };
-          return (order[a.stats?.state] ?? 2) - (order[b.stats?.state] ?? 2);
-        })
-      : rawFiltered;
 
     setElText("lb-total-matches-pill", `${filtered.length} trận`);
 
@@ -538,6 +592,8 @@ export const matchViewMixin = {
 
     const matchStats = patchKeyedList(grid, filtered, {
       getKey: (m) => m.id,
+      getItemVersion: (m) =>
+        buildMatchCardVersion(m, settings, showDayTag, showCourseBadge, changedMatchIds.has(m.id), Boolean(app.state.tvMode)),
       forceFullRebuild: forceFullRender,
       createNode: (m) => {
         const card = document.createElement("article");

@@ -13,7 +13,11 @@ import {
   normalizeTeamDivisionCode,
   resolvePreferLowerHdcOnTie
 } from "../../engines/stroke-play-engine.js";
-import { sanitizeClubName } from "./branding.js";
+import {
+  sanitizeClubName,
+  applyLogoFieldsToSettings,
+  enrichPlayersWithClub
+} from "./branding.js";
 import { DEFAULT_TOURNAMENT_SETTINGS, createBlankTournament } from "./constants.js";
 import { normalizeResultStatus } from "../audit-service.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
@@ -208,6 +212,7 @@ export const mutationsCommonMixin = {
         adminUnlockedOverride: Boolean(m.adminUnlockedOverride === true),
         finishedAt: Number(m.finishedAt) > 0 ? Number(m.finishedAt) : null,
         holes: MatchPlayEngine.normalizeHoles(m.holes, day, settings, { ...m, courseCombo: mCombo }),
+        rev: Number(m.rev) || 0,
         updatedAt: Number(m.updatedAt) || 0
       };
     });
@@ -260,18 +265,303 @@ export const mutationsCommonMixin = {
         finishedAt: Number(fl.finishedAt) > 0 ? Number(fl.finishedAt) : null,
         players,
         scores: cleanedScores,
+        rev: Number(fl.rev) || 0,
         updatedAt: Number(fl.updatedAt) || 0
       };
     });
 
+    const rootRev = Number(safeRaw.rev ?? safeRaw.revision) || 0;
+    const rootRevision = Number(safeRaw.revision ?? safeRaw.rev) || 0;
+    const resolvedSlug = String(safeRaw.slug || rawSettings.slug || "").trim();
+
     return {
+      ...(resolvedSlug ? { slug: resolvedSlug } : {}),
       schemaVersion: Number(safeRaw.schemaVersion) || 6,
       storageLayout: safeRaw.storageLayout || this.storageLayout || "sharded_v2",
+      rev: rootRev,
+      revision: rootRevision,
       settings,
       matches: matchesArr,
       flights: flightsArr,
       updatedAt: safeRaw.updatedAt || Date.now()
     };
+  },
+
+  _normalizeSingleFlightEntity(fl, settings, fallbackIndex = 0, existingPin = "") {
+    const activeVault =
+      this.clientContext.adminUnlocked &&
+      this._privateVaultCache &&
+      this._privateVaultCache.slug === this.tournamentSlug
+        ? this._privateVaultCache
+        : null;
+    const flightNumber = Number(fl.flightNumber) || fallbackIndex + 1;
+    const id = String(fl.id || `fl_${String(flightNumber).padStart(2, "0")}_${fallbackIndex}`);
+    const flCombo = normalizeCourseComboId(fl.courseCombo || settings?.courseCombo || "AB", settings?.courseCombo);
+    const players = enrichPlayersWithClub(
+      this.normalizeFlightPlayers(fl.players),
+      fl.players,
+      this._pendingFlightClubsMap,
+      id
+    );
+    const rawScores = fl.scores && typeof fl.scores === "object" ? fl.scores : {};
+    const cleanedScores = {};
+    players.forEach((p) => {
+      const ps = StrokePlayEngine.normalizePlayerScores(rawScores[p.id], flCombo);
+      if (Object.keys(ps).length > 0) {
+        cleanedScores[p.id] = ps;
+      }
+    });
+    const explicitPin = this._normalizePinValue(fl.pin, false);
+    const vaultPin = activeVault?.flightPins?.[id] || "";
+    const pinVal = explicitPin || this._normalizePinValue(vaultPin, false) || existingPin || "";
+
+    return {
+      id,
+      order: Number(fl.order) || flightNumber,
+      day: Number(fl.day) || 1,
+      flightNumber,
+      flightName: String(fl.flightName || `Flight ${String(flightNumber).padStart(2, "0")}`).trim(),
+      pin: pinVal,
+      teeTime: String(fl.teeTime || "").trim(),
+      courseCombo: flCombo,
+      startHole: clampHoleForCombo(fl.startHole, flCombo),
+      startHoleExplicit: Boolean(fl.startHoleExplicit),
+      locked: Boolean(fl.locked === true),
+      adminUnlockedOverride: Boolean(fl.adminUnlockedOverride === true),
+      finishedAt: Number(fl.finishedAt) > 0 ? Number(fl.finishedAt) : null,
+      players,
+      scores: cleanedScores,
+      rev: Number(fl.rev) || 0,
+      updatedAt: Number(fl.updatedAt) || 0
+    };
+  },
+
+  _normalizeSingleMatchEntity(m, settings, fallbackIndex = 0, existingPin = "") {
+    const activeVault =
+      this.clientContext.adminUnlocked &&
+      this._privateVaultCache &&
+      this._privateVaultCache.slug === this.tournamentSlug
+        ? this._privateVaultCache
+        : null;
+    const strategyId = MatchPlayEngine.resolveHandicapStrategyId(settings || {});
+    const day = normalizeMatchDay(m.day);
+    const format = m.format === "4B" ? "4B" : "SM";
+    const matchNumber = Number(m.matchNumber) || fallbackIndex + 1;
+    const id = m.id || `d${day}_m${matchNumber}_${fallbackIndex}`;
+    const teamAPlayers = m.hiddenByPrivacy
+      ? [{ name: "Đang ẩn danh sách", hdc: 0 }, ...(format === "4B" ? [{ name: "Đang ẩn danh sách", hdc: 0 }] : [])]
+      : this.normalizeMatchPlayers(m.teamAPlayers, m.golferA, format);
+    const teamBPlayers = m.hiddenByPrivacy
+      ? [{ name: "Đang ẩn danh sách", hdc: 0 }, ...(format === "4B" ? [{ name: "Đang ẩn danh sách", hdc: 0 }] : [])]
+      : this.normalizeMatchPlayers(m.teamBPlayers, m.golferB, format);
+    const calc = MatchPlayEngine.calculateStartingUp(format, teamAPlayers, teamBPlayers, strategyId);
+    const startingUp =
+      typeof m.startingUp === "number" && Number.isFinite(m.startingUp)
+        ? MatchPlayEngine.roundHalf(m.startingUp)
+        : calc.startingUp;
+    const mCombo = MatchPlayEngine.resolveCourseCombo(day, settings || {}, m);
+    const explicitPin = this._normalizePinValue(m.pin, false);
+    const vaultPin = activeVault?.matchPins?.[id] || "";
+    const pinVal = explicitPin || this._normalizePinValue(vaultPin, false) || existingPin || "";
+
+    return {
+      id,
+      order: day * 100 + matchNumber,
+      day,
+      matchNumber,
+      format,
+      pin: pinVal,
+      teeTime: m.teeTime || "",
+      courseCombo: mCombo,
+      startHole: clampHoleForCombo(m.startHole, mCombo),
+      startHoleExplicit: Boolean(m.startHoleExplicit),
+      teamAPlayers,
+      teamBPlayers,
+      startingUp,
+      locked: Boolean(m.locked === true),
+      adminUnlockedOverride: Boolean(m.adminUnlockedOverride === true),
+      finishedAt: Number(m.finishedAt) > 0 ? Number(m.finishedAt) : null,
+      holes: MatchPlayEngine.normalizeHoles(m.holes, day, settings || {}, { ...m, courseCombo: mCombo }),
+      rev: Number(m.rev) || 0,
+      updatedAt: Number(m.updatedAt) || 0
+    };
+  },
+
+  /**
+   * P1.4 Structural sharing: chỉ shallow-copy object giải đấu ngoài cùng và đúng mảng `flights`/`matches`
+   * chứa phần tử thay đổi (O(1) tra cứu qua `_entityMap`, KHÔNG `JSON.parse(JSON.stringify)` toàn giải!).
+   */
+  patchTournamentEntity(base, kind, entityId, nextEntity, { deleted = false, serverRev = 0 } = {}) {
+    if (!base || typeof base !== "object" || !entityId) return base;
+    const prop = kind === "match" || kind === "matches" ? "matches" : "flights";
+    const prevList = Array.isArray(base[prop]) ? base[prop] : [];
+    const nextList = prevList.slice();
+    if (!this._entityMap || !(this._entityMap.flights instanceof Map) || !(this._entityMap.matches instanceof Map)) {
+      this._rebuildEntityMaps?.(base);
+    }
+    const entityMap = this._entityMap?.[prop];
+    let idx = -1;
+    let existing = null;
+    if (entityMap && entityMap.has(entityId)) {
+      const cached = entityMap.get(entityId);
+      const cachedIdx = nextList.indexOf(cached);
+      if (cachedIdx >= 0) {
+        idx = cachedIdx;
+        existing = cached;
+      }
+    }
+    if (idx < 0) {
+      idx = nextList.findIndex((item) => item && item.id === entityId);
+      if (idx >= 0) existing = nextList[idx];
+    }
+
+    let changed = false;
+    if (deleted || !nextEntity || typeof nextEntity !== "object") {
+      if (idx >= 0) {
+        nextList.splice(idx, 1);
+        entityMap?.delete(entityId);
+        changed = true;
+      }
+    } else {
+      const mergedRaw = existing ? { ...existing, ...nextEntity, id: entityId } : { ...nextEntity, id: entityId };
+      const normalizedItem =
+        prop === "matches"
+          ? this._normalizeSingleMatchEntity(
+              mergedRaw,
+              base.settings,
+              idx >= 0 ? idx : nextList.length,
+              existing?.pin || ""
+            )
+          : this._normalizeSingleFlightEntity(
+              mergedRaw,
+              base.settings,
+              idx >= 0 ? idx : nextList.length,
+              existing?.pin || ""
+            );
+
+      if (idx >= 0) {
+        nextList[idx] = normalizedItem;
+      } else {
+        nextList.push(normalizedItem);
+        if (prop === "matches") {
+          nextList.sort((a, b) => {
+            const dayDiff = (Number(a.day) || 1) - (Number(b.day) || 1);
+            if (dayDiff !== 0) return dayDiff;
+            const numDiff = (Number(a.matchNumber) || a.order || 999) - (Number(b.matchNumber) || b.order || 999);
+            if (numDiff !== 0) return numDiff;
+            return (a.order || 999) - (b.order || 999);
+          });
+        } else {
+          nextList.sort((a, b) => {
+            const numDiff = (Number(a.flightNumber) || a.order || 999) - (Number(b.flightNumber) || b.order || 999);
+            if (numDiff !== 0) return numDiff;
+            return String(a.id || "").localeCompare(String(b.id || ""));
+          });
+        }
+      }
+      entityMap?.set(entityId, normalizedItem);
+      changed = true;
+    }
+
+    if (!changed) return base;
+
+    const next = {
+      ...base,
+      [prop]: nextList,
+      updatedAt: Math.max(
+        Number(base.updatedAt) || 0,
+        Number(nextEntity?.updatedAt) || 0,
+        typeof this.nowServer === "function" ? this.nowServer() : Date.now()
+      )
+    };
+    const nextRev = this._bumpRevision?.(next, serverRev || nextEntity?.rev || 0);
+    if (nextRev) {
+      next._revisionToken = nextRev;
+    }
+    return next;
+  },
+
+  /**
+   * P1.4 Structural sharing cho cập nhật `settings` (giữ nguyên tham chiếu mảng `flights`/`matches`).
+   */
+  patchTournamentSettings(base, rawSettingsPatch, { serverRev = 0 } = {}) {
+    if (!base || typeof base !== "object" || !rawSettingsPatch || typeof rawSettingsPatch !== "object") {
+      return base;
+    }
+    const mergedRawSettings = { ...(base.settings || {}), ...rawSettingsPatch };
+    const normalizedShell = this.normalizeTournament({
+      schemaVersion: base.schemaVersion,
+      storageLayout: base.storageLayout,
+      rev: serverRev || base.rev || 0,
+      revision: base.revision || 0,
+      settings: mergedRawSettings,
+      flights: [],
+      matches: [],
+      updatedAt: base.updatedAt
+    });
+    if (normalizedShell?.settings) {
+      applyLogoFieldsToSettings(
+        normalizedShell.settings,
+        mergedRawSettings,
+        this._pendingSettingsLogoPatch
+      );
+    }
+    const next = {
+      ...base,
+      settings: normalizedShell.settings,
+      updatedAt: Math.max(
+        Number(base.updatedAt) || 0,
+        Number(rawSettingsPatch.updatedAt) || 0,
+        typeof this.nowServer === "function" ? this.nowServer() : Date.now()
+      )
+    };
+    const nextRev = this._bumpRevision?.(next, serverRev);
+    if (nextRev) {
+      next._revisionToken = nextRev;
+    }
+    return next;
+  },
+
+  /**
+   * Clone nông chỉ những flight/match đang có trong offline queue để `_applyOfflineQueueOverlay`
+   * không đột biến `_serverConfirmedData` mà vẫn tránh deep-clone khi queue rỗng (0ms).
+   */
+  _cloneForOfflineOverlay(normalized) {
+    if (!normalized || !this.tournamentSlug) return normalized;
+    let queue = [];
+    try {
+      queue = this._readOfflineQueue?.(this.tournamentSlug) || [];
+    } catch (_) {}
+    if (!Array.isArray(queue) || queue.length === 0) return normalized;
+
+    const dirtyFlights = new Set();
+    const dirtyMatches = new Set();
+    for (let i = 0; i < queue.length; i++) {
+      const op = queue[i];
+      if (op?.flightId) dirtyFlights.add(op.flightId);
+      if (op?.matchId) dirtyMatches.add(op.matchId);
+    }
+    if (dirtyFlights.size === 0 && dirtyMatches.size === 0) return normalized;
+
+    const copy = { ...normalized };
+    if (dirtyFlights.size > 0 && Array.isArray(normalized.flights)) {
+      copy.flights = normalized.flights.map((fl) => {
+        if (!fl || !dirtyFlights.has(fl.id)) return fl;
+        const nextScores = {};
+        if (fl.scores && typeof fl.scores === "object") {
+          for (const [pid, holes] of Object.entries(fl.scores)) {
+            nextScores[pid] = holes && typeof holes === "object" ? { ...holes } : holes;
+          }
+        }
+        return { ...fl, scores: nextScores };
+      });
+    }
+    if (dirtyMatches.size > 0 && Array.isArray(normalized.matches)) {
+      copy.matches = normalized.matches.map((m) =>
+        m && dirtyMatches.has(m.id) ? { ...m, holes: { ...(m.holes || {}) } } : m
+      );
+    }
+    return copy;
   },
 
   _stripPinsIfFirebase(normalized) {
@@ -295,15 +585,150 @@ export const mutationsCommonMixin = {
     return null;
   },
 
-  writeLocal(data) {
-    const normalized = this.normalizeTournament(data);
-    normalized.updatedAt = this.nowServer();
-    if (this.tournamentSlug) {
+  writeLocal(data, optionsOrSlug = {}) {
+    const options =
+      optionsOrSlug && typeof optionsOrSlug === "object"
+        ? optionsOrSlug
+        : { slug: typeof optionsOrSlug === "string" ? optionsOrSlug : "" };
+
+    const alreadyNormalized = options.alreadyNormalized === true;
+    const immediate = options.immediate !== false;
+    const skipIfUnchanged = options.skipIfUnchanged !== false;
+    const targetSlug = String(options.slug || this.tournamentSlug || "");
+
+    const normalized = alreadyNormalized ? data : this.normalizeTournament(data);
+    if (!normalized || typeof normalized !== "object") return normalized;
+
+    if (!alreadyNormalized) {
+      normalized.updatedAt = this.nowServer();
+      this._bumpRevision?.(normalized);
+      normalized._revisionToken = normalized.revision;
+    } else if (!normalized.updatedAt) {
+      normalized.updatedAt = this.nowServer();
+    }
+
+    if (!this._persistenceStats || typeof this._persistenceStats !== "object") {
+      this._persistenceStats = {
+        stringifyMs: 0,
+        setItemMs: 0,
+        lastBytes: 0,
+        writeTimestamps: [],
+        skippedWrites: 0,
+        debouncedWrites: 0,
+        immediateWrites: 0
+      };
+    }
+
+    if (targetSlug) {
+      const rev = Number(normalized.revision ?? normalized.rev) || 0;
+      if (
+        skipIfUnchanged &&
+        !immediate &&
+        targetSlug === this._lastPersistedSlug &&
+        rev > 0 &&
+        rev === this._lastPersistedRevision
+      ) {
+        this._persistenceStats.skippedWrites = (Number(this._persistenceStats.skippedWrites) || 0) + 1;
+        return normalized;
+      }
+
+      if (immediate && this._persistTimer) {
+        clearTimeout(this._persistTimer);
+        this._persistTimer = null;
+        this._pendingPersistPayload = null;
+      }
+
+      const perfNow = () =>
+        typeof performance !== "undefined" && typeof performance.now === "function"
+          ? performance.now()
+          : Date.now();
+
       // Không bao giờ lưu mã PIN xuống localStorage khi đang chạy chế độ Firebase!
       const safeCache = this._stripPinsIfFirebase(normalized);
-      this._safeSetLocalStorage(this.getCacheStorageKey(), JSON.stringify(safeCache), { critical: false });
+      const t0 = perfNow();
+      const serialized = JSON.stringify(safeCache);
+      const stringifyMs = Math.max(0, Math.round((perfNow() - t0) * 100) / 100);
+      const t1 = perfNow();
+      this._safeSetLocalStorage(this.getCacheStorageKey(targetSlug), serialized, { critical: false });
+      const setItemMs = Math.max(0, Math.round((perfNow() - t1) * 100) / 100);
+
+      const now = Date.now();
+      const cutoff = now - 60000;
+      const tsList = Array.isArray(this._persistenceStats.writeTimestamps)
+        ? this._persistenceStats.writeTimestamps.filter((ts) => Number(ts) >= cutoff)
+        : [];
+      tsList.push(now);
+
+      this._persistenceStats.stringifyMs = stringifyMs;
+      this._persistenceStats.setItemMs = setItemMs;
+      this._persistenceStats.lastBytes = estimatePayloadBytes(serialized);
+      this._persistenceStats.writeTimestamps = tsList;
+      if (options._fromDebounce) {
+        this._persistenceStats.debouncedWrites = (Number(this._persistenceStats.debouncedWrites) || 0) + 1;
+      } else {
+        this._persistenceStats.immediateWrites = (Number(this._persistenceStats.immediateWrites) || 0) + 1;
+      }
+
+      this._lastPersistedRevision = rev;
+      this._lastPersistedSlug = targetSlug;
     }
     return normalized;
+  },
+
+  writeLocalDebounced(data, { delayMs = 400, alreadyNormalized = true, reason = "snapshot" } = {}) {
+    if (!data || typeof data !== "object") return data;
+    const targetSlug = this.tournamentSlug;
+    if (!targetSlug) return data;
+
+    const rev = Number(data.revision ?? data.rev) || 0;
+    if (
+      targetSlug === this._lastPersistedSlug &&
+      rev > 0 &&
+      rev === this._lastPersistedRevision
+    ) {
+      if (this._persistenceStats) {
+        this._persistenceStats.skippedWrites = (Number(this._persistenceStats.skippedWrites) || 0) + 1;
+      }
+      return data;
+    }
+
+    if (this._persistTimer) {
+      clearTimeout(this._persistTimer);
+      this._persistTimer = null;
+    }
+
+    const safeDelay = Math.max(0, Math.min(1000, Number(delayMs ?? 400) || 0));
+    this._pendingPersistPayload = {
+      data,
+      alreadyNormalized: Boolean(alreadyNormalized),
+      reason: String(reason || "snapshot"),
+      slug: targetSlug
+    };
+
+    this._persistTimer = setTimeout(() => {
+      this._persistTimer = null;
+      this.flushPendingPersistence();
+    }, safeDelay);
+
+    return data;
+  },
+
+  flushPendingPersistence() {
+    if (this._persistTimer) {
+      clearTimeout(this._persistTimer);
+      this._persistTimer = null;
+    }
+    const pending = this._pendingPersistPayload;
+    this._pendingPersistPayload = null;
+    if (!pending || !pending.data) return false;
+    this.writeLocal(pending.data, {
+      alreadyNormalized: pending.alreadyNormalized,
+      immediate: false,
+      _fromDebounce: true,
+      skipIfUnchanged: true,
+      slug: pending.slug || this.tournamentSlug
+    });
+    return true;
   },
 
   _cloneCurrent() {

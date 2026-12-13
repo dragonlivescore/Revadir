@@ -17,6 +17,87 @@ import { getResultStatusMeta, normalizeResultStatus } from "../../services/audit
 import { escapeHtml, escapeJsStr, isActiveInputInside } from "../../utils/dom.js";
 import { formatPoints, formatDivShortLabel } from "./helpers.js";
 
+const FAILOVER_STATE_META_TOOLS = Object.freeze({
+  healthy: {
+    label: "Ổn định (Healthy)",
+    badgeCls: "bg-emerald-100 text-emerald-900 border-emerald-300",
+    dotCls: "bg-emerald-500"
+  },
+  degraded: {
+    label: "Suy giảm (Degraded)",
+    badgeCls: "bg-amber-100 text-amber-950 border-amber-300",
+    dotCls: "bg-amber-500"
+  },
+  failover_pending: {
+    label: "Chờ Failover (Pending)",
+    badgeCls: "bg-orange-100 text-orange-950 border-orange-300",
+    dotCls: "bg-orange-500 animate-pulse"
+  },
+  failed_over: {
+    label: "Đang chạy dự phòng (Failed Over)",
+    badgeCls: "bg-rose-100 text-rose-900 border-rose-300",
+    dotCls: "bg-rose-500 animate-pulse"
+  },
+  recovering: {
+    label: "Đang hồi phục (Recovering)",
+    badgeCls: "bg-sky-100 text-sky-900 border-sky-300",
+    dotCls: "bg-sky-500 animate-pulse"
+  }
+});
+
+const PREFLIGHT_BANNER_META = Object.freeze({
+  OK: {
+    bannerCls: "bg-emerald-50 border-emerald-300 text-emerald-950",
+    pillCls: "bg-emerald-600 text-white",
+    headerBadgeCls: "bg-emerald-400 text-slate-950",
+    title: "Sẵn sàng thi đấu (Đạt 10/10 hạng mục)",
+    icon: "✅"
+  },
+  WARNING: {
+    bannerCls: "bg-amber-50 border-amber-300 text-amber-950",
+    pillCls: "bg-amber-500 text-slate-950",
+    headerBadgeCls: "bg-amber-400 text-slate-950",
+    title: "Có hạng mục cần lưu ý trước giờ xuất phát",
+    icon: "⚠️"
+  },
+  BLOCKED: {
+    bannerCls: "bg-rose-50 border-rose-300 text-rose-950",
+    pillCls: "bg-rose-600 text-white",
+    headerBadgeCls: "bg-rose-500 text-white",
+    title: "Phát hiện lỗi nghiêm trọng cần xử lý trước giải",
+    icon: "⛔"
+  }
+});
+
+const PREFLIGHT_ITEM_META = Object.freeze({
+  OK: {
+    cardCls: "border-slate-200 bg-white",
+    pillCls: "bg-emerald-100 text-emerald-900 border-emerald-300",
+    label: "OK"
+  },
+  WARNING: {
+    cardCls: "border-amber-300 bg-amber-50/40",
+    pillCls: "bg-amber-100 text-amber-950 border-amber-300",
+    label: "WARNING"
+  },
+  BLOCKED: {
+    cardCls: "border-rose-300 bg-rose-50/50",
+    pillCls: "bg-rose-100 text-rose-900 border-rose-300",
+    label: "BLOCKED"
+  }
+});
+
+function getToolsFailoverMeta(status) {
+  const key = String(status || "").trim().toLowerCase();
+  return (
+    FAILOVER_STATE_META_TOOLS[key] || {
+      label: "Chưa xác định",
+      badgeCls: "bg-slate-100 text-slate-700 border-slate-300",
+      dotCls: "bg-slate-400"
+    }
+  );
+}
+
 export const adminToolsMixin = {
   renderScoringLockCard(app, { skipBodyIfFocused = false } = {}) {
     if (!app.state.tournament || !app.state.evaluation) return;
@@ -591,6 +672,48 @@ export const adminToolsMixin = {
       ? report.lastSwitchRecord.fromEngine.toUpperCase()
       : "POCKETBASE";
 
+    const fm = report?.failover || DataService.failoverState || {};
+    const fmStatus = String(fm.status || (fm.active ? "failed_over" : "healthy"));
+    const fmMeta = getToolsFailoverMeta(fmStatus);
+    const lkgChecksum = fm.lastKnownGoodChecksum ? `#${escapeHtml(String(fm.lastKnownGoodChecksum))}` : "Chưa ghi nhận";
+    const lastDryRun = app?.state?.lastDryRunParity || null;
+    const dryRunBannerHtml = lastDryRun
+      ? `<div class="rounded-xl border px-3 py-2 text-[11px] ${
+          lastDryRun.match
+            ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+            : "bg-amber-50 border-amber-300 text-amber-950"
+        }">
+          <div class="font-extrabold">${lastDryRun.match ? "✅ Dry-run Parity khớp 100%" : "⚠️ Dry-run Parity chưa khớp"}</div>
+          <div class="mt-0.5">${escapeHtml(String(lastDryRun.summary || ""))}</div>
+          <div class="font-mono text-[10px] opacity-85 mt-0.5">Chính: #${escapeHtml(String(lastDryRun.primaryChecksum || "—"))} • Dự phòng: #${escapeHtml(String(lastDryRun.standbyChecksum || "—"))} • Lệch điểm: ${escapeHtml(String(lastDryRun.scoreLag ?? 0))}</div>
+        </div>`
+      : "";
+
+    const failoverStateBoxHtml = `
+      <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span class="text-[11px] font-black uppercase text-slate-700">🛡️ Failover State Machine (P1.11)</span>
+          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10.5px] font-black ${fmMeta.badgeCls}">
+            <span class="w-1.5 h-1.5 rounded-full ${fmMeta.dotCls}"></span>
+            <span>${escapeHtml(fmMeta.label)}</span>
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+          <span>Last Known Good: <strong class="font-mono text-slate-900">${lkgChecksum}</strong></span>
+          <span class="tabular-nums">Lỗi liên tiếp: <strong>${escapeHtml(String(fm.consecutiveFailures || 0))}</strong> • Hồi phục: <strong>${escapeHtml(String(fm.consecutiveRecoverySuccesses || 0))}</strong></span>
+        </div>
+        ${dryRunBannerHtml}
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          <button type="button" onclick="App.runFailoverDryRunParity()" class="py-1.5 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[11px] font-extrabold transition">
+            🔍 Kiểm tra Parity (Dry-run)
+          </button>
+          <button type="button" onclick="App.syncStandbyBeforeFailback()" class="py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition">
+            🔄 Sync Standby trước Failback
+          </button>
+        </div>
+      </div>
+    `;
+
     const pbAuth = DataService.getPocketBaseAuthSummary?.() || { isAdmin: false, email: "" };
     const pbAuthBoxHtml = DataService.isPocketBaseConfigured()
       ? `<div class="rounded-xl border border-violet-200 bg-violet-50/70 p-2.5 space-y-2">
@@ -632,6 +755,7 @@ export const adminToolsMixin = {
 
         ${overrideBannerHtml}
         ${standbyBadgeHtml}
+        ${failoverStateBoxHtml}
         ${schemaStatusHtml}
         ${errorAlertHtml}
         ${activeEngineDetailHtml}
@@ -708,6 +832,137 @@ export const adminToolsMixin = {
     `;
 
     modalBody.innerHTML = html;
+  },
+
+  renderEngineSwitchModal(app) {
+    return this.renderEngineControlUI(app);
+  },
+
+  renderPreflightModal(app) {
+    const bodyEl = document.getElementById("modal-preflight-body");
+    const subEl = document.getElementById("preflight-modal-subtitle");
+    const headerBadge = document.getElementById("btn-admin-preflight-badge");
+    const report = app?.state?.preflightReport || null;
+    const isLoading = Boolean(app?.state?.preflightLoading);
+
+    if (headerBadge) {
+      if (report && report.counts) {
+        const meta = PREFLIGHT_BANNER_META[report.overall] || PREFLIGHT_BANNER_META.WARNING;
+        headerBadge.classList.remove("hidden");
+        headerBadge.className = `px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums ${meta.headerBadgeCls}`;
+        if (report.counts.blocked > 0) {
+          headerBadge.textContent = `${report.counts.blocked} chặn`;
+        } else if (report.counts.warning > 0) {
+          headerBadge.textContent = `${report.counts.warning} lưu ý`;
+        } else {
+          headerBadge.textContent = "OK";
+        }
+      } else {
+        headerBadge.classList.add("hidden");
+      }
+    }
+
+    if (!bodyEl) return;
+
+    const tourName = app?.state?.tournament?.settings?.name || "Giải đấu hiện tại";
+    if (isLoading) {
+      if (subEl) subEl.textContent = `${tourName} • Đang rà soát 10 hạng mục...`;
+      bodyEl.innerHTML = `
+        <div class="rounded-2xl bg-white border border-slate-200 p-8 flex flex-col items-center justify-center gap-3 text-center">
+          <svg class="w-7 h-7 animate-spin text-emerald-600" viewBox="0 0 24 24" fill="none">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+          </svg>
+          <div class="text-sm font-extrabold text-slate-800">Đang kiểm tra 10 hạng mục tiền khởi hành...</div>
+          <div class="text-xs text-slate-500">Đang đối chiếu HDC, ID Golfer, Cụm sân, Mã PIN, Parity, Backup, Edge &amp; Service Worker.</div>
+        </div>
+      `;
+      return;
+    }
+
+    if (!report || !Array.isArray(report.checks)) {
+      if (subEl) subEl.textContent = `${tourName} • Chưa có kết quả kiểm tra`;
+      bodyEl.innerHTML = `
+        <div class="rounded-2xl bg-white border border-dashed border-slate-300 p-6 text-center space-y-2">
+          <div class="text-sm font-extrabold text-slate-700">Chưa chạy kiểm tra trước giải.</div>
+          <button type="button" onclick="App.runAdminPreflight()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition">
+            🩺 Chạy kiểm tra ngay
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    const overallMeta = PREFLIGHT_BANNER_META[report.overall] || PREFLIGHT_BANNER_META.WARNING;
+    const counts = report.counts || { ok: 0, warning: 0, blocked: 0, total: report.checks.length };
+    if (subEl) {
+      const checkedTime = report.checkedAt ? app.formatTimestampVN?.(Date.parse(report.checkedAt)) || "" : "";
+      subEl.textContent = `${tourName}${checkedTime ? ` • Kiểm tra lúc ${checkedTime}` : ""}`;
+    }
+
+    const checksHtml = report.checks
+      .map((check, idx) => {
+        const st = String(check.status || "WARNING").toUpperCase();
+        const itemMeta = PREFLIGHT_ITEM_META[st] || PREFLIGHT_ITEM_META.WARNING;
+        const details = Array.isArray(check.details) ? check.details : [];
+        const visibleDetails = details.slice(0, 5);
+        const extraCount = Math.max(0, details.length - visibleDetails.length);
+
+        const detailsHtml =
+          visibleDetails.length > 0
+            ? `<ul class="mt-2 space-y-1 text-[11px] text-slate-700 list-disc pl-4">
+                ${visibleDetails.map((d) => `<li>${escapeHtml(String(d))}</li>`).join("")}
+                ${extraCount > 0 ? `<li class="font-bold text-slate-500 list-none -ml-4">+${extraCount} mục khác</li>` : ""}
+              </ul>`
+            : "";
+
+        const hasAction = Boolean(check.jumpAction);
+        const showActionBtn = hasAction && st !== "OK";
+        const jumpActionSafe = escapeHtml(escapeJsStr(String(check.jumpAction || "")));
+        const jumpArgSafe = escapeHtml(escapeJsStr(String(check.jumpArg || "")));
+        const actionBtnHtml = showActionBtn
+          ? `<button type="button" onclick="App.jumpToPreflightIssue('${jumpActionSafe}', '${jumpArgSafe}')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-extrabold transition shrink-0">
+              ${escapeHtml(check.actionLabel || "Mở tới phần sửa →")}
+            </button>`
+          : "";
+
+        return `
+          <div class="rounded-2xl border ${itemMeta.cardCls} p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-[11px] font-mono font-bold text-slate-400">#${idx + 1}</span>
+                <span class="px-2 py-0.5 rounded-full border text-[10px] font-black uppercase ${itemMeta.pillCls}">${escapeHtml(itemMeta.label)}</span>
+                <span class="text-xs sm:text-sm font-black text-slate-900">${escapeHtml(String(check.title || ""))}</span>
+              </div>
+              <div class="text-xs text-slate-700 font-medium mt-1 leading-relaxed">${escapeHtml(String(check.summary || ""))}</div>
+              ${detailsHtml}
+            </div>
+            ${actionBtnHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    bodyEl.innerHTML = `
+      <div class="rounded-2xl border-2 ${overallMeta.bannerCls} p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase ${overallMeta.pillCls}">${escapeHtml(String(report.overall || "WARNING"))}</span>
+            <h4 class="text-sm sm:text-base font-black">${overallMeta.icon} ${escapeHtml(overallMeta.title)}</h4>
+          </div>
+          <p class="text-xs opacity-90 mt-1">Đã kiểm tra ${escapeHtml(String(counts.total))} hạng mục an toàn trước giờ tee-off / phát hành kết quả.</p>
+        </div>
+        <div class="flex items-center gap-2 text-xs font-black tabular-nums shrink-0">
+          <span class="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-900 border border-emerald-300">OK: ${escapeHtml(String(counts.ok))}</span>
+          <span class="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 border border-amber-300">Cảnh báo: ${escapeHtml(String(counts.warning))}</span>
+          <span class="px-2.5 py-1 rounded-xl bg-rose-100 text-rose-900 border border-rose-300">Chặn: ${escapeHtml(String(counts.blocked))}</span>
+        </div>
+      </div>
+
+      <div class="space-y-2.5">
+        ${checksHtml}
+      </div>
+    `;
   },
 
   _formatSummaryLine(s = {}) {

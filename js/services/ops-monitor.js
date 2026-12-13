@@ -11,6 +11,11 @@ import {
   StrokePlayEngine,
   isStrokePlayFormat
 } from "../engines/stroke-play-engine.js";
+import {
+  FAILOVER_STATES,
+  createFailoverStateMachineState,
+  summarizePerformanceMetrics
+} from "./engine-telemetry.js";
 
 export const UNKNOWN_LABEL = "Chưa xác định";
 export const STALE_HEARTBEAT_MS = 90 * 1000;
@@ -148,6 +153,7 @@ function groupOpsByEntity(ops) {
 }
 
 function resolveFailoverSummary(failoverState) {
+  const machine = createFailoverStateMachineState(failoverState || {});
   const active = Boolean(failoverState?.active);
   const attempted = Boolean(failoverState?.attempted);
   const fromEngine = String(failoverState?.fromEngine || "");
@@ -155,18 +161,26 @@ function resolveFailoverSummary(failoverState) {
   const reason = String(failoverState?.reason || "");
   const error = String(failoverState?.error || "");
   const at = toPositiveMs(failoverState?.at);
+  const status = machine.status;
 
   let severity = "none";
   let statusLabel = "Bình thường (Không có failover)";
   if (attempted && !active && error) {
     severity = "critical";
     statusLabel = "Failover thất bại (cần kiểm tra ngay)";
-  } else if (active) {
+  } else if (status === FAILOVER_STATES.RECOVERING) {
+    severity = "warning";
+    statusLabel = `Đang kiểm tra hồi phục: ${(fromEngine || "POCKETBASE").toUpperCase()} (${machine.consecutiveRecoverySuccesses} lần đạt)`;
+  } else if (active || status === FAILOVER_STATES.FAILED_OVER) {
     severity = "warning";
     statusLabel = `Đã tự động failover: ${(fromEngine || "POCKETBASE").toUpperCase()} → ${(toEngine || "RTDB").toUpperCase()}`;
+  } else if (status === FAILOVER_STATES.DEGRADED || status === FAILOVER_STATES.FAILOVER_PENDING) {
+    severity = "warning";
+    statusLabel = `Engine chính đang suy giảm (${machine.consecutiveFailures} lỗi liên tiếp)`;
   }
 
   return {
+    status,
     active,
     attempted,
     fromEngine,
@@ -203,6 +217,7 @@ export function buildOpsMonitorSnapshot(input = {}) {
     localOfflineQueue = [],
     localRejectedMutations = [],
     failoverState = null,
+    failoverHistory = null,
     now: rawNow = Date.now()
   } = input || {};
 
@@ -249,8 +264,27 @@ export function buildOpsMonitorSnapshot(input = {}) {
     lastError
   };
 
-  // 2. Failover
+  // 2. Failover & Performance Telemetry (P1.2 + P1.11)
   const failover = resolveFailoverSummary(failoverState);
+  const failoverMachineRaw = createFailoverStateMachineState(failoverState || {});
+  const failoverMachine = {
+    status: failoverMachineRaw.status,
+    consecutiveFailures: failoverMachineRaw.consecutiveFailures,
+    consecutiveRecoverySuccesses: failoverMachineRaw.consecutiveRecoverySuccesses,
+    lastTransitionAt: failoverMachineRaw.lastTransitionAt,
+    cooldownUntil: failoverMachineRaw.cooldownUntil,
+    inCooldown: Boolean(failoverMachineRaw.cooldownUntil > 0 && now < failoverMachineRaw.cooldownUntil),
+    lastKnownGoodChecksum: failoverMachineRaw.lastKnownGoodChecksum,
+    lastKnownGoodAt: failoverMachineRaw.lastKnownGoodAt,
+    history:
+      Array.isArray(failoverHistory) && failoverHistory.length > 0
+        ? failoverHistory.slice(0, 10)
+        : failoverMachineRaw.history.slice(0, 10)
+  };
+  const performance = summarizePerformanceMetrics(stats || {}, {
+    now,
+    localOfflineQueue
+  });
 
   // 3. Presence sessions & counts
   const sessions = normalizeSessions(presenceStats?.sessions);
@@ -693,6 +727,8 @@ export function buildOpsMonitorSnapshot(input = {}) {
     unitLabel,
     connection,
     failover,
+    failoverMachine,
+    performance,
     presence: {
       supported: presenceSupported,
       onlineCaddieCount,

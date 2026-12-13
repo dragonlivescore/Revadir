@@ -23,6 +23,12 @@ const PB_STATS_POLL_MS = 15 * 1000;
 
 let _pbAdapterPromise = null;
 
+function _perfNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
 function _mapPbFlightRecordToSharded(rec) {
   if (!rec || typeof rec !== "object") return null;
   const id = String(rec.flight_id || rec.id || "").trim();
@@ -43,7 +49,8 @@ function _mapPbFlightRecordToSharded(rec) {
     finishedAt: Number(rec.finishedAt) > 0 ? Number(rec.finishedAt) : null,
     players: Array.isArray(rec.players) ? rec.players : [],
     scores: rec.scores && typeof rec.scores === "object" ? rec.scores : {},
-    updatedAt: Number(rec.updatedAt) || Date.now()
+    rev: Number(rec.rev) || 0,
+    updatedAt: Number(rec.updatedAt) || 0
   };
 }
 
@@ -69,7 +76,8 @@ function _mapPbMatchRecordToSharded(rec) {
     adminUnlockedOverride: Boolean(rec.adminUnlockedOverride),
     finishedAt: Number(rec.finishedAt) > 0 ? Number(rec.finishedAt) : null,
     holes: rec.holes && typeof rec.holes === "object" ? rec.holes : {},
-    updatedAt: Number(rec.updatedAt) || Date.now()
+    rev: Number(rec.rev) || 0,
+    updatedAt: Number(rec.updatedAt) || 0
   };
 }
 
@@ -186,7 +194,61 @@ export const syncPocketbaseMixin = {
     }
   },
 
+  _seedPbServerEntityRevs(rawPayload, { forceAccept = false } = {}) {
+    if (!rawPayload || typeof rawPayload !== "object") return;
+    if (!(this._lastServerEntityRev instanceof Map)) {
+      this._lastServerEntityRev = new Map();
+    }
+    const upsert = (key, revVal, tsVal, pbIdVal = "") => {
+      const rev = Number(revVal) || 0;
+      const updatedAt = Number(tsVal) || 0;
+      const pbId = pbIdVal ? String(pbIdVal) : "";
+      if (rev === 0 && updatedAt === 0) return;
+      const prev = this._lastServerEntityRev.get(key);
+      const isRecreated = Boolean(prev && pbId && prev.pbId && prev.pbId !== pbId);
+      if (!prev || forceAccept || isRecreated) {
+        this._lastServerEntityRev.set(key, { rev, updatedAt, pbId });
+      } else {
+        this._lastServerEntityRev.set(key, {
+          rev: Math.max(prev.rev, rev),
+          updatedAt: Math.max(prev.updatedAt, updatedAt),
+          pbId: pbId || prev.pbId || ""
+        });
+      }
+    };
+
+    upsert(
+      "tournament",
+      rawPayload.rev ?? rawPayload.revision,
+      rawPayload.tournamentUpdatedAt || rawPayload.updatedAt,
+      rawPayload.pbId || ""
+    );
+
+    if (rawPayload.flights && typeof rawPayload.flights === "object") {
+      const list = Array.isArray(rawPayload.flights)
+        ? rawPayload.flights
+        : Object.entries(rawPayload.flights).map(([k, v]) => (v && typeof v === "object" ? { id: k, ...v } : null));
+      for (let i = 0; i < list.length; i++) {
+        const fl = list[i];
+        if (!fl || !fl.id) continue;
+        upsert(`flight:${fl.id}`, fl.rev, fl.updatedAt, fl.pbId || "");
+      }
+    }
+
+    if (rawPayload.matches && typeof rawPayload.matches === "object") {
+      const list = Array.isArray(rawPayload.matches)
+        ? rawPayload.matches
+        : Object.entries(rawPayload.matches).map(([k, v]) => (v && typeof v === "object" ? { id: k, ...v } : null));
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !m.id) continue;
+        upsert(`match:${m.id}`, m.rev, m.updatedAt, m.pbId || "");
+      }
+    }
+  },
+
   _detachPocketBaseListenersOnly() {
+    this._pbSubGeneration = (Number(this._pbSubGeneration) || 0) + 1;
     if (this._pbPresenceTimer) {
       clearInterval(this._pbPresenceTimer);
       this._pbPresenceTimer = null;
@@ -195,24 +257,42 @@ export const syncPocketbaseMixin = {
       clearInterval(this._pbStatsTimer);
       this._pbStatsTimer = null;
     }
+    const prevMode = this._pbTransportMode;
+    if (prevMode === "tv_sse" || prevMode === "caddie_sse" || prevMode === "admin_sse") {
+      this.recordSseTelemetry?.({ event: "disconnected", transport: prevMode });
+    }
     this._pbTransportMode = "";
     this._pbNarrowTargetKey = "";
 
     const adapterSource = this._pbAdapterInstance
       ? Promise.resolve(this._pbAdapterInstance)
       : _pbAdapterPromise;
-    if (adapterSource) {
-      const presenceRecId = this._pbPresenceRecordId;
-      this._pbPresenceRecordId = "";
-      adapterSource
-        .then(async (pbAdapter) => {
-          await pbAdapter.unsubscribeAll();
-          if (presenceRecId) {
-            await pbAdapter.deletePresence(presenceRecId);
-          }
-        })
-        .catch(() => {});
+    if (!adapterSource) {
+      return Promise.resolve();
     }
+
+    const presenceRecId = this._pbPresenceRecordId;
+    this._pbPresenceRecordId = "";
+    const prevDetach = this._pbDetachPromise || Promise.resolve();
+    const detachPromise = prevDetach
+      .catch(() => {})
+      .then(async () => {
+        const pbAdapter = await adapterSource;
+        if (!pbAdapter) return;
+        try {
+          pbAdapter.setRealtimeLifecycleHandlers?.({});
+        } catch (_) {}
+        if (typeof pbAdapter.unsubscribeAll === "function") {
+          await pbAdapter.unsubscribeAll();
+        }
+        if (presenceRecId && typeof pbAdapter.deletePresence === "function") {
+          await pbAdapter.deletePresence(presenceRecId);
+        }
+      })
+      .catch(() => {});
+
+    this._pbDetachPromise = detachPromise;
+    return detachPromise;
   },
 
   async fetchPocketBaseOnce(isManual = false, options = {}) {
@@ -222,6 +302,7 @@ export const syncPocketbaseMixin = {
     const slugAtFetch = this.tournamentSlug;
     const skipEdge = Boolean(options?.skipEdge);
     this._fetchingPbPromise = (async () => {
+      const t0 = _perfNow();
       try {
         // 1. Khán giả công khai: ưu tiên Cloudflare Edge Cache (/api/leaderboard?engine=pocketbase)
         if (
@@ -239,9 +320,13 @@ export const syncPocketbaseMixin = {
 
         // 2. Fallback / Caddie / Admin: gọi thẳng GET /api/dgl/public/{slug}
         const pbAdapter = await this._loadPocketBaseAdapter();
+        const etagKey = `pb:${slugAtFetch}`;
+        const cachedEtag = !isManual && this._etagCache instanceof Map ? this._etagCache.get(etagKey) || "" : "";
         let res = null;
         try {
-          res = await pbAdapter.fetchPublicTournament(slugAtFetch);
+          res = cachedEtag
+            ? await pbAdapter.fetchPublicTournament(slugAtFetch, { etag: cachedEtag })
+            : await pbAdapter.fetchPublicTournament(slugAtFetch);
         } catch (err) {
           if (err?.cause?.status === 404 || String(err?.legacyCode || "").includes("404")) {
             if (this.tournamentSlug === slugAtFetch && !this._hasDeliveredOnce) {
@@ -252,7 +337,32 @@ export const syncPocketbaseMixin = {
           throw err;
         }
 
+        const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         if (this.tournamentSlug !== slugAtFetch) return false;
+
+        if (res?.notModified === true) {
+          const now = Date.now();
+          if (res.etag && this._etagCache instanceof Map) {
+            this._etagCache.set(etagKey, String(res.etag));
+          }
+          this.lastPocketBaseError = "";
+          this.stats.lastSyncAt = now;
+          this._lastPbFetchAt = now;
+          if (this._pbTransportMode === "tv_sse" || this._pbTransportMode === "caddie_sse" || this._pbTransportMode === "admin_sse") {
+            this._lastSseHeartbeatAt = Math.max(Number(this._lastSseHeartbeatAt) || 0, now);
+          }
+          this.recordFetchTelemetry?.({
+            latencyMs,
+            engine: "pocketbase",
+            transport: this._pbTransportMode || "pb_rest",
+            ok: true,
+            now
+          });
+          this._recordEngineSuccess?.("pocketbase", { notModified: true });
+          this._bumpStats();
+          this._emitConnection({ connected: true, error: "" });
+          return true;
+        }
 
         if (Number.isFinite(Number(res?.serverTime)) && Number(res.serverTime) > 0) {
           const diff = Number(res.serverTime) - Date.now();
@@ -269,33 +379,70 @@ export const syncPocketbaseMixin = {
           return true;
         }
 
+        if (res.etag && this._etagCache instanceof Map) {
+          this._etagCache.set(etagKey, String(res.etag));
+        }
+
+        const now = Date.now();
         this._recordPbEntityIdMap(rawPayload);
+        this._seedPbServerEntityRevs(rawPayload, { forceAccept: Boolean(isManual) });
         this.storageLayout = rawPayload.storageLayout || "sharded_v2";
         this.lastPocketBaseError = "";
         this.stats.pbHits = (this.stats.pbHits || 0) + 1;
-        this.stats.lastSyncAt = Date.now();
-        this._lastPbFetchAt = Date.now();
+        this.stats.lastSyncAt = now;
+        this._lastPbFetchAt = now;
         this.stats.pbBytesRead =
           (this.stats.pbBytesRead || 0) + estimatePayloadBytes(rawPayload);
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: "pocketbase",
+          transport: this._pbTransportMode || "pb_rest",
+          ok: true,
+          now
+        });
         this._bumpStats();
 
         const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(rawPayload), {
           forceAccept: Boolean(isManual)
         });
-        this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
+        const serverRev = Number(res?.revision ?? rawPayload?.rev ?? rawPayload?.revision) || 0;
+        if (serverRev > 0) {
+          normalized.rev = serverRev;
+          normalized.revision = serverRev;
+        }
+        this._serverConfirmedData = normalized;
         this._checkEmbeddedEngineHint?.(normalized.settings);
-        const withQueue = this._applyOfflineQueueOverlay(normalized);
-        this.writeLocal(withQueue);
-        this._deliverData(withQueue, Boolean(isManual));
+        const withQueue = this._applyOfflineQueueOverlay(
+          this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+        );
+        const needsInitialPersist = !this._hasDeliveredOnce || !this._lastPersistedSlug;
+        const delivered = this._deliverData(withQueue, Boolean(isManual));
+        if (needsInitialPersist) {
+          this.writeLocal(withQueue, { alreadyNormalized: true, immediate: true });
+        } else if (delivered) {
+          this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "pb_fetch" });
+        } else if (this._persistenceStats) {
+          this._persistenceStats.skippedWrites = (Number(this._persistenceStats.skippedWrites) || 0) + 1;
+        }
+        this._recordEngineSuccess?.("pocketbase");
         this._emitConnection({ connected: true, error: "" });
         return true;
       } catch (err) {
+        const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         const code = err?.standardCode || err?.legacyCode || err?.code || err?.message || "PB_ERROR";
         this.lastPocketBaseError = String(code);
+        this.recordFetchTelemetry?.({
+          latencyMs,
+          engine: "pocketbase",
+          transport: this._pbTransportMode || "pb_rest",
+          ok: false
+        });
         log.warn("PocketBase fetch error", { details: { slug: slugAtFetch, code } });
         if (this._isPocketBaseFailoverError?.(err || code)) {
-          await this._tryAutoFailoverToRtdb?.(String(code));
-          return false;
+          const failRes = await this._reportEngineFailure?.("pocketbase", err, String(code));
+          if (failRes?.failedOver) {
+            return false;
+          }
         }
         this._emitConnection({ connected: false, error: this.lastPocketBaseError });
         return false;
@@ -309,79 +456,136 @@ export const syncPocketbaseMixin = {
 
   _applyPocketBaseRealtimeEvent(kind, ev) {
     if (!ev || !ev.record || this.engine !== "pocketbase") return;
+    const rec = ev.record;
+
+    // Chặn tuyệt đối event rò rỉ từ giải khác hoặc bản ghi tournament khác
+    if (rec.slug && this.tournamentSlug && String(rec.slug) !== String(this.tournamentSlug)) {
+      return;
+    }
+    if (kind === "tournament" && this._pbTournamentId && rec.id && String(rec.id) !== String(this._pbTournamentId)) {
+      return;
+    }
+
     const base = this._serverConfirmedData || this._currentData;
     if (!base) return;
 
-    const next = JSON.parse(JSON.stringify(base));
-    const rec = ev.record;
-    let changed = false;
+    if (!(this._lastServerEntityRev instanceof Map)) {
+      this._lastServerEntityRev = new Map();
+    }
+
+    const incomingRev = Number(rec.rev ?? rec.revision) || 0;
+    const incomingUpdatedAt = Number(rec.updatedAt) || 0;
+    let entityKey = "";
+    let mapped = null;
 
     if (kind === "tournament") {
-      if (rec.settings && typeof rec.settings === "object") {
-        next.settings = { ...next.settings, ...rec.settings };
-        changed = true;
-      }
+      if (!rec.settings || typeof rec.settings !== "object") return;
+      entityKey = "tournament";
     } else if (kind === "flight") {
-      const mapped = _mapPbFlightRecordToSharded(rec);
-      if (mapped) {
-        if (!this._pbEntityIdMap) this._pbEntityIdMap = { flights: {}, matches: {} };
-        this._pbEntityIdMap.flights[mapped.id] = String(rec.id);
-        const list = Array.isArray(next.flights) ? next.flights : [];
-        const idx = list.findIndex((f) => f.id === mapped.id);
-        if (ev.action === "delete") {
-          if (idx >= 0) {
-            list.splice(idx, 1);
-            changed = true;
-          }
-        } else if (idx >= 0) {
-          list[idx] = { ...list[idx], ...mapped };
-          changed = true;
-        } else {
-          list.push(mapped);
-          changed = true;
-        }
-        next.flights = list;
-      }
+      mapped = _mapPbFlightRecordToSharded(rec);
+      if (!mapped) return;
+      entityKey = `flight:${mapped.id}`;
     } else if (kind === "match") {
       if (this._pbTransportMode === "tv_sse" && !this._canAttachPocketBaseTvSse(base)) {
         return;
       }
-      const mapped = _mapPbMatchRecordToSharded(rec);
-      if (mapped) {
-        if (!this._pbEntityIdMap) this._pbEntityIdMap = { flights: {}, matches: {} };
-        this._pbEntityIdMap.matches[mapped.id] = String(rec.id);
-        const list = Array.isArray(next.matches) ? next.matches : [];
-        const idx = list.findIndex((m) => m.id === mapped.id);
-        if (ev.action === "delete") {
-          if (idx >= 0) {
-            list.splice(idx, 1);
-            changed = true;
-          }
-        } else if (idx >= 0) {
-          list[idx] = { ...list[idx], ...mapped };
-          changed = true;
-        } else {
-          list.push(mapped);
-          changed = true;
-        }
-        next.matches = list;
+      mapped = _mapPbMatchRecordToSharded(rec);
+      if (!mapped) return;
+      entityKey = `match:${mapped.id}`;
+    } else {
+      return;
+    }
+
+    // Chặn event cũ đến muộn (out-of-order / stale SSE event)
+    const incomingPbId = rec.id ? String(rec.id) : "";
+    const prevOrder = this._lastServerEntityRev.get(entityKey);
+    const isRecreatedRecord = Boolean(
+      prevOrder && incomingPbId && prevOrder.pbId && prevOrder.pbId !== incomingPbId
+    );
+    if (prevOrder && !isRecreatedRecord) {
+      const hasBothRev = incomingRev > 0 && prevOrder.rev > 0;
+      const isOlderByRev = hasBothRev && incomingRev < prevOrder.rev;
+      const isSameRevOlderTs =
+        hasBothRev &&
+        incomingRev === prevOrder.rev &&
+        incomingUpdatedAt > 0 &&
+        prevOrder.updatedAt > 0 &&
+        incomingUpdatedAt < prevOrder.updatedAt;
+      const isOlderByTs =
+        !hasBothRev &&
+        incomingUpdatedAt > 0 &&
+        prevOrder.updatedAt > 0 &&
+        incomingUpdatedAt < prevOrder.updatedAt;
+      const isMissingVersionAfterVersioned =
+        incomingRev === 0 && incomingUpdatedAt === 0 && (prevOrder.rev > 0 || prevOrder.updatedAt > 0);
+      if (isOlderByRev || isSameRevOlderTs || isOlderByTs || isMissingVersionAfterVersioned) {
+        return;
       }
     }
 
-    if (!changed) return;
+    let patched = base;
+    if (kind === "tournament") {
+      patched = this.patchTournamentSettings(base, rec.settings, { serverRev: incomingRev });
+    } else if (kind === "flight") {
+      if (!this._pbEntityIdMap) this._pbEntityIdMap = { flights: {}, matches: {} };
+      if (ev.action === "delete") {
+        delete this._pbEntityIdMap.flights[mapped.id];
+      } else if (rec.id) {
+        this._pbEntityIdMap.flights[mapped.id] = String(rec.id);
+      }
+      patched = this.patchTournamentEntity(base, "flight", mapped.id, mapped, {
+        deleted: ev.action === "delete",
+        serverRev: incomingRev
+      });
+    } else if (kind === "match") {
+      if (!this._pbEntityIdMap) this._pbEntityIdMap = { flights: {}, matches: {} };
+      if (ev.action === "delete") {
+        delete this._pbEntityIdMap.matches[mapped.id];
+      } else if (rec.id) {
+        this._pbEntityIdMap.matches[mapped.id] = String(rec.id);
+      }
+      patched = this.patchTournamentEntity(base, "match", mapped.id, mapped, {
+        deleted: ev.action === "delete",
+        serverRev: incomingRev
+      });
+    }
 
+    if (patched === base) return;
+
+    if (ev.action === "delete") {
+      this._lastServerEntityRev.delete(entityKey);
+    } else {
+      this._lastServerEntityRev.set(entityKey, {
+        rev: isRecreatedRecord ? incomingRev : Math.max(prevOrder?.rev || 0, incomingRev),
+        updatedAt: isRecreatedRecord ? incomingUpdatedAt : Math.max(prevOrder?.updatedAt || 0, incomingUpdatedAt),
+        pbId: incomingPbId || prevOrder?.pbId || ""
+      });
+    }
+
+    const now = Date.now();
     this.stats.pbSseEvents = (this.stats.pbSseEvents || 0) + 1;
-    this.stats.lastSyncAt = Date.now();
-    this._lastPbFetchAt = Date.now();
+    this.stats.lastSyncAt = now;
+    this._lastPbFetchAt = now;
+    this.recordSseTelemetry?.({
+      event: "event",
+      transport: this._pbTransportMode || "tv_sse",
+      now
+    });
     this._bumpStats();
 
-    const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(next), {
+    const normalized = this._guardAgainstStaleSnapshot(patched, {
       forceAccept: false
     });
-    this._serverConfirmedData = JSON.parse(JSON.stringify(normalized));
-    const withQueue = this._applyOfflineQueueOverlay(normalized);
-    this.writeLocal(withQueue);
+    this._serverConfirmedData = normalized;
+    const withQueue = this._applyOfflineQueueOverlay(
+      this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+    );
+    this.writeLocalDebounced(withQueue, {
+      alreadyNormalized: true,
+      reason: "pb_sse_entity"
+    });
     this._deliverData(withQueue, false);
+    this._recordEngineSuccess?.("pocketbase");
     this._emitConnection({ connected: true, error: "" });
 
     if (
@@ -397,7 +601,7 @@ export const syncPocketbaseMixin = {
     }
   },
 
-  async _startPocketBasePresenceHeartbeat(pbAdapter) {
+  async _startPocketBasePresenceHeartbeat(pbAdapter, isStaleFn = null) {
     if (this._pbPresenceTimer) {
       clearInterval(this._pbPresenceTimer);
       this._pbPresenceTimer = null;
@@ -405,8 +609,23 @@ export const syncPocketbaseMixin = {
     const authState = pbAdapter.getAuthState();
     if (!authState.isAuthenticated || !this._pbTournamentId || !this.tournamentSlug) return;
 
+    const genAtStart = Number(this._pbSubGeneration) || 0;
+    const slugAtStart = this.tournamentSlug;
+    const isGuardStale = () =>
+      this.engine !== "pocketbase" ||
+      this.tournamentSlug !== slugAtStart ||
+      (Number(this._pbSubGeneration) || 0) !== genAtStart ||
+      (typeof isStaleFn === "function" && isStaleFn());
+
     const sendHeartbeat = async () => {
-      if (this.engine !== "pocketbase" || !this.tournamentSlug || document.hidden) return;
+      if (isGuardStale()) {
+        if (this._pbPresenceTimer) {
+          clearInterval(this._pbPresenceTimer);
+          this._pbPresenceTimer = null;
+        }
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
         const sid = this._getPresenceSessionId?.() || `pb_${Date.now()}`;
         const role = this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin ? "admin" : "caddie";
@@ -419,15 +638,20 @@ export const syncPocketbaseMixin = {
           entityType: this.clientContext.caddieEntityType || "",
           entityId: this.clientContext.caddieEntityId || ""
         });
-        if (rec?.id) this._pbPresenceRecordId = rec.id;
+        if (rec?.id && !isGuardStale()) this._pbPresenceRecordId = rec.id;
       } catch (_) {}
     };
 
     await sendHeartbeat();
+    if (isGuardStale()) return;
+    if (this._pbPresenceTimer) {
+      clearInterval(this._pbPresenceTimer);
+      this._pbPresenceTimer = null;
+    }
     this._pbPresenceTimer = setInterval(sendHeartbeat, PB_PRESENCE_HEARTBEAT_MS);
   },
 
-  async _startPocketBaseAdminStatsPoll(pbAdapter) {
+  async _startPocketBaseAdminStatsPoll(pbAdapter, isStaleFn = null) {
     if (this._pbStatsTimer) {
       clearInterval(this._pbStatsTimer);
       this._pbStatsTimer = null;
@@ -435,11 +659,26 @@ export const syncPocketbaseMixin = {
     const authState = pbAdapter.getAuthState();
     if (!authState.isTournamentAdmin || !this.tournamentSlug) return;
 
+    const genAtStart = Number(this._pbSubGeneration) || 0;
+    const slugAtStart = this.tournamentSlug;
+    const isGuardStale = () =>
+      this.engine !== "pocketbase" ||
+      this.tournamentSlug !== slugAtStart ||
+      (Number(this._pbSubGeneration) || 0) !== genAtStart ||
+      (typeof isStaleFn === "function" && isStaleFn());
+
     const pollStats = async () => {
-      if (this.engine !== "pocketbase" || !this.tournamentSlug || document.hidden) return;
+      if (isGuardStale()) {
+        if (this._pbStatsTimer) {
+          clearInterval(this._pbStatsTimer);
+          this._pbStatsTimer = null;
+        }
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
         const res = await pbAdapter.fetchServerStats(this.tournamentSlug);
-        if (res?.ok) {
+        if (res?.ok && !isGuardStale()) {
           const total = Number(res.presence?.total) || 0;
           const caddie = Number(res.presence?.caddie) || 0;
           const admin = Number(res.presence?.admin) || 0;
@@ -467,30 +706,49 @@ export const syncPocketbaseMixin = {
     };
 
     await pollStats();
+    if (isGuardStale()) return;
+    if (this._pbStatsTimer) {
+      clearInterval(this._pbStatsTimer);
+      this._pbStatsTimer = null;
+    }
     this._pbStatsTimer = setInterval(pollStats, PB_STATS_POLL_MS);
   },
 
   async _refreshPocketBaseTransport() {
     if (this.engine !== "pocketbase" || !this.tournamentSlug || !this.isPocketBaseConfigured()) return;
 
-    this._detachPocketBaseListenersOnly();
-    if (this._ecoPollTimer) {
-      clearTimeout(this._ecoPollTimer);
-      this._ecoPollTimer = null;
-    }
+    const myToken = (Number(this._pbTransportToken) || 0) + 1;
+    this._pbTransportToken = myToken;
+    const slugAtStart = this.tournamentSlug;
+    const isStale = () =>
+      myToken !== this._pbTransportToken ||
+      this.engine !== "pocketbase" ||
+      this.tournamentSlug !== slugAtStart;
+
+    const cleanupLocalUnsubs = async (unsubs) => {
+      for (let i = 0; i < unsubs.length; i++) {
+        try {
+          await unsubs[i]?.();
+        } catch (_) {}
+      }
+    };
+
+    this._stopEcoPolling?.();
+    await this._detachPocketBaseListenersOnly();
+    if (isStale()) return;
 
     // 1. Khán giả công khai:
     //    - Không bật TV Mode: 0 SSE, chỉ Edge Cache (TTL 4s) + Polling nhanh (8s/20s/30s).
     //    - Đang bật TV Mode trên Leaderboard: ưu tiên SSE Realtime (<1s), tự động lùi về Edge Cache 5s
     //      nếu là Match Play đang ẩn cặp đấu Ngày 2/3 hoặc SSE gặp lỗi.
     if (this._isPublicPocketBaseViewer()) {
-      const slugAtStart = this.tournamentSlug;
       if (!this.clientContext.tvMode || this.clientContext.view !== "leaderboard") {
         this._pbTransportMode = "edge_rest";
         this._emitConnection({ connected: navigator.onLine !== false, error: "" });
-        if (!document.hidden) {
+        if (typeof document === "undefined" || !document.hidden) {
           await this.fetchPocketBaseOnce(false);
-          this._scheduleNextEcoPoll();
+          if (isStale()) return;
+          this._startEcoPolling?.();
         }
         return;
       }
@@ -499,95 +757,173 @@ export const syncPocketbaseMixin = {
       const hadInitialData = Boolean(this._currentData?.settings);
       if (!hadInitialData) {
         await this.fetchPocketBaseOnce(false);
-        if (
-          this.engine !== "pocketbase" ||
-          this.tournamentSlug !== slugAtStart ||
-          !this.clientContext.tvMode
-        ) {
-          return;
-        }
+        if (isStale() || !this.clientContext.tvMode) return;
       }
 
       if (!this._canAttachPocketBaseTvSse(this._currentData)) {
         this._pbTransportMode = "edge_rest";
         this._emitConnection({ connected: navigator.onLine !== false, error: "" });
-        if (!document.hidden) {
+        if (typeof document === "undefined" || !document.hidden) {
           if (hadInitialData) {
             await this.fetchPocketBaseOnce(false);
+            if (isStale()) return;
           }
-          this._scheduleNextEcoPoll();
+          this._startEcoPolling?.();
         }
         return;
       }
 
       await this.fetchPocketBaseOnce(false, { skipEdge: true });
-      if (
-        this.engine !== "pocketbase" ||
-        this.tournamentSlug !== slugAtStart ||
-        !this.clientContext.tvMode
-      ) {
-        return;
-      }
+      if (isStale() || !this.clientContext.tvMode) return;
 
       if (!this._canAttachPocketBaseTvSse(this._currentData)) {
         this._pbTransportMode = "edge_rest";
         this._emitConnection({ connected: navigator.onLine !== false, error: "" });
-        if (!document.hidden) {
-          this._scheduleNextEcoPoll();
+        if (typeof document === "undefined" || !document.hidden) {
+          this._startEcoPolling?.();
         }
         return;
       }
 
+      const localUnsubs = [];
       try {
         const pbAdapter = await this._loadPocketBaseAdapter();
+        if (isStale() || !this.clientContext.tvMode) return;
         this._pbAdapterInstance = pbAdapter;
+
+        const genAtAttach = (Number(this._pbSubGeneration) || 0) + 1;
+        this._pbSubGeneration = genAtAttach;
+        const isCallbackActive = () =>
+          genAtAttach === this._pbSubGeneration && slugAtStart === this.tournamentSlug;
+
+        pbAdapter.setRealtimeLifecycleHandlers?.({
+          onDisconnect: () => {
+            if (!isCallbackActive() || this.engine !== "pocketbase" || this._pbTransportMode !== "tv_sse") {
+              return;
+            }
+            this.recordSseTelemetry?.({ event: "fallback", transport: "tv_sse" });
+            this._pbTransportMode = "edge_rest";
+            this._emitConnection({ connected: navigator.onLine !== false, error: "" });
+            if (typeof document === "undefined" || !document.hidden) {
+              this._startEcoPolling?.();
+            }
+          },
+          onReconnect: () => {
+            if (!isCallbackActive() || this.engine !== "pocketbase") return;
+            const now = Date.now();
+            this._lastSseHeartbeatAt = now;
+            this.recordSseTelemetry?.({ event: "reconnect", transport: "tv_sse", now });
+            if (this._pbTransportMode !== "tv_sse" && this._canAttachPocketBaseTvSse(this._currentData)) {
+              this._pbTransportMode = "tv_sse";
+              this._stopEcoPolling?.();
+              this._emitConnection({ connected: true, error: "" });
+            }
+            this.fetchPocketBaseOnce?.(false, { skipEdge: true }).catch(() => {});
+          }
+        });
+
         if (this._pbTournamentId) {
-          await pbAdapter.subscribeTournamentSettings(this._pbTournamentId, (ev) => {
+          const uSettings = await pbAdapter.subscribeTournamentSettings(this._pbTournamentId, (ev) => {
+            if (!isCallbackActive()) return;
             this._applyPocketBaseRealtimeEvent("tournament", ev);
           });
+          if (typeof uSettings === "function") localUnsubs.push(uSettings);
+          if (isStale() || !this.clientContext.tvMode) {
+            await cleanupLocalUnsubs(localUnsubs);
+            return;
+          }
         }
+
         const isStroke = isStrokePlayFormat(this._currentData?.settings?.formatType);
         if (isStroke) {
-          await pbAdapter.subscribeTournamentFlights(slugAtStart, (ev) => {
+          const uFlights = await pbAdapter.subscribeTournamentFlights(slugAtStart, (ev) => {
+            if (!isCallbackActive()) return;
             this._applyPocketBaseRealtimeEvent("flight", ev);
           });
+          if (typeof uFlights === "function") localUnsubs.push(uFlights);
         } else {
-          await pbAdapter.subscribeTournamentMatches(slugAtStart, (ev) => {
+          const uMatches = await pbAdapter.subscribeTournamentMatches(slugAtStart, (ev) => {
+            if (!isCallbackActive()) return;
             this._applyPocketBaseRealtimeEvent("match", ev);
           });
+          if (typeof uMatches === "function") localUnsubs.push(uMatches);
         }
+
+        if (isStale() || !this.clientContext.tvMode) {
+          await cleanupLocalUnsubs(localUnsubs);
+          return;
+        }
+
         this._pbTransportMode = "tv_sse";
+        this._stopEcoPolling?.();
+        const now = Date.now();
+        this._lastSseHeartbeatAt = now;
+        this.recordSseTelemetry?.({ event: "connected", transport: "tv_sse", now });
         this._emitConnection({ connected: true, error: "" });
       } catch (err) {
+        await cleanupLocalUnsubs(localUnsubs);
+        if (isStale()) return;
+        this._pbSubGeneration = (Number(this._pbSubGeneration) || 0) + 1;
+        try {
+          this._pbAdapterInstance?.setRealtimeLifecycleHandlers?.({});
+        } catch (_) {}
         log.warn("PocketBase TV Mode SSE attach failed, falling back to fast polling", {
           details: { error: err?.message || String(err) }
         });
+        this.recordSseTelemetry?.({ event: "fallback", transport: "tv_sse" });
         this._pbTransportMode = "edge_rest";
         this._emitConnection({ connected: navigator.onLine !== false, error: "" });
-        if (!document.hidden) {
-          this._scheduleNextEcoPoll();
+        if (typeof document === "undefined" || !document.hidden) {
+          this._startEcoPolling?.();
         }
       }
       return;
     }
 
     // 2. Caddie hoặc Admin: tải snapshot ban đầu để có pbId trước khi mở SSE
-    const slugAtStart = this.tournamentSlug;
     await this.fetchPocketBaseOnce(false);
-    if (this.engine !== "pocketbase" || this.tournamentSlug !== slugAtStart) return;
+    if (isStale()) return;
 
+    const localUnsubs = [];
     try {
       const pbAdapter = await this._loadPocketBaseAdapter();
+      if (isStale()) return;
       this._pbAdapterInstance = pbAdapter;
+
       const isAdmin = Boolean(this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin);
+      const targetMode = this.clientContext.view === "caddie" && !isAdmin ? "caddie_sse" : "admin_sse";
+      const genAtAttach = (Number(this._pbSubGeneration) || 0) + 1;
+      this._pbSubGeneration = genAtAttach;
+      const isCallbackActive = () =>
+        genAtAttach === this._pbSubGeneration && slugAtStart === this.tournamentSlug;
+
+      pbAdapter.setRealtimeLifecycleHandlers?.({
+        onDisconnect: () => {
+          if (!isCallbackActive() || this.engine !== "pocketbase") return;
+          this.recordSseTelemetry?.({ event: "disconnected", transport: targetMode });
+        },
+        onReconnect: () => {
+          if (!isCallbackActive() || this.engine !== "pocketbase") return;
+          const now = Date.now();
+          this._lastSseHeartbeatAt = now;
+          this.recordSseTelemetry?.({ event: "reconnect", transport: targetMode, now });
+          this.fetchPocketBaseOnce?.(false, { skipEdge: true }).catch(() => {});
+        }
+      });
 
       if (this._pbTournamentId) {
-        await pbAdapter.subscribeTournamentSettings(this._pbTournamentId, (ev) => {
+        const uSettings = await pbAdapter.subscribeTournamentSettings(this._pbTournamentId, (ev) => {
+          if (!isCallbackActive()) return;
           this._applyPocketBaseRealtimeEvent("tournament", ev);
         });
+        if (typeof uSettings === "function") localUnsubs.push(uSettings);
+        if (isStale()) {
+          await cleanupLocalUnsubs(localUnsubs);
+          return;
+        }
       }
 
-      if (this.clientContext.view === "caddie" && !isAdmin) {
+      if (targetMode === "caddie_sse") {
         const entityType = this.clientContext.caddieEntityType === "match" ? "match" : "flight";
         const entityId = String(this.clientContext.caddieEntityId || "").trim();
         const pbId =
@@ -595,39 +931,70 @@ export const syncPocketbaseMixin = {
             ? this._pbEntityIdMap?.matches?.[entityId]
             : this._pbEntityIdMap?.flights?.[entityId];
 
-        this._pbTransportMode = "caddie_sse";
-        this._pbNarrowTargetKey = `${entityType}:${entityId}`;
         if (pbId) {
           if (entityType === "match") {
-            await pbAdapter.subscribeSingleMatch(pbId, (ev) => {
+            const uMatch = await pbAdapter.subscribeSingleMatch(pbId, (ev) => {
+              if (!isCallbackActive()) return;
               this._applyPocketBaseRealtimeEvent("match", ev);
             });
+            if (typeof uMatch === "function") localUnsubs.push(uMatch);
           } else {
-            await pbAdapter.subscribeSingleFlight(pbId, (ev) => {
+            const uFlight = await pbAdapter.subscribeSingleFlight(pbId, (ev) => {
+              if (!isCallbackActive()) return;
               this._applyPocketBaseRealtimeEvent("flight", ev);
             });
+            if (typeof uFlight === "function") localUnsubs.push(uFlight);
+          }
+          if (isStale()) {
+            await cleanupLocalUnsubs(localUnsubs);
+            return;
           }
         }
-        await this._startPocketBasePresenceHeartbeat(pbAdapter);
+        this._pbTransportMode = "caddie_sse";
+        this._pbNarrowTargetKey = `${entityType}:${entityId}`;
+        await this._startPocketBasePresenceHeartbeat(pbAdapter, isStale);
       } else {
         // Admin: nghe toàn giải theo formatType (flights hoặc matches)
-        this._pbTransportMode = "admin_sse";
         const isStroke = isStrokePlayFormat(this._currentData?.settings?.formatType);
         if (isStroke) {
-          await pbAdapter.subscribeTournamentFlights(slugAtStart, (ev) => {
+          const uFlights = await pbAdapter.subscribeTournamentFlights(slugAtStart, (ev) => {
+            if (!isCallbackActive()) return;
             this._applyPocketBaseRealtimeEvent("flight", ev);
           });
+          if (typeof uFlights === "function") localUnsubs.push(uFlights);
         } else {
-          await pbAdapter.subscribeTournamentMatches(slugAtStart, (ev) => {
+          const uMatches = await pbAdapter.subscribeTournamentMatches(slugAtStart, (ev) => {
+            if (!isCallbackActive()) return;
             this._applyPocketBaseRealtimeEvent("match", ev);
           });
+          if (typeof uMatches === "function") localUnsubs.push(uMatches);
         }
-        await this._startPocketBasePresenceHeartbeat(pbAdapter);
-        await this._startPocketBaseAdminStatsPoll(pbAdapter);
+        if (isStale()) {
+          await cleanupLocalUnsubs(localUnsubs);
+          return;
+        }
+        this._pbTransportMode = "admin_sse";
+        await this._startPocketBasePresenceHeartbeat(pbAdapter, isStale);
+        await this._startPocketBaseAdminStatsPoll(pbAdapter, isStale);
       }
 
+      if (isStale()) {
+        await cleanupLocalUnsubs(localUnsubs);
+        return;
+      }
+
+      const now = Date.now();
+      this._lastSseHeartbeatAt = now;
+      this.recordSseTelemetry?.({ event: "connected", transport: this._pbTransportMode, now });
       this._emitConnection({ connected: true, error: "" });
     } catch (err) {
+      await cleanupLocalUnsubs(localUnsubs);
+      if (isStale()) return;
+      this._pbSubGeneration = (Number(this._pbSubGeneration) || 0) + 1;
+      try {
+        this._pbAdapterInstance?.setRealtimeLifecycleHandlers?.({});
+      } catch (_) {}
+      this.recordSseTelemetry?.({ event: "fallback", transport: this._pbTransportMode || "caddie_sse" });
       log.warn("PocketBase SSE attach failed, keeping HTTP fallback", {
         details: { error: err?.message || String(err) }
       });
