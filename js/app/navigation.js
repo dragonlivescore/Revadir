@@ -10,7 +10,8 @@ import {
   sanitizeBannerThumbUrl,
   normalizeBannerAspectRatio,
   resolveEffectiveBannerLayout,
-  formatDateRangeVN
+  formatDateRangeVN,
+  classifyPortalTournamentStatus
 } from "../services/data-service.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { escapeHtml, escapeJsStr, sanitizeHexColor, hexToRgbaSafe } from "../utils/dom.js";
@@ -461,6 +462,7 @@ export const navigationMixin = {
       this.state.portalTotalItems = 0;
     } finally {
       this.state.portalLoading = false;
+      this.state.portalLoadedOnce = true;
       toggleElHidden("portal-public-loading", true);
       this.renderPortalPublicTournaments();
     }
@@ -520,6 +522,22 @@ export const navigationMixin = {
     toggleElHidden("btn-portal-logout", !loggedIn);
   },
 
+  openPortalPrivateNotice(tournamentName = "") {
+    const cleanName = String(tournamentName || "").trim();
+    const displayTitle = cleanName ? `"${cleanName}"` : "giải đấu này";
+    return this.showConfirmDialog?.({
+      title: "Truy cập Livescore giải đấu",
+      message: `Giải đấu ${displayTitle} áp dụng chế độ bảo mật đường dẫn riêng.\n\nVui lòng liên hệ Ban Tổ Chức (BTC) giải để nhận đường dẫn xem Livescore trực tiếp.`,
+      details: [
+        "Nếu bạn đã có đường dẫn riêng từ Ban Tổ Chức, vui lòng mở trực tiếp đường dẫn đó trên trình duyệt."
+      ],
+      confirmText: "Đã hiểu",
+      cancelText: null,
+      tone: "emerald",
+      icon: "🔒"
+    });
+  },
+
   renderPortalPublicTournaments() {
     this.renderPortalAuthButtons();
     const listEl = document.getElementById("portal-public-list");
@@ -527,9 +545,11 @@ export const navigationMixin = {
 
     // Chỉ hiển thị các giải được bật isPublicOnPortal === true (tách riêng khỏi state Dashboard Admin)
     const sourceList =
-      Array.isArray(this.state.portalPublicTournaments) && this.state.portalPublicTournaments.length > 0
+      this.state.portalLoadedOnce && Array.isArray(this.state.portalPublicTournaments)
         ? this.state.portalPublicTournaments
-        : this.state.tournamentsIndex || [];
+        : Array.isArray(this.state.portalPublicTournaments) && this.state.portalPublicTournaments.length > 0
+          ? this.state.portalPublicTournaments
+          : this.state.tournamentsIndex || [];
     const publicList = sourceList.filter((t) => t && t.isPublicOnPortal === true);
 
     if (publicList.length === 0) {
@@ -540,57 +560,164 @@ export const navigationMixin = {
     }
 
     toggleElHidden("portal-public-empty", true);
-    listEl.innerHTML = publicList
-      .map((item) => {
-        const safeSlug = escapeJsStr(item.slug);
-        const combos = (item.activeCourseCombos || [item.courseCombo || "AB"]).map((c) => `Sân ${c}`).join(" + ");
-        const fmtBadge = getFormatShortBadge(item.formatType);
-        const coverUrl = sanitizeBannerThumbUrl(item.bannerThumbUrl, item.bannerUrl);
-        const coverHtml = coverUrl
-          ? `
-            <div class="relative aspect-[16/9] w-full overflow-hidden bg-slate-900 border-b border-slate-200/80">
-              <img src="${escapeHtml(coverUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-lg opacity-45 pointer-events-none" />
-              <img src="${escapeHtml(coverUrl)}" alt="${escapeHtml(item.name)}" loading="lazy"
-                onerror="this.closest('.relative')?.remove()"
-                class="relative z-10 w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]" />
-            </div>
-          `
-          : "";
-        return `
-          <article onclick="App.openTournamentSlug('${safeSlug}')" class="cursor-pointer group bg-white rounded-2xl border border-slate-200 hover:border-emerald-500 shadow-xs hover:shadow-lg transition overflow-hidden flex flex-col justify-between">
-            ${coverHtml}
-            <div class="p-5 flex-1 flex flex-col justify-between gap-4">
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span>
-                    <span>${escapeHtml(fmtBadge)}</span>
-                  </span>
-                  <span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-black">
-                    ⛳ ${escapeHtml(combos)}
-                  </span>
-                </div>
-                <div>
-                  <h3 class="text-base sm:text-lg font-black text-slate-900 group-hover:text-emerald-800 transition leading-snug">
-                    ${escapeHtml(item.name)}
-                  </h3>
-                  ${
-                    item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate)
-                      ? `<div class="text-[11px] font-bold text-emerald-700 mt-1">📅 ${escapeHtml(item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate))}</div>`
-                      : ""
-                  }
-                  <p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHtml(item.subtitle || "Dragon Golf Links")}</p>
-                </div>
-              </div>
 
-              <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-                <span class="font-mono font-bold text-slate-400 truncate">/${escapeHtml(item.slug)}</span>
-                <span class="font-extrabold text-emerald-700 group-hover:translate-x-0.5 transition shrink-0">
-                  Xem Live Score →
+    const isSystemAdmin = Boolean(this.state.systemAdminLoggedIn);
+    const extractComparableDate = (item, preferEnd = false) => {
+      const candidates = preferEnd
+        ? [item?.endDate, item?.startDate, item?.dateRangeText]
+        : [item?.startDate, item?.dateRangeText, item?.endDate];
+      for (const raw of candidates) {
+        const s = String(raw || "").trim();
+        if (!s) continue;
+        const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+        const vn = s.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+        if (vn) return `${vn[3]}-${vn[2]}-${vn[1]}`;
+      }
+      return "";
+    };
+
+    const grouped = {
+      ongoing: [],
+      upcoming: [],
+      ended: []
+    };
+    publicList.forEach((item) => {
+      const groupKey = classifyPortalTournamentStatus(item);
+      if (grouped[groupKey]) grouped[groupKey].push(item);
+      else grouped.ongoing.push(item);
+    });
+
+    grouped.ongoing.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    grouped.upcoming.sort((a, b) => {
+      const da = extractComparableDate(a, false) || "9999-99-99";
+      const db = extractComparableDate(b, false) || "9999-99-99";
+      const cmp = da.localeCompare(db);
+      return cmp !== 0 ? cmp : (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    });
+    grouped.ended.sort((a, b) => {
+      const da = extractComparableDate(a, true) || "0000-00-00";
+      const db = extractComparableDate(b, true) || "0000-00-00";
+      const cmp = db.localeCompare(da);
+      return cmp !== 0 ? cmp : (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    });
+
+    const renderCard = (item, statusKey) => {
+      const safeSlug = escapeJsStr(item.slug);
+      const safeNameJs = escapeJsStr(item.name || "giải đấu này");
+      const combos = (item.activeCourseCombos || [item.courseCombo || "AB"]).map((c) => `Sân ${c}`).join(" + ");
+      const fmtBadge = getFormatShortBadge(item.formatType);
+      const dateText = formatDateRangeVN(item.startDate, item.endDate) || item.dateRangeText || "";
+      const coverUrl = sanitizeBannerThumbUrl(item.bannerThumbUrl, item.bannerUrl);
+      const coverHtml = coverUrl
+        ? `
+          <div class="relative aspect-[16/9] w-full overflow-hidden bg-slate-900 border-b border-slate-200/80">
+            <img src="${escapeHtml(coverUrl)}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover scale-110 blur-lg opacity-45 pointer-events-none" />
+            <img src="${escapeHtml(coverUrl)}" alt="${escapeHtml(item.name)}" loading="lazy"
+              onerror="this.closest('.relative')?.remove()"
+              class="relative z-10 w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]" />
+          </div>
+        `
+        : "";
+
+      const statusBadgeHtml =
+        statusKey === "upcoming"
+          ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-black">🕒 Sắp diễn ra</span>`
+          : statusKey === "ended"
+            ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-black">🏁 Đã kết thúc</span>`
+            : `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-black"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span><span>Đang diễn ra</span></span>`;
+
+      const onClickExpr = isSystemAdmin
+        ? `App.openTournamentSlug('${safeSlug}')`
+        : `App.openPortalPrivateNotice('${safeNameJs}')`;
+      const footerLeftHtml = isSystemAdmin
+        ? `<span class="font-bold text-emerald-700 truncate">🔓 Quyền quản trị</span>`
+        : `<span class="font-semibold text-slate-500 truncate">🔒 Link riêng từ BTC</span>`;
+      const footerRightHtml = isSystemAdmin
+        ? `<span class="font-extrabold text-emerald-700 group-hover:translate-x-0.5 transition shrink-0">Xem Live Score →</span>`
+        : `<span class="font-extrabold text-amber-700 group-hover:translate-x-0.5 transition shrink-0">Liên hệ BTC →</span>`;
+
+      return `
+        <article onclick="${onClickExpr}" class="cursor-pointer group bg-white rounded-2xl border border-slate-200 ${
+          isSystemAdmin ? "hover:border-emerald-500" : "hover:border-amber-400"
+        } shadow-xs hover:shadow-lg transition overflow-hidden flex flex-col justify-between">
+          ${coverHtml}
+          <div class="p-5 flex-1 flex flex-col justify-between gap-4">
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between gap-1.5 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  ${statusBadgeHtml}
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-extrabold">
+                    ${escapeHtml(fmtBadge)}
+                  </span>
+                </div>
+                <span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-black">
+                  ⛳ ${escapeHtml(combos)}
                 </span>
               </div>
+              <div>
+                <h3 class="text-base sm:text-lg font-black text-slate-900 group-hover:text-emerald-800 transition leading-snug">
+                  ${escapeHtml(item.name)}
+                </h3>
+                ${
+                  dateText
+                    ? `<div class="text-[11px] font-bold text-emerald-700 mt-1">📅 ${escapeHtml(dateText)}</div>`
+                    : ""
+                }
+                <p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHtml(item.subtitle || "Dragon Golf Links")}</p>
+              </div>
             </div>
-          </article>
+
+            <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+              ${footerLeftHtml}
+              ${footerRightHtml}
+            </div>
+          </div>
+        </article>
+      `;
+    };
+
+    const sectionsMeta = [
+      {
+        key: "ongoing",
+        title: "Đang diễn ra",
+        dotClass: "bg-emerald-500 live-dot",
+        countClass: "bg-emerald-100 text-emerald-800 border-emerald-200",
+        titleClass: "text-emerald-950"
+      },
+      {
+        key: "upcoming",
+        title: "Sắp diễn ra",
+        dotClass: "bg-sky-500",
+        countClass: "bg-sky-100 text-sky-800 border-sky-200",
+        titleClass: "text-slate-900"
+      },
+      {
+        key: "ended",
+        title: "Đã kết thúc",
+        dotClass: "bg-slate-400",
+        countClass: "bg-slate-100 text-slate-700 border-slate-200",
+        titleClass: "text-slate-700"
+      }
+    ];
+
+    listEl.innerHTML = sectionsMeta
+      .filter((sec) => grouped[sec.key].length > 0)
+      .map((sec) => {
+        const items = grouped[sec.key];
+        return `
+          <section data-portal-status-group="${sec.key}" class="space-y-3.5">
+            <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+              <div class="flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full ${sec.dotClass}"></span>
+                <h3 class="text-sm sm:text-base font-black tracking-tight ${sec.titleClass}">${sec.title}</h3>
+                <span class="px-2 py-0.5 rounded-full border text-[11px] font-black tabular-nums ${sec.countClass}">${items.length}</span>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              ${items.map((item) => renderCard(item, sec.key)).join("")}
+            </div>
+          </section>
         `;
       })
       .join("");

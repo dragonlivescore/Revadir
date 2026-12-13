@@ -22,6 +22,7 @@ import {
   SERVER_BACKUP_INTERVAL_MS,
   sanitizeTournamentSlug,
   formatDateRangeVN,
+  classifyPortalTournamentStatus,
   createOfficialTournament,
   createBlankTournament as _origCreateBlankTournament
 } from "./data/constants.js";
@@ -96,6 +97,7 @@ export {
   BANNER_WIDE_RATIO_THRESHOLD,
   sanitizeTournamentSlug,
   formatDateRangeVN,
+  classifyPortalTournamentStatus,
   createOfficialTournament,
   sanitizeLogoUrl,
   sanitizeBannerUrl,

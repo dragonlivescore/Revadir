@@ -93,7 +93,7 @@ export const adminDashboardCreateMixin = {
         const safeSlug = escapeJsStr(item.slug);
         const combos = (item.activeCourseCombos || [item.courseCombo || "AB"]).map((c) => `Sân ${c}`).join(" + ");
         const fmtLabel = getFormatShortLabel(item.formatType);
-        const dateText = item.dateRangeText || formatDateRangeVN(item.startDate, item.endDate) || "Chưa đặt ngày thi đấu";
+        const dateText = formatDateRangeVN(item.startDate, item.endDate) || item.dateRangeText || "Chưa đặt ngày thi đấu";
         const isPub = Boolean(item.isPublicOnPortal);
         const coverUrl = sanitizeBannerThumbUrl(item.bannerThumbUrl, item.bannerUrl);
         const coverHtml = coverUrl
@@ -666,12 +666,12 @@ export const adminDashboardCreateMixin = {
           <!-- Ngày bắt đầu, Ngày kết thúc & Mã PIN Admin -->
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Ngày bắt đầu</label>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Ngày bắt đầu thi đấu</label>
               <input type="date" value="${escapeHtml(d.startDate)}" oninput="App.updateCreateDraftField('startDate', this.value, false)"
                 class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 outline-none focus:border-emerald-600" />
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Ngày kết thúc</label>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Ngày kết thúc thi đấu</label>
               <input type="date" value="${escapeHtml(d.endDate)}" oninput="App.updateCreateDraftField('endDate', this.value, false)"
                 class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 outline-none focus:border-emerald-600" />
             </div>

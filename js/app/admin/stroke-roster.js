@@ -75,7 +75,7 @@ export const adminStrokeRosterMixin = {
   },
 
   addFlightDraftPlayer() {
-    if (!this.state.flightFormDraft) return;
+    if (!this.state.flightFormDraft || this.state.flightFormDraft.players.length >= 5) return;
     this.state.flightFormDraft.players.push({
       id: `p_${Date.now().toString(36)}_${this.state.flightFormDraft.players.length + 1}`,
       name: "",
@@ -301,7 +301,9 @@ export const adminStrokeRosterMixin = {
       );
 
       const editingId = this.state.flightFormDraft?.editId;
-      if (editingId && (editingId === res.sourceFlightId || editingId === res.targetFlightId)) {
+      if (editingId && res.removedEmptySourceFlight && editingId === res.sourceFlightId) {
+        this.cancelEditFlight();
+      } else if (editingId && (editingId === res.sourceFlightId || editingId === res.targetFlightId)) {
         const refreshed = this.state.evaluation?.evaluatedFlights?.find((f) => f.id === editingId);
         if (refreshed) {
           getAdminUI()?.initStrokeFlightDraft(this, refreshed);
@@ -315,8 +317,11 @@ export const adminStrokeRosterMixin = {
           ? ` (lưu ý: bỏ ${res.droppedCrossCourseHoles} hố không thuộc cụm sân mới)`
           : "";
       if (res.mode === "move") {
+        const removedNote = res.removedEmptySourceFlight
+          ? ` (đã xóa ${res.sourceFlightName} trống)`
+          : "";
         this.showToast(
-          `✅ Đã chuyển ${res.sourcePlayerName} từ ${res.sourceFlightName} ➔ ${res.targetFlightName}!${crossNote}`
+          `✅ Đã chuyển ${res.sourcePlayerName} từ ${res.sourceFlightName} ➔ ${res.targetFlightName}!${removedNote}${crossNote}`
         );
       } else {
         this.showToast(

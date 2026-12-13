@@ -40,7 +40,8 @@ export function projectPortalIndexEntry(entry) {
   const primaryCombo = normalizeCourseComboId(entry.courseCombo || "AB");
   const startDate = String(entry.startDate || "").trim();
   const endDate = String(entry.endDate || "").trim();
-  const dateRangeText = String(entry.dateRangeText || formatDateRangeVN(startDate, endDate) || "").trim();
+  const formattedRange = formatDateRangeVN(startDate, endDate);
+  const dateRangeText = String(formattedRange || entry.dateRangeText || "").trim();
   const nowFallback = Date.now();
   const projected = {
     slug,
@@ -145,7 +146,7 @@ export const portalIndexMixin = {
       activeCourseCombos,
       bannerThumbUrl,
       isPublicOnPortal: Boolean(existingEntry?.isPublicOnPortal === true),
-      status: String(existingEntry?.status || "active").trim(),
+      status: String(s.resultStatus || existingEntry?.status || "LIVE").trim(),
       createdAt,
       updatedAt
     });
@@ -413,22 +414,29 @@ export const portalIndexMixin = {
    * Tải 1 trang danh mục giải đấu công khai gọn nhẹ có phân trang + ETag/304 (P1.8).
    * Tự động fallback về `loadTournamentsIndex()` + cắt trang phía client nếu không có Edge Worker.
    */
-  async loadPublicPortalPage({ page = 1, perPage = 24 } = {}) {
+  async loadPublicPortalPage({ page = 1, perPage = 24, fresh = false } = {}) {
     this.ensureFirebaseReady();
     const safePage = Math.max(1, parseInt(String(page), 10) || 1);
     const safePerPage = Math.min(200, Math.max(1, parseInt(String(perPage), 10) || 24));
     const effectiveEngine = this.getEffectiveEngine();
     const engineKey = effectiveEngine === "rtdb" ? "rtdb" : "pocketbase";
+    const bypassEdgeCache = Boolean(
+      fresh ||
+        this.authStatus?.isSystemAdmin ||
+        (this._portalDirtyAt && Date.now() - this._portalDirtyAt < 35000)
+    );
 
     if (!this._portalPageCache) {
       this._portalPageCache = new Map();
     }
     const cacheKey = `${engineKey}:${safePage}:${safePerPage}`;
-    const cachedPage = this._portalPageCache.get(cacheKey) || null;
+    const cachedPage = bypassEdgeCache ? null : this._portalPageCache.get(cacheKey) || null;
 
     if (this.mode === "firebase" && this._edgeApiSupported !== false && typeof fetch === "function") {
       try {
-        const edgeUrl = `/api/portal-index?engine=${encodeURIComponent(engineKey)}&page=${safePage}&perPage=${safePerPage}`;
+        const edgeUrl = `/api/portal-index?engine=${encodeURIComponent(engineKey)}&page=${safePage}&perPage=${safePerPage}${
+          bypassEdgeCache ? "&fresh=1" : ""
+        }`;
         const headers = { Accept: "application/json" };
         if (cachedPage?.etag) {
           headers["If-None-Match"] = cachedPage.etag;
@@ -691,6 +699,7 @@ export const portalIndexMixin = {
       }
     }
 
+    this._portalDirtyAt = Date.now();
     this._portalPageCache?.clear?.();
     return items;
   },
@@ -745,7 +754,7 @@ export const portalIndexMixin = {
       activeCourseCombos: normalizeActiveCourseCombos(s.activeCourseCombos, s.courseCombo),
       bannerThumbUrl: sanitizeBannerThumbUrl(indexMeta.bannerThumbUrl ?? s.bannerThumbUrl, s.bannerUrl),
       isPublicOnPortal: Boolean(indexMeta.isPublicOnPortal === true),
-      status: "active",
+      status: String(s.resultStatus || "LIVE").trim(),
       createdAt: now,
       updatedAt: now
     };
@@ -991,6 +1000,15 @@ export const portalIndexMixin = {
       } catch (_) {}
     }
 
+    if (this.mode === "firebase") {
+      try {
+        return await this.saveTournamentsIndex(existingList);
+      } catch (err) {
+        this._portalDirtyAt = Date.now();
+        this._portalPageCache?.clear?.();
+        throw err;
+      }
+    }
     return await this.saveTournamentsIndex(existingList);
   },
 

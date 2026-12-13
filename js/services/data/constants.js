@@ -140,6 +140,38 @@ export function formatDateRangeVN(startDate, endDate) {
   return a || b || "";
 }
 
+function extractIsoDateForPortal(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  const vnMatch = s.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  if (vnMatch) return `${vnMatch[3]}-${vnMatch[2]}-${vnMatch[1]}`;
+  return "";
+}
+
+export function classifyPortalTournamentStatus(item, todayIso = "") {
+  const rawStatus = String(item?.status || item?.resultStatus || "").trim().toUpperCase();
+  if (rawStatus === "ARCHIVED") return "ended";
+
+  let today = extractIsoDateForPortal(todayIso);
+  if (!today) {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    today = `${y}-${m}-${day}`;
+  }
+
+  const startIso =
+    extractIsoDateForPortal(item?.startDate) ||
+    extractIsoDateForPortal(item?.dateRangeText);
+  if (startIso && today < startIso) {
+    return "upcoming";
+  }
+  return "ongoing";
+}
+
 function buildOfficialMatch(day, matchNumber, format, pin, teamAPlayers, teamBPlayers, teeTime = "12:00", overrideStartingUp = null) {
   const calc = MatchPlayEngine.calculateStartingUp(format, teamAPlayers, teamBPlayers, "up_headstart");
   const startingUp =

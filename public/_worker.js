@@ -769,6 +769,9 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
   const defaultPerPage = hasExplicitPage ? 24 : 200;
   const rawPerPage = hasExplicitPerPage ? parseInt(url.searchParams.get("perPage"), 10) : defaultPerPage;
   const perPage = Math.min(200, Math.max(1, Number.isFinite(rawPerPage) ? rawPerPage : defaultPerPage));
+  const wantsFresh =
+    url.searchParams.get("fresh") === "1" ||
+    String(url.searchParams.get("fresh") || "").toLowerCase() === "true";
   const clientIfNoneMatch = request.headers?.get?.("If-None-Match") || "";
 
   const cacheKeyUrl = new URL(url.origin + "/api/portal-index");
@@ -778,7 +781,7 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
   const cache = caches.default;
-  const cached = await cache.match(cacheKey);
+  const cached = wantsFresh ? null : await cache.match(cacheKey);
   if (cached) {
     const cachedEtag = cached.headers.get("ETag") || "";
     if (clientIfNoneMatch && cachedEtag && etagMatchesIfNoneMatch(clientIfNoneMatch, cachedEtag)) {

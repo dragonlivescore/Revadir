@@ -232,7 +232,7 @@ export const adminRosterMixin = {
     if (toggleTitleEl) {
       toggleTitleEl.textContent = fd.editId
         ? `Sửa ${fd.flightName} (Giữ nguyên điểm hố)`
-        : "Thêm Nhanh Nhóm Đấu (Flight 1–4 Golfer)";
+        : "Thêm Nhanh Nhóm Đấu (Flight 1–5 Golfer)";
     }
 
     box.innerHTML = `
@@ -291,7 +291,7 @@ export const adminRosterMixin = {
 
         <div class="flex flex-wrap items-center justify-between gap-2">
           ${
-            fd.players.length < 6
+            fd.players.length < 5
               ? `<button type="button" onclick="App.addFlightDraftPlayer()" class="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold transition">+ Thêm Golfer Vào Nhóm Này</button>`
               : `<span></span>`
           }
@@ -509,7 +509,7 @@ export const adminRosterMixin = {
       srcPlayers.find((p) => p.id === st.sourcePlayerId) || srcPlayers[0] || null;
     st.sourcePlayerId = srcPlayer?.id || "";
 
-    const canMoveOneWay = srcPlayers.length > 1 && tgtPlayers.length < 6;
+    const canMoveOneWay = srcPlayers.length >= 1 && tgtPlayers.length < 5;
     let tgtPlayer = null;
     if (st.targetPlayerId === "__MOVE__") {
       if (!canMoveOneWay) {
@@ -629,6 +629,11 @@ export const adminRosterMixin = {
                   : ""
               }
             </select>
+            ${
+              tgtPlayers.length >= 5
+                ? `<p class="text-[11px] font-semibold text-amber-700 mt-1">ℹ️ ${escapeHtml(tgtFlight.flightName)} đã đủ tối đa 5 Golfer — chỉ có thể đổi chéo 2 Golfer.</p>`
+                : ""
+            }
           </div>
         </div>
       </div>
@@ -640,6 +645,13 @@ export const adminRosterMixin = {
         </div>
         ${renderPlayerBadgeCard(srcPlayer, srcFlight, tgtFlight)}
         ${!isMoveOnly ? renderPlayerBadgeCard(tgtPlayer, tgtFlight, srcFlight) : ""}
+        ${
+          isMoveOnly && srcPlayers.length === 1
+            ? `<div class="rounded-xl bg-sky-50 border border-sky-200 p-3 text-xs text-sky-900 font-semibold leading-relaxed">
+                ℹ️ <strong>Lưu ý:</strong> ${escapeHtml(srcFlight.flightName)} chỉ còn 1 Golfer — sau khi chuyển sang ${escapeHtml(tgtFlight.flightName)}, <strong>${escapeHtml(srcFlight.flightName)} (trống) sẽ tự động được xóa</strong>.
+              </div>`
+            : ""
+        }
       </div>
 
       ${

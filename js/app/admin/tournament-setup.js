@@ -19,7 +19,7 @@ import {
   normalizeSearchKey,
   normalizeTeamCompetitionConfig
 } from "../../engines/stroke-play-engine.js";
-import { DataService, sanitizeBannerThumbUrl } from "../../services/data-service.js";
+import { DataService, sanitizeBannerThumbUrl, formatDateRangeVN } from "../../services/data-service.js";
 import { getAdminUI } from "../helpers.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -436,11 +436,16 @@ export const adminTournamentSetupMixin = {
     );
     const preferLowHdcDiv = d.preferLowerHdcOnTieDivision !== false;
     const preferLowHdcBestNet = d.preferLowerHdcOnTieBestNet !== false;
+    const startDate = String(d.startDate || "").trim();
+    const endDate = String(d.endDate || startDate || "").trim();
+    const dateRangeText = formatDateRangeVN(startDate, endDate);
 
     const nextSettings = {
       ...this.state.tournament.settings,
       name: String(d.name || "").trim() || "GIẢI GOLF LIVE SCORE",
       subtitle: String(d.subtitle || "").trim(),
+      startDate,
+      endDate,
       adminPin: String(d.adminPin || "").trim() || this.state.tournament?.settings?.adminPin || "",
       courseCombo: primaryCombo,
       activeCourseCombos,
@@ -503,12 +508,16 @@ export const adminTournamentSetupMixin = {
 
     if (this.state.currentSlug) {
       const savedSettings = this.state.tournament?.settings || nextSettings;
-      DataService.upsertTournamentIndexEntry(this.state.currentSlug, {
+      await DataService.upsertTournamentIndexEntry(this.state.currentSlug, {
         name: nextSettings.name,
         subtitle: nextSettings.subtitle,
+        startDate,
+        endDate,
+        dateRangeText,
         formatType: nextSettings.formatType,
         courseCombo: nextSettings.courseCombo,
         activeCourseCombos: nextSettings.activeCourseCombos,
+        status: nextSettings.resultStatus || "LIVE",
         bannerThumbUrl: sanitizeBannerThumbUrl(
           d.bannerUrl ? d.bannerThumbUrl ?? savedSettings.bannerThumbUrl : "",
           d.bannerUrl || ""

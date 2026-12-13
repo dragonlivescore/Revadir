@@ -899,6 +899,9 @@ export const dashboardActionsMixin = {
     await DataService.signOutSystemAdmin();
     this._clearSystemAdminSession();
     this.renderPortalAuthButtons();
+    if (this.state.view === "portal") {
+      this.renderPortalPublicTournaments();
+    }
     this.showToast("Đã đăng xuất tài khoản quản trị!");
     if (this.state.view === "dashboard" || this.state.view === "admin") {
       this.navigateToPortal();

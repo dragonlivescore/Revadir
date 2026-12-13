@@ -178,6 +178,9 @@ export const App = {
         this.state.systemAdminUsername = authInfo.email || "admin";
         this.state.adminUnlocked = true;
         this.renderPortalAuthButtons();
+        if (this.state.view === "portal") {
+          this.renderPortalPublicTournaments();
+        }
         if (this._pendingOpenScoreEntryFlightId && this.state.tournament) {
           const fid = this._pendingOpenScoreEntryFlightId;
           this._pendingOpenScoreEntryFlightId = null;
@@ -191,6 +194,9 @@ export const App = {
         this.state.systemAdminLoggedIn = false;
         this.state.systemAdminUsername = "admin";
         this.renderPortalAuthButtons();
+        if (this.state.view === "portal") {
+          this.renderPortalPublicTournaments();
+        }
       }
       this._tryResumeCaddieSession();
     });

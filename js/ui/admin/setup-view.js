@@ -63,6 +63,8 @@ export const adminSetupMixin = {
       JSON.stringify({
         name: s.name || "",
         subtitle: s.subtitle || "",
+        startDate: String(s.startDate || "").trim(),
+        endDate: String(s.endDate || "").trim(),
         adminPin: s.adminPin || "",
         courseCombo: activeCourseCombos[0],
         activeCourseCombos,
@@ -522,9 +524,22 @@ export const adminSetupMixin = {
               class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-orange-500 outline-none text-sm font-extrabold" />
           </div>
 
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label for="setup-input-start-date" class="block text-xs font-bold text-slate-600 mb-1">Ngày bắt đầu thi đấu</label>
+              <input id="setup-input-start-date" type="date" value="${escapeHtml(d.startDate || "")}" oninput="App.updateSetupField('startDate', this.value, false)"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-orange-500 outline-none text-xs sm:text-sm font-bold text-slate-900" />
+            </div>
+            <div>
+              <label for="setup-input-end-date" class="block text-xs font-bold text-slate-600 mb-1">Ngày kết thúc thi đấu</label>
+              <input id="setup-input-end-date" type="date" value="${escapeHtml(d.endDate || "")}" oninput="App.updateSetupField('endDate', this.value, false)"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-orange-500 outline-none text-xs sm:text-sm font-bold text-slate-900" />
+            </div>
+          </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div class="sm:col-span-2">
-              <label class="block text-xs font-bold text-slate-600 mb-1">Phụ đề / Ngày thi đấu</label>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Phụ đề / Mô tả giải</label>
               <input type="text" value="${escapeHtml(d.subtitle)}" oninput="App.updateSetupField('subtitle', this.value, false)" placeholder="VD: Dragon Golf Links • 15/12/2026"
                 class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-orange-500 outline-none text-xs sm:text-sm" />
             </div>

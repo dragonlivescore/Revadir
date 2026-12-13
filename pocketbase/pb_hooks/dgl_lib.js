@@ -744,12 +744,28 @@ function computePortalIndexEtag(items, page, perPage, totalItems) {
         it.isPublicOnPortal ? "1" : "0",
         String(it.status || ""),
         String(it.name || ""),
+        String(it.startDate || ""),
+        String(it.endDate || ""),
+        String(it.dateRangeText || ""),
         String(it.bannerThumbUrl || "")
       ].join(":")
     );
   }
   const seed = `dgl_portal_v1#${safePage}#${safePerPage}#${total}#${parts.join("|")}`;
   return `W/"portal-${safePage}-${safePerPage}-${hashStringShort(seed)}"`;
+}
+
+function formatDateRangeVN(startDate, endDate) {
+  const fmtOne = (raw) => {
+    const s = String(raw || "").trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+    return s;
+  };
+  const a = fmtOne(startDate);
+  const b = fmtOne(endDate);
+  if (a && b && a !== b) return `${a} - ${b}`;
+  return a || b || "";
 }
 
 /**
@@ -760,14 +776,17 @@ function projectPortalIndexRecord(rec) {
   const meta = readJsonField(rec, "meta", {});
   const updatedAt = Number(rec.getFloat("updatedAt")) || 0;
   const primaryCombo = String(meta.courseCombo || settings.courseCombo || "AB");
+  const startDate = String(settings.startDate || meta.startDate || "");
+  const endDate = String(settings.endDate || meta.endDate || "");
+  const formattedDateRange = formatDateRangeVN(startDate, endDate);
   return {
     slug: rec.getString("slug"),
     pbId: rec.id,
     name: String(meta.name || settings.name || settings.tournamentName || rec.getString("slug")),
     subtitle: String(meta.subtitle || settings.subtitle || "Dragon Golf Links"),
-    startDate: String(meta.startDate || settings.startDate || ""),
-    endDate: String(meta.endDate || settings.endDate || ""),
-    dateRangeText: String(meta.dateRangeText || settings.dateRangeText || ""),
+    startDate: startDate,
+    endDate: endDate,
+    dateRangeText: String(formattedDateRange || meta.dateRangeText || settings.dateRangeText || ""),
     formatType: String(meta.formatType || settings.formatType || "stroke_net"),
     courseCombo: primaryCombo,
     activeCourseCombos: Array.isArray(meta.activeCourseCombos)
@@ -777,7 +796,7 @@ function projectPortalIndexRecord(rec) {
         : [primaryCombo],
     bannerThumbUrl: String(meta.bannerThumbUrl || settings.bannerThumbUrl || ""),
     isPublicOnPortal: rec.getBool("isPublicOnPortal"),
-    status: String(meta.status || settings.resultStatus || "active"),
+    status: String(settings.resultStatus || meta.status || "active"),
     createdAt: Number(meta.createdAt) || updatedAt,
     updatedAt: updatedAt
   };

@@ -793,6 +793,14 @@ export const backupToolsMixin = {
 
     try {
       const res = await DataService.setTournamentResultStatus(cleanNext, { reason });
+      if (this.state.currentSlug) {
+        await DataService.upsertTournamentIndexEntry(this.state.currentSlug, { status: cleanNext })
+          .then((updated) => {
+            this.state.tournamentsIndex = updated;
+            this.state.portalPublicTournaments = updated;
+          })
+          .catch(() => {});
+      }
       if (cleanNext === "LIVE") {
         this.maybeSchedulePeriodicServerBackup?.(this.state.tournament);
       } else {

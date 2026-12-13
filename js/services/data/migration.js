@@ -6,7 +6,7 @@ import { clampHoleForCombo, normalizeCourseComboId } from "../../config/courses.
 import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
 import { sanitizeClubName } from "./branding.js";
-import { sanitizeTournamentSlug } from "./constants.js";
+import { sanitizeTournamentSlug, formatDateRangeVN } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -140,12 +140,14 @@ export const migrationMixin = {
         subtitle: String(publicSettings.subtitle || "Dragon Golf Links"),
         startDate: String(publicSettings.startDate || ""),
         endDate: String(publicSettings.endDate || ""),
+        dateRangeText: formatDateRangeVN(publicSettings.startDate, publicSettings.endDate),
         formatType: String(publicSettings.formatType || "stroke_net"),
         courseCombo: String(publicSettings.courseCombo || "AB"),
         activeCourseCombos: Array.isArray(publicSettings.activeCourseCombos)
           ? publicSettings.activeCourseCombos
           : [String(publicSettings.courseCombo || "AB")],
-        bannerThumbUrl: String(publicSettings.bannerThumbUrl || "")
+        bannerThumbUrl: String(publicSettings.bannerThumbUrl || ""),
+        status: String(publicSettings.resultStatus || "LIVE").trim()
       }
     };
     if (typeof options.isPublicOnPortal === "boolean") {

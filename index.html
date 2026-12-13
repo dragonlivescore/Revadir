@@ -131,7 +131,7 @@
         Đang tải danh sách giải đấu công khai...
       </div>
 
-      <div id="portal-public-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      <div id="portal-public-list" class="space-y-8"></div>
 
       <div id="portal-public-load-more-wrap" class="hidden mt-6 text-center"></div>
 
@@ -314,29 +314,6 @@
       <div id="hero-strokeplay-inner" class="max-w-7xl mx-auto px-3 sm:px-6 py-5 sm:py-7"></div>
     </section>
 
-    <!-- Thanh trạng thái độ tươi dữ liệu & Chia sẻ nhanh (Ẩn ở TV Mode) -->
-    <div id="leaderboard-freshness-bar" class="tv-hide hidden max-w-7xl mx-auto px-3 sm:px-6 mt-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-white/95 border border-slate-200/90 shadow-xs">
-        <div id="leaderboard-freshness-pill" class="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-slate-100 border-slate-200 text-slate-600 min-w-0">
-          <span id="leaderboard-freshness-dot" class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
-          <span id="leaderboard-freshness-text" aria-live="polite" class="truncate">Đang đồng bộ...</span>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button id="btn-leaderboard-refresh" type="button" onclick="App.manualRefreshData()"
-            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold transition">
-            <span>🔄</span>
-            <span>Làm mới</span>
-          </button>
-          <button id="btn-leaderboard-copy-link" type="button" onclick="App.copyLeaderboardDeepLink()"
-            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition"
-            title="Sao chép liên kết bảng xếp hạng kèm bộ lọc hiện tại">
-            <span>🔗</span>
-            <span>Chia sẻ link</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
     <!-- 1C. KHU VỰC DANH SÁCH TRẬN ĐẤU ĐỐI KHÁNG (MATCH PLAY) -->
     <section id="leaderboard-matchplay-section" class="max-w-7xl mx-auto px-3 sm:px-6 mt-5 sm:mt-6">
     </section>
@@ -397,6 +374,16 @@
       <!-- Panel Giải Đồng Đội (Hiển thị khi bấm sang Tab Giải Đồng Đội) -->
       <div id="stroke-team-panel" class="hidden space-y-5"></div>
     </section>
+
+    <!-- Thanh trạng thái độ tươi dữ liệu (Đặt cuối trang Leaderboard, ẩn ở TV Mode) -->
+    <div id="leaderboard-freshness-bar" class="tv-hide hidden max-w-7xl mx-auto px-3 sm:px-6 mt-6">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-white/95 border border-slate-200/90 shadow-xs">
+        <div id="leaderboard-freshness-pill" class="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-bold bg-slate-100 border-slate-200 text-slate-600 min-w-0">
+          <span id="leaderboard-freshness-dot" class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+          <span id="leaderboard-freshness-text" aria-live="polite" class="truncate">Đang đồng bộ...</span>
+        </div>
+      </div>
+    </div>
   </main>
 
   <!-- ======================================================================

@@ -231,17 +231,10 @@ export const mutationsStrokeMixin = {
         });
       }
     } else {
-      if (playersA.length <= 1) {
+      if (playersB.length >= 5) {
         throw createAppError(ERROR_CODES.VALIDATION, {
-          message: `${flightA.flightName} chỉ còn 1 Golfer, không thể chuyển đi mà không đổi người thay thế.`,
-          userMessage: `${flightA.flightName} chỉ còn 1 Golfer, không thể chuyển đi mà không đổi người thay thế.`,
-          affectsData: false
-        });
-      }
-      if (playersB.length >= 6) {
-        throw createAppError(ERROR_CODES.VALIDATION, {
-          message: `${flightB.flightName} đã đạt tối đa 6 Golfer, hãy chọn 1 Golfer ở ${flightB.flightName} để đổi chéo.`,
-          userMessage: `${flightB.flightName} đã đạt tối đa 6 Golfer, hãy chọn 1 Golfer ở ${flightB.flightName} để đổi chéo.`,
+          message: `${flightB.flightName} đã đạt tối đa 5 Golfer, hãy chọn 1 Golfer ở ${flightB.flightName} để đổi chéo.`,
+          userMessage: `${flightB.flightName} đã đạt tối đa 5 Golfer, hãy chọn 1 Golfer ở ${flightB.flightName} để đổi chéo.`,
           affectsData: false
         });
       }
@@ -330,11 +323,16 @@ export const mutationsStrokeMixin = {
       scoresA[nextIdB] = transferredB.kept;
     }
 
-    flightA.players = this.normalizeFlightPlayers(nextPlayersA);
+    const removeEmptySourceFlight = !isSwap && nextPlayersA.length === 0;
+    if (removeEmptySourceFlight) {
+      current.flights = current.flights.filter((f) => f.id !== flightA.id);
+    } else {
+      flightA.players = this.normalizeFlightPlayers(nextPlayersA);
+      flightA.scores = scoresA;
+      flightA.updatedAt = now;
+    }
     flightB.players = this.normalizeFlightPlayers(nextPlayersB);
-    flightA.scores = scoresA;
     flightB.scores = scoresB;
-    flightA.updatedAt = now;
     flightB.updatedAt = now;
 
     const syncFinished = (fl) => {
@@ -353,7 +351,7 @@ export const mutationsStrokeMixin = {
       return "unchanged";
     };
 
-    const finStateA = syncFinished(flightA);
+    const finStateA = removeEmptySourceFlight ? "removed" : syncFinished(flightA);
     const finStateB = syncFinished(flightB);
 
     this._recordEntityWriteWatermark?.("flight", flightA.id, now);
@@ -365,17 +363,29 @@ export const mutationsStrokeMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: false
+          includePins: removeEmptySourceFlight
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";
         const rtdbUpdates = { updatedAt: now };
         const clearedControlLocks = {};
 
-        [
-          { fl: flightA, finState: finStateA },
-          { fl: flightB, finState: finStateB }
-        ].forEach(({ fl, finState }) => {
+        if (removeEmptySourceFlight) {
+          rtdbUpdates[`flights/${flightA.id}`] = null;
+          clearedControlLocks[`flightLocks/${flightA.id}`] = null;
+          if (isSharded) {
+            delete this._shardedEntitiesCache.flights[flightA.id];
+          }
+        }
+
+        const flightsToSync = removeEmptySourceFlight
+          ? [{ fl: flightB, finState: finStateB }]
+          : [
+              { fl: flightA, finState: finStateA },
+              { fl: flightB, finState: finStateB }
+            ];
+
+        flightsToSync.forEach(({ fl, finState }) => {
           const cleanScores = fl.scores && Object.keys(fl.scores).length > 0 ? fl.scores : {};
           rtdbUpdates[`flights/${fl.id}/players`] = fl.players;
           rtdbUpdates[`flights/${fl.id}/scores`] = Object.keys(cleanScores).length > 0 ? cleanScores : null;
@@ -415,6 +425,15 @@ export const mutationsStrokeMixin = {
           this._bumpStats();
         }
 
+        if (isSharded && removeEmptySourceFlight) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+          await this._syncPinVaultAndClaims(
+            this.tournamentSlug,
+            this._extractVaultFromNormalized(current, this.tournamentSlug),
+            { requiredEngine: "rtdb" }
+          );
+        }
+
         if (Object.keys(clearedControlLocks).length > 0 && this.rtdbControlRef) {
           this.rtdbControlRef
             .update({
@@ -438,7 +457,8 @@ export const mutationsStrokeMixin = {
       targetNewPlayerId: nextIdB,
       movedScoresA: transferredA.keptCount,
       movedScoresB: transferredB.keptCount,
-      droppedCrossCourseHoles: transferredA.droppedCount + transferredB.droppedCount
+      droppedCrossCourseHoles: transferredA.droppedCount + transferredB.droppedCount,
+      removedEmptySourceFlight: removeEmptySourceFlight
     };
   },
 

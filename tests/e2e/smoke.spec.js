@@ -789,7 +789,7 @@ async function openAdminWithPin(page, pin = ADMIN_PIN) {
 }
 
 test.describe("Section 4.2 E2E Smoke Flows", () => {
-  test("1. Portal -> Leaderboard: click public card navigates to tournament leaderboard", async ({ page }) => {
+  test("1. Portal privacy & direct link -> public click shows BTC notice without leaking slug; direct slug opens leaderboard", async ({ page }) => {
     const errors = [];
     page.on("pageerror", (err) => errors.push(err.message));
 
@@ -797,9 +797,17 @@ test.describe("Section 4.2 E2E Smoke Flows", () => {
     const card = page.locator("#portal-public-list article").first();
     await expect(card).toBeVisible();
     await expect(card).toContainText("Dragon Cup E2E 2026");
+    await expect(card).not.toContainText(`/${SLUG}`);
 
+    // Khách công khai bấm vào giải ở Trang chủ -> hiện hộp thoại liên hệ BTC, không lộ link
     await card.click();
-    await expect(page).toHaveURL(new RegExp(`/${SLUG}$`));
+    await expect(page.locator("#modal-app-confirm")).toBeVisible();
+    await expect(page.locator("#confirm-dialog-message")).toContainText("Ban Tổ Chức");
+    await page.locator("#confirm-dialog-ok").click();
+    await expect(page).toHaveURL(/\/$/);
+
+    // Người có đường dẫn giải trực tiếp vẫn truy cập Leaderboard bình thường
+    await page.goto(`/${SLUG}`);
     await expect(page.locator("#view-leaderboard")).toBeVisible();
     await expect(page.locator("#stroke-leaderboard-body")).toContainText("Nguyen Van An");
     await expect(page.locator("#stroke-leaderboard-body")).toContainText("Tran Binh Minh");
@@ -813,7 +821,7 @@ test.describe("Section 4.2 E2E Smoke Flows", () => {
 
     // Server cap nhat diem ho 3 cua Nguyen Van An = 3 (Birdie)
     mockBackend.setScore("f1_p1", 3, 3);
-    await page.locator("#btn-leaderboard-refresh").click();
+    await page.locator("#btn-manual-refresh").click();
 
     await expect.poll(() => mockBackend.getState().requests.leaderboardGets + mockBackend.getState().requests.publicGets).toBeGreaterThan(1);
     await expect(page.locator("#stroke-leaderboard-body")).toContainText("Nguyen Van An");

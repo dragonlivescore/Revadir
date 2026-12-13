@@ -207,46 +207,78 @@ describe("DataService.swapFlightPlayers & Admin Swap Golfers UI", () => {
     expect(fl1.scores[cInFl1.id]).toEqual({ "10": 4 });
   });
 
-  it("supports one-way move and guards against empty source flight or full target flight (6 players)", async () => {
+  it("supports one-way move into 4-player flight (up to 5), auto-removes empty 1-player source flight, and blocks moving into 5-player flight", async () => {
     const initial = buildSampleTournament();
+    // Tăng Flight 2 lên 4 người để kiểm tra trường hợp Flight 15 (1 người) -> Flight 14 (4 người) thành 5 người
+    initial.flights[1].players.push(
+      {
+        id: "p3",
+        name: "Hoàng Văn E",
+        vga: "",
+        club: "",
+        hdc: 16,
+        divisionId: "div_a",
+        teamDivision: "",
+        excluded: false
+      },
+      {
+        id: "p4",
+        name: "Đỗ Văn F",
+        vga: "",
+        club: "",
+        hdc: 20,
+        divisionId: "div_b",
+        teamDivision: "",
+        excluded: false
+      }
+    );
     DataService._currentData = initial;
     DataService.writeLocal(initial);
 
-    const res = await DataService.swapFlightPlayers("fl_1", "p1", "fl_2", "");
-    expect(res.mode).toBe("move");
+    // Chuyển 1 người từ Flight 1 (2 người) -> Flight 2 (4 người) => Flight 2 thành 5 người, Flight 1 còn 1 người
+    const res1 = await DataService.swapFlightPlayers("fl_1", "p1", "fl_2", "");
+    expect(res1.mode).toBe("move");
+    expect(res1.removedEmptySourceFlight).toBe(false);
+    expect(DataService._currentData.flights.length).toBe(2);
     expect(DataService._currentData.flights[0].players.length).toBe(1);
-    expect(DataService._currentData.flights[1].players.length).toBe(3);
+    expect(DataService._currentData.flights[1].players.length).toBe(5);
 
+    // Chuyển người cuối cùng ở Flight 1 sang Flight 2 (đã đủ 5 người) => phải chặn
     await expect(
       DataService.swapFlightPlayers("fl_1", "p2", "fl_2", "")
-    ).rejects.toThrow(/chỉ còn 1 Golfer/i);
+    ).rejects.toThrow(/tối đa 5 Golfer/i);
 
-    DataService._currentData.flights[0].players.push({
-      id: "p_extra",
-      name: "Extra",
-      vga: "",
-      club: "",
-      hdc: 10,
-      divisionId: "",
-      teamDivision: "",
-      excluded: false
-    });
-    while (DataService._currentData.flights[1].players.length < 6) {
-      const n = DataService._currentData.flights[1].players.length + 1;
-      DataService._currentData.flights[1].players.push({
-        id: `pf_${n}`,
-        name: `Golfer ${n}`,
+    // Tạo thêm Flight 3 (4 người) và chuyển người cuối cùng từ Flight 1 (1 người) sang Flight 3 => xóa Flight 1 trống
+    DataService._currentData.flights.push({
+      id: "fl_3",
+      flightNumber: 3,
+      flightName: "Flight 03",
+      pin: "1803",
+      courseCombo: "AB",
+      startHole: 1,
+      players: Array.from({ length: 4 }, (_, idx) => ({
+        id: `p3_${idx + 1}`,
+        name: `Golfer 3.${idx + 1}`,
         vga: "",
         club: "",
         hdc: 18,
-        divisionId: "",
+        divisionId: "div_b",
         teamDivision: "",
         excluded: false
-      });
-    }
-    await expect(
-      DataService.swapFlightPlayers("fl_1", "p_extra", "fl_2", "")
-    ).rejects.toThrow(/tối đa 6 Golfer/i);
+      })),
+      scores: {}
+    });
+    DataService.writeLocal(DataService._currentData);
+
+    const res2 = await DataService.swapFlightPlayers("fl_1", "p2", "fl_3", "");
+    expect(res2.mode).toBe("move");
+    expect(res2.removedEmptySourceFlight).toBe(true);
+    expect(DataService._currentData.flights.find((f) => f.id === "fl_1")).toBeUndefined();
+    const fl3 = DataService._currentData.flights.find((f) => f.id === "fl_3");
+    expect(fl3.players.length).toBe(5);
+    const movedB = fl3.players.find((p) => p.name === "Trần Thị B");
+    expect(movedB).toBeTruthy();
+    expect(fl3.scores[movedB.id]).toEqual({ "1": 5 });
   });
 
   it("blocks swapping when resultStatus is official/archived or flights are identical", async () => {
@@ -320,5 +352,35 @@ describe("DataService.swapFlightPlayers & Admin Swap Golfers UI", () => {
     expect(modalHtml).toContain("VGA2002");
     expect(modalHtml).toContain("Bảng A");
     expect(modalHtml).toContain("App.confirmSwapGolfers()");
+
+    // Khi Flight 1 có 1 người và Flight 2 có 4 người: vẫn hiện lựa chọn chuyển 1 chiều + ghi chú xóa flight trống
+    tournament.flights[0].players = [tournament.flights[0].players[0]];
+    tournament.flights[1].players.push(
+      { id: "p3", name: "Ngô Văn E", vga: "", club: "", hdc: 18, divisionId: "div_a", teamDivision: "", excluded: false },
+      { id: "p4", name: "Vũ Văn F", vga: "", club: "", hdc: 20, divisionId: "div_b", teamDivision: "", excluded: false }
+    );
+    app.state.evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    app.state.swapGolfersModal.targetPlayerId = "__MOVE__";
+    AdminUI.renderSwapGolfersModal(app);
+    const moveFourHtml = elements["modal-swap-golfers-body"].innerHTML;
+    expect(moveFourHtml).toContain('value="__MOVE__"');
+    expect(moveFourHtml).toContain("tự động được xóa");
+
+    // Khi Flight 2 có 5 người: ẩn lựa chọn chuyển 1 chiều để không tạo flight 6 người
+    tournament.flights[1].players.push({
+      id: "p5",
+      name: "Bùi Văn G",
+      vga: "",
+      club: "",
+      hdc: 22,
+      divisionId: "div_b",
+      teamDivision: "",
+      excluded: false
+    });
+    app.state.evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    AdminUI.renderSwapGolfersModal(app);
+    const moveFiveHtml = elements["modal-swap-golfers-body"].innerHTML;
+    expect(moveFiveHtml).not.toContain('value="__MOVE__"');
+    expect(moveFiveHtml).toContain("đã đủ tối đa 5 Golfer");
   });
 });
