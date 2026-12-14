@@ -6,8 +6,8 @@ export const DASHBOARD_VIEW_INNER_HTML = `
     <header class="sticky top-0 z-40 dragon-navbar backdrop-blur-md text-white">
       <div class="max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-9 h-9 rounded-xl bg-white p-0.5 flex items-center justify-center shadow shrink-0 ring-1 ring-emerald-400/70 overflow-hidden">
-            <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+          <div class="w-10 h-10 flex items-center justify-center shrink-0 overflow-hidden">
+            <img src="/logo-livescore-mark.png" alt="Dragon Golf Links Live Score" class="w-full h-full object-contain" />
           </div>
           <div class="min-w-0">
             <div class="text-[10px] font-black tracking-[0.16em] uppercase text-emerald-300 truncate">DRAGON GOLF LINKS • SYSTEM ADMIN</div>

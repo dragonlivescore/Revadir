@@ -7,8 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Dragon Golf Links • Hệ Thống Live Score</title>
-  <link rel="icon" type="image/jpeg" href="/logo-dragon.jpg" />
-  <link rel="apple-touch-icon" href="/logo-dragon.jpg" />
+  <link rel="icon" type="image/png" href="/logo-livescore-light.png" />
+  <link rel="apple-touch-icon" href="/logo-livescore-light.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
 
   <!-- Google Font: Be Vietnam Pro -->
@@ -29,8 +29,8 @@
     <header class="sticky top-0 z-40 dragon-navbar backdrop-blur-md text-white">
       <div class="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
         <button type="button" onclick="App.navigateToPortal()" class="flex items-center gap-2.5 sm:gap-3 text-left group min-w-0">
-          <div class="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-lg shrink-0 ring-1 ring-emerald-400/70 overflow-hidden">
-            <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+          <div class="w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center shrink-0 overflow-hidden">
+            <img src="/logo-livescore-mark.png" alt="Dragon Golf Links Live Score" class="w-full h-full object-contain" />
           </div>
           <div class="min-w-0">
             <div class="text-[10px] sm:text-xs font-black tracking-[0.18em] uppercase text-emerald-300 leading-none truncate">
@@ -64,51 +64,94 @@
 
     <!-- Portal Hero Giới Thiệu Hệ Thống -->
     <div class="hero-broadcast turf-grid text-white border-b border-emerald-400/20 shadow-xl">
-      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
         <div class="flex flex-col items-center text-center max-w-3xl mx-auto">
-          <div class="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl dragon-logo-card p-2 flex items-center justify-center overflow-hidden mb-5">
-            <img src="/logo-dragon.jpg" alt="Logo Dragon Golf Links" class="w-full h-full object-contain" />
+          <div class="w-28 h-28 sm:w-36 sm:h-36 flex items-center justify-center mb-2.5">
+            <img src="/logo-livescore-on-dark.png" alt="Logo Dragon Golf Links Live Score" class="w-full h-full object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]" />
           </div>
 
-          <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[11px] sm:text-xs font-black tracking-[0.18em] uppercase mb-3">
+          <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[11px] sm:text-xs font-black tracking-[0.18em] uppercase mb-2.5">
             <span class="w-2 h-2 rounded-full bg-emerald-400 live-dot"></span>
             <span>DRAGON GOLF LINKS • 27 HỐ • GREG NORMAN DESIGN</span>
           </div>
 
-          <h1 class="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white leading-tight">
+          <h1 class="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-white leading-tight">
             Hệ Thống Live Score Giải Golf Đa Năng
           </h1>
 
-          <p class="mt-3 text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-2xl">
-            Nền tảng nhập điểm Caddie trực tuyến và Bảng Xếp Hạng Broadcast chuẩn giải đấu chuyên nghiệp dành riêng cho sân <strong class="text-emerald-300">Dragon Golf Links</strong> — hỗ trợ linh hoạt 3 cụm sân <strong class="text-amber-300">AB • BC • CA</strong>.
+          <p class="mt-2 text-xs sm:text-sm text-slate-200/90 leading-relaxed max-w-2xl">
+            Nền tảng cập nhật điểm trực tiếp từ sân và Bảng Xếp Hạng chuẩn truyền hình dành riêng cho sân <strong class="text-emerald-300">Dragon Golf Links</strong> — hỗ trợ linh hoạt 3 cụm sân <strong class="text-amber-300">AB • BC • CA</strong>.
           </p>
         </div>
 
-        <!-- 2 Thẻ Giới Thiệu Thể Thức -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-8 max-w-4xl mx-auto">
-          <div class="rounded-2xl bg-black/35 backdrop-blur-md border border-emerald-400/25 p-5 text-left">
-            <div class="flex items-center gap-2.5 mb-2">
-              <span class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center text-lg font-black">⛳</span>
-              <div>
-                <h2 class="text-base font-black text-white">Đấu Gậy (Stroke Play)</h2>
-                <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-300/90">Net HDC • System 36 • Stableford</p>
-              </div>
+        <!-- 4 Thẻ Tính Năng Cốt Lõi -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 mt-5 max-w-5xl mx-auto">
+          <div class="rounded-xl sm:rounded-2xl bg-black/30 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 text-left">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span class="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center text-sm shrink-0">⚡</span>
+              <h2 class="text-xs sm:text-[13px] font-extrabold text-white leading-snug">Cập Nhật Thời Gian Thực</h2>
             </div>
-            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Nhập điểm theo Flight 1–4 golfer, tự động áp dụng Điểm trần (Double Par / Net Double Bogey), chia bảng, Cắt âm, Countback 9-6-3-1 liên cụm sân và trao giải chống trùng tự động.
+            <p class="text-[11px] sm:text-xs text-slate-300/95 leading-relaxed">
+              Điểm từng hố từ sân đồng bộ tức thì lên Bảng Xếp Hạng và TV Mode.
             </p>
           </div>
 
-          <div class="rounded-2xl bg-black/35 backdrop-blur-md border border-amber-400/25 p-5 text-left">
-            <div class="flex items-center gap-2.5 mb-2">
-              <span class="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/35 text-amber-300 flex items-center justify-center text-lg font-black">⚔️</span>
+          <div class="rounded-xl sm:rounded-2xl bg-black/30 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 text-left">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span class="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-400/35 text-amber-300 flex items-center justify-center text-sm shrink-0">🏆</span>
+              <h2 class="text-xs sm:text-[13px] font-extrabold text-white leading-snug">Phân Hạng Theo Điều Lệ</h2>
+            </div>
+            <p class="text-[11px] sm:text-xs text-slate-300/95 leading-relaxed">
+              Tự động phân hạng theo cơ cấu, điều lệ giải, cắt âm và xét giải chống trùng.
+            </p>
+          </div>
+
+          <div class="rounded-xl sm:rounded-2xl bg-black/30 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 text-left">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span class="w-7 h-7 rounded-lg bg-sky-500/20 border border-sky-400/35 text-sky-300 flex items-center justify-center text-sm shrink-0">📊</span>
+              <h2 class="text-xs sm:text-[13px] font-extrabold text-white leading-snug">Scorecard &amp; Countback</h2>
+            </div>
+            <p class="text-[11px] sm:text-xs text-slate-300/95 leading-relaxed">
+              Xem chi tiết 18 hố trực quan, tự động so sánh Countback 9-6-3-1 khi đồng điểm.
+            </p>
+          </div>
+
+          <div class="rounded-xl sm:rounded-2xl bg-black/30 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 text-left">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span class="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center text-sm shrink-0">📺</span>
+              <h2 class="text-xs sm:text-[13px] font-extrabold text-white leading-snug">Đồng Đội &amp; TV Broadcast</h2>
+            </div>
+            <p class="text-[11px] sm:text-xs text-slate-300/95 leading-relaxed">
+              Tổng hợp bảng xếp hạng Đồng đội CLB cùng giao diện trình chiếu TV sắc nét.
+            </p>
+          </div>
+        </div>
+
+        <!-- 2 Thẻ Giới Thiệu Thể Thức -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 mt-3 max-w-5xl mx-auto">
+          <div class="rounded-2xl bg-black/35 backdrop-blur-md border border-emerald-400/25 p-3.5 sm:p-4 text-left">
+            <div class="flex items-center gap-2.5 mb-1.5">
+              <span class="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center text-base font-black">⛳</span>
               <div>
-                <h2 class="text-base font-black text-white">Đối Kháng (Match Play)</h2>
-                <p class="text-[11px] font-bold uppercase tracking-wider text-amber-300/90">Fourball (4B) • Single Match (SM)</p>
+                <h2 class="text-sm sm:text-base font-black text-white">Đấu Gậy (Stroke Play)</h2>
+                <p class="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-300/90">Net HDC • System 36 • Stableford</p>
               </div>
             </div>
             <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Cập nhật tỷ số Confirmed &amp; Projected tức thì, hỗ trợ Chấp UP đầu trận hoặc Scratch, cộng dồn 1–3 ngày đấu, tự nhận diện Shotgun, Dormie và kết thúc sớm X&amp;Y chuẩn TV Mode.
+              Ghi điểm theo Flight 1–4 golfer, hỗ trợ Best Gross, Best Net, chia bảng cá nhân và đồng đội linh hoạt theo từng giải đấu.
+            </p>
+          </div>
+
+          <div class="rounded-2xl bg-black/35 backdrop-blur-md border border-amber-400/25 p-3.5 sm:p-4 text-left">
+            <div class="flex items-center gap-2.5 mb-1.5">
+              <span class="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/35 text-amber-300 flex items-center justify-center text-base font-black">⚔️</span>
+              <div>
+                <h2 class="text-sm sm:text-base font-black text-white">Đối Kháng (Match Play)</h2>
+                <p class="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-300/90">Fourball (4B) • Single Match (SM)</p>
+              </div>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Cập nhật tỷ số Confirmed &amp; Projected tức thì, hỗ trợ Chấp UP hoặc Scratch, cộng dồn 1–3 ngày đấu, tự nhận diện Shotgun, Dormie và kết thúc sớm X&amp;Y.
             </p>
           </div>
         </div>
@@ -202,8 +245,8 @@
       <!-- Brand / Dragon Golf Links Home Lockup -->
       <div class="flex items-center gap-2 sm:gap-2.5 min-w-0">
         <button onclick="App.navigate('leaderboard')" class="flex items-center gap-2 sm:gap-3 text-left group min-w-0">
-          <div class="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-lg shrink-0 ring-1 ring-emerald-400/70 overflow-hidden transition group-hover:scale-[1.03]">
-            <img src="/logo-dragon.jpg" alt="Dragon Golf Links" class="w-full h-full object-contain" />
+          <div class="w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center shrink-0 overflow-hidden transition group-hover:scale-[1.03]">
+            <img src="/logo-livescore-mark.png" alt="Dragon Golf Links Live Score" class="w-full h-full object-contain" />
           </div>
           <div class="min-w-0">
             <div class="flex items-center gap-1.5">
