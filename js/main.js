@@ -86,6 +86,7 @@ export const App = {
     strokeStatusFilter: "all", // 'all' | 'live' | 'finished' | 'upcoming'
     strokeCourseFilter: "all", // 'all' | 'AB' | 'BC' | 'CA'
     strokeSearchQuery: "",
+    expandedGolferIds: new Set(),
 
     // Trạng thái Caddie
     activeCaddieMatchId: null,
@@ -168,6 +169,9 @@ export const App = {
   _swWaitingWorker: null,
   _swReloadingOnUpdate: false,
   _opsRefreshTimer: null,
+  _scorecardModalPushedHistory: false,
+  _scorecardBackPendingCount: 0,
+  _scorecardPopTimer: null,
 
   init() {
     DataService.ensureFirebaseReady();
@@ -296,8 +300,31 @@ export const App = {
       return this._handleBeforeUnload?.(e);
     });
 
-    // Hỗ trợ nút Back / Forward trình duyệt giữa `/` và `/<slug>`
-    window.addEventListener("popstate", () => {
+    this._bindScorecardModalSwipe?.();
+
+    // Hỗ trợ nút Back / Forward trình duyệt giữa `/` và `/<slug>` (và đóng Modal Scorecard bằng nút Back)
+    window.addEventListener("popstate", (e) => {
+      if (this._scorecardBackPendingCount > 0) {
+        this._scorecardBackPendingCount = Math.max(0, this._scorecardBackPendingCount - 1);
+        if (this._scorecardBackPendingCount === 0 && this._scorecardPopTimer) {
+          clearTimeout(this._scorecardPopTimer);
+          this._scorecardPopTimer = null;
+        }
+        return;
+      }
+      if (this.state.openScorecardId && this._scorecardModalPushedHistory) {
+        this._scorecardModalPushedHistory = false;
+        this.closeScorecardModal({ fromPopstate: true });
+        return;
+      }
+      if (!this.state.openScorecardId && e?.state?.__dglScorecardModal) {
+        if (typeof window !== "undefined" && window.history?.replaceState) {
+          const cleaned = { ...e.state };
+          delete cleaned.__dglScorecardModal;
+          window.history.replaceState(cleaned, "", window.location.href);
+        }
+        return;
+      }
       this.handleRouteChange();
     });
 

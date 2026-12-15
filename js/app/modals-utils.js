@@ -14,6 +14,26 @@ import { createLogger } from "../utils/logger.js";
 const log = createLogger("modals");
 
 export const modalsUtilsMixin = {
+  _afterScorecardModalOpened() {
+    toggleElHidden("modal-scorecard", false);
+    if (typeof document !== "undefined") {
+      document.body.style.overflow = "hidden";
+      const panel = document.getElementById("sc-modal-panel");
+      if (panel) {
+        panel.style.transform = "";
+        panel.classList.remove("is-dragging");
+      }
+      const body = document.getElementById("sc-modal-body");
+      if (body) body.scrollTop = 0;
+    }
+    if (!this._scorecardModalPushedHistory && typeof window !== "undefined" && window.history?.pushState) {
+      const prevState =
+        window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+      window.history.pushState({ ...prevState, __dglScorecardModal: true }, "", window.location.href);
+      this._scorecardModalPushedHistory = true;
+    }
+  },
+
   openScorecardModal(matchId) {
     const target = this.state.tournament?.matches?.find((m) => m.id === matchId);
     if (
@@ -25,28 +45,167 @@ export const modalsUtilsMixin = {
     ) {
       return;
     }
+    const prevOpenId = this.state.openScorecardId;
     this.state.openScorecardType = "match";
     this.state.openScorecardId = matchId;
     if (LeaderboardUI.renderMatchScorecardModal(this, matchId)) {
-      toggleElHidden("modal-scorecard", false);
-      document.body.style.overflow = "hidden";
+      this._afterScorecardModalOpened();
+    } else {
+      const modalEl = typeof document !== "undefined" ? document.getElementById("modal-scorecard") : null;
+      const modalVisible = Boolean(modalEl && !modalEl.classList.contains("hidden"));
+      if (modalVisible || this._scorecardModalPushedHistory || prevOpenId) {
+        this.closeScorecardModal();
+      } else {
+        this.state.openScorecardType = null;
+        this.state.openScorecardId = null;
+      }
     }
   },
 
   openGolferScorecard(golferId) {
+    const prevOpenId = this.state.openScorecardId;
     this.state.openScorecardType = "golfer";
     this.state.openScorecardId = golferId;
     if (LeaderboardUI.renderGolferScorecardModal(this, golferId)) {
-      toggleElHidden("modal-scorecard", false);
-      document.body.style.overflow = "hidden";
+      this._afterScorecardModalOpened();
+    } else {
+      const modalEl = typeof document !== "undefined" ? document.getElementById("modal-scorecard") : null;
+      const modalVisible = Boolean(modalEl && !modalEl.classList.contains("hidden"));
+      if (modalVisible || this._scorecardModalPushedHistory || prevOpenId) {
+        this.closeScorecardModal();
+      } else {
+        this.state.openScorecardType = null;
+        this.state.openScorecardId = null;
+      }
     }
   },
 
-  closeScorecardModal() {
+  closeScorecardModal(options = {}) {
+    const modalEl = typeof document !== "undefined" ? document.getElementById("modal-scorecard") : null;
+    const wasOpen = Boolean(this.state.openScorecardId || (modalEl && !modalEl.classList.contains("hidden")));
     this.state.openScorecardType = null;
     this.state.openScorecardId = null;
     toggleElHidden("modal-scorecard", true);
-    document.body.style.overflow = "";
+    this._resetScorecardSwipe?.();
+    if (typeof document !== "undefined") {
+      if (wasOpen) {
+        document.body.style.overflow = "";
+      }
+      const panel = document.getElementById("sc-modal-panel");
+      if (panel) {
+        panel.style.transform = "";
+        panel.classList.remove("is-dragging");
+      }
+    }
+    if (!options?.fromPopstate && !options?.skipHistoryBack && this._scorecardModalPushedHistory) {
+      this._scorecardModalPushedHistory = false;
+      this._scorecardBackPendingCount = (Number(this._scorecardBackPendingCount) || 0) + 1;
+      window.history?.back?.();
+      if (this._scorecardPopTimer) {
+        clearTimeout(this._scorecardPopTimer);
+        this._scorecardPopTimer = null;
+      }
+      this._scorecardPopTimer = setTimeout(() => {
+        this._scorecardBackPendingCount = 0;
+        this._scorecardPopTimer = null;
+      }, 1500);
+    } else if (options?.skipHistoryBack && this._scorecardModalPushedHistory) {
+      this._scorecardModalPushedHistory = false;
+      if (typeof window !== "undefined" && window.history?.replaceState && window.history.state?.__dglScorecardModal) {
+        const cleaned = { ...window.history.state };
+        delete cleaned.__dglScorecardModal;
+        window.history.replaceState(cleaned, "", window.location.href);
+      }
+    } else if (options?.fromPopstate) {
+      this._scorecardModalPushedHistory = false;
+    }
+  },
+
+  _bindScorecardModalSwipe() {
+    if (typeof document === "undefined" || this._scorecardSwipeBound) return;
+    const header = document.getElementById("sc-modal-header");
+    if (!header) return;
+    this._scorecardSwipeBound = true;
+
+    let startY = 0;
+    let startTime = 0;
+    let currentDeltaY = 0;
+    let tracking = false;
+
+    const resetDrag = () => {
+      tracking = false;
+      currentDeltaY = 0;
+      const panel = document.getElementById("sc-modal-panel");
+      if (panel) {
+        panel.classList.remove("is-dragging");
+        panel.style.transform = "";
+      }
+    };
+    this._resetScorecardSwipe = resetDrag;
+
+    header.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) {
+          resetDrag();
+          return;
+        }
+        const modalEl = document.getElementById("modal-scorecard");
+        if (!modalEl || modalEl.classList.contains("hidden")) {
+          return;
+        }
+        if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) {
+          resetDrag();
+          return;
+        }
+        startY = e.touches[0].clientY;
+        startTime = Date.now();
+        currentDeltaY = 0;
+        tracking = true;
+        const panel = document.getElementById("sc-modal-panel");
+        if (panel) panel.classList.add("is-dragging");
+      },
+      { passive: true }
+    );
+
+    header.addEventListener(
+      "touchmove",
+      (e) => {
+        const modalEl = document.getElementById("modal-scorecard");
+        const isVisible = Boolean(modalEl && !modalEl.classList.contains("hidden"));
+        if (!tracking || !e.touches || e.touches.length !== 1 || !isVisible) {
+          if (tracking && (!e.touches || e.touches.length !== 1 || !isVisible)) {
+            resetDrag();
+          }
+          return;
+        }
+        const deltaY = e.touches[0].clientY - startY;
+        const panel = document.getElementById("sc-modal-panel");
+        if (deltaY > 0) {
+          if (e.cancelable) e.preventDefault();
+          currentDeltaY = deltaY;
+          if (panel) panel.style.transform = `translateY(${deltaY}px)`;
+        } else {
+          currentDeltaY = 0;
+          if (panel) panel.style.transform = "";
+        }
+      },
+      { passive: false }
+    );
+
+    const onTouchEnd = (e) => {
+      if (!tracking) return;
+      const elapsed = Date.now() - startTime;
+      const shouldClose =
+        e.type === "touchend" && (currentDeltaY >= 70 || (currentDeltaY >= 40 && elapsed <= 250));
+      resetDrag();
+      if (shouldClose) {
+        this.closeScorecardModal();
+      }
+    };
+
+    header.addEventListener("touchend", onTouchEnd, { passive: true });
+    header.addEventListener("touchcancel", onTouchEnd, { passive: true });
   },
 
   openPinModal(target) {

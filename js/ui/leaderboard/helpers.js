@@ -447,7 +447,7 @@ export function renderGolfScoreCell(holeDetail) {
   }
   const score = holeDetail.rawGross;
   const capBadge = holeDetail.isCapped
-    ? `<span class="block text-[9px] font-extrabold text-amber-700 leading-none mt-0.5" title="Điểm thực tế: ${score} • Điểm sau trần: ${holeDetail.adjustedGross}">Trần ${holeDetail.adjustedGross}</span>`
+    ? `<span class="block text-[8px] sm:text-[9px] font-extrabold text-amber-700 leading-none mt-0.5 whitespace-nowrap" title="Điểm thực tế: ${score} • Điểm sau trần: ${holeDetail.adjustedGross}"><span class="sm:hidden">T${holeDetail.adjustedGross}</span><span class="hidden sm:inline">Trần ${holeDetail.adjustedGross}</span></span>`
     : "";
 
   let symbolEl = "";

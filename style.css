@@ -1371,6 +1371,26 @@ body.tv-mode #tv-banner-progress-bar {
   animation: modalFadeIn 0.18s ease-out;
 }
 
+.sc-modal-panel {
+  max-height: 85vh;
+  max-height: 85dvh;
+  transition: transform 0.18s ease-out;
+}
+
+@media (min-width: 640px) {
+  .sc-modal-panel {
+    max-height: 90vh;
+  }
+}
+
+.sc-modal-panel.is-dragging {
+  transition: none !important;
+}
+
+.sc-modal-mobile-footer {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
 @keyframes toastIn {
   from {
     opacity: 0;
@@ -1730,4 +1750,74 @@ body.caddie-landscape-open #toast {
     height: 26px;
     font-size: 14px;
   }
+}
+
+/* ==========================================================================
+   SCORECARD 9-HOLE RESPONSIVE TABLE & INLINE EXPAND HELPERS
+   ========================================================================== */
+@media (max-width: 639px) {
+  .sc-nine-table {
+    table-layout: fixed;
+    width: 100%;
+    min-width: 280px;
+  }
+
+  .sc-nine-table th.sc-col-label,
+  .sc-nine-table td.sc-col-label {
+    width: 34px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .sc-nine-table th.sc-col-hole,
+  .sc-nine-table td.sc-col-hole {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .sc-nine-table th.sc-col-sum,
+  .sc-nine-table td.sc-col-sum {
+    width: 31px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .sc-nine-table .golf-sym-eagle,
+  .sc-nine-table .golf-sym-birdie,
+  .sc-nine-table .golf-sym-par,
+  .sc-nine-table .golf-sym-bogey,
+  .sc-nine-table .golf-sym-double {
+    width: 20px;
+    height: 20px;
+    font-size: 10.5px;
+  }
+
+  .sc-nine-table .golf-sym-eagle {
+    border-width: 1.5px;
+    box-shadow: 0 0 0 1px #fff, 0 0 0 2px #f59e0b;
+  }
+
+  .sc-nine-table .golf-sym-double {
+    border-width: 1.5px;
+    box-shadow: 0 0 0 1px #fff, 0 0 0 2px #1e3a8a;
+  }
+}
+
+.stroke-expand-chevron {
+  transition: transform 0.16s ease;
+}
+
+.stroke-expand-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+body:not(.tv-mode) tr.stroke-row-expanded {
+  background-color: rgb(236 253 245 / 0.85);
+  box-shadow: inset 4px 0 0 #059669;
+}
+
+body.tv-mode .stroke-detail-row,
+body.tv-mode th.tv-hide,
+body.tv-mode td.tv-hide {
+  display: none !important;
 }

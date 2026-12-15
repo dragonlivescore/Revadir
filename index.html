@@ -635,18 +635,22 @@
        MODAL 2: CHI TIẾT SCORECARD 18 HỐ (GOLFER ĐẤU GẬY HOẶC TRẬN ĐỐI KHÁNG)
        ====================================================================== -->
   <div id="modal-scorecard" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeScorecardModal()">
-    <div class="modal-panel w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
-      <div class="bg-[#07111e] text-white px-5 sm:px-6 py-4 flex items-center justify-between gap-3 shrink-0">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2 flex-wrap">
-            <span id="sc-match-label" class="px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 text-xs font-extrabold">Scorecard</span>
-            <span id="sc-match-meta" class="text-xs text-slate-300 font-medium truncate"></span>
+    <div id="sc-modal-panel" class="modal-panel sc-modal-panel w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col">
+      <div id="sc-modal-header" class="bg-[#07111e] text-white px-4 sm:px-6 pt-2 pb-3 sm:py-4 shrink-0 touch-none select-none">
+        <div class="sm:hidden flex justify-center pb-2"><span class="w-10 h-1 rounded-full bg-white/30"></span></div>
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span id="sc-match-label" class="px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 text-xs font-extrabold">Scorecard</span>
+              <span id="sc-match-meta" class="text-xs text-slate-300 font-medium truncate"></span>
+            </div>
+            <h3 id="sc-match-title" class="text-sm sm:text-base font-extrabold text-white mt-1 leading-snug">Chi tiết 18 hố</h3>
           </div>
-          <h3 id="sc-match-title" class="text-sm sm:text-base font-extrabold text-white mt-1 leading-snug">Chi tiết 18 hố</h3>
+          <button type="button" onclick="App.closeScorecardModal()" aria-label="Đóng bảng điểm" class="px-3 h-9 sm:w-9 sm:px-0 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center gap-1.5 text-white text-xs font-extrabold shrink-0 transition"><span class="sm:hidden">Đóng</span><span aria-hidden="true">✕</span></button>
         </div>
-        <button onclick="App.closeScorecardModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition">✕</button>
       </div>
-      <div id="sc-modal-body" class="p-4 sm:p-6 overflow-y-auto space-y-4"></div>
+      <div id="sc-modal-body" class="p-3 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-3 sm:space-y-4"></div>
+      <div class="sm:hidden shrink-0 border-t border-slate-200 bg-white/95 backdrop-blur-sm px-3.5 pt-2.5 sc-modal-mobile-footer"><button type="button" onclick="App.closeScorecardModal()" class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition">← Quay lại Bảng Xếp Hạng</button></div>
     </div>
   </div>
 

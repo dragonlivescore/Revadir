@@ -4,8 +4,6 @@
 
 import { getCourseData } from "../../config/courses.js";
 import { MatchPlayEngine } from "../../engines/match-play-engine.js";
-import { StrokePlayEngine } from "../../engines/stroke-play-engine.js";
-import { DataService } from "../../services/data-service.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import {
   buildClubLogoMap,
@@ -19,9 +17,453 @@ import {
   formatDivisionDisplay,
   renderGolfScoreCell,
   renderPrizeBadgeHTML,
-  formatToParColorClass,
   getTeamShort
 } from "./helpers.js";
+
+/**
+ * Dựng bảng 9 hố (OUT hoặc IN) responsive cho cả Modal và Inline Expand.
+ */
+function buildNineCardTable(golfer, nineObj, isFront, fmtType, showOverSubRow, compact = false) {
+  const holes = nineObj.holes;
+  const holeDetails = golfer.holeDetails || {};
+  const sumColLabel = isFront ? "OUT" : "IN";
+  const subRowTitle =
+    fmtType === "stroke_stableford"
+      ? `<span class="sm:hidden">Stb</span><span class="hidden sm:inline">Điểm Stb</span>`
+      : showOverSubRow
+        ? "Over"
+        : `<span class="sm:hidden">Net</span><span class="hidden sm:inline">Net Hố</span>`;
+
+  let holeHeaders = "";
+  let parCells = "";
+  let grossCells = "";
+  let subCells = "";
+  let halfPlayed = 0;
+  let halfParPlayed = 0;
+  let halfSubMetric = 0;
+  let halfGross = 0;
+
+  holes.forEach((h) => {
+    const d = holeDetails[h.holeNumber];
+    const isStart = golfer.startHole === h.holeNumber;
+    const isNtp = h.par === 3;
+
+    holeHeaders += `
+      <th class="sc-col-hole py-1.5 sm:py-2 px-0.5 sm:px-1 text-center text-[10px] sm:text-[11px] font-extrabold border-r border-emerald-800/70 tabular-nums ${
+        isStart ? "bg-emerald-800 text-amber-200 ring-1 ring-inset ring-amber-400/70" : "bg-emerald-900 text-white"
+      }">
+        ${h.holeNumber}
+        ${
+          isStart
+            ? `<span class="block text-[8px] font-black text-amber-300 leading-none mt-0.5"><span class="sm:hidden">🚩</span><span class="hidden sm:inline">🚩XP</span></span>`
+            : isNtp
+              ? `<span class="block text-[8px] font-bold text-emerald-200/85 leading-none mt-0.5"><span class="sm:hidden">P3</span><span class="hidden sm:inline">Par3</span></span>`
+              : ""
+        }
+      </th>
+    `;
+    parCells += `<td class="sc-col-hole py-1 sm:py-1.5 px-0.5 sm:px-1 text-center text-[10px] sm:text-[11px] font-semibold text-slate-400 bg-slate-100/90 border-r border-slate-100 border-b-2 border-slate-300 tabular-nums">${h.par}</td>`;
+    grossCells += `<td class="sc-col-hole py-2 sm:py-2.5 px-0.5 sm:px-1 text-center bg-white border-r border-slate-100">${renderGolfScoreCell(d)}</td>`;
+
+    let subVal = `<span class="text-slate-300">-</span>`;
+    if (d && d.rawGross !== null) {
+      halfPlayed++;
+      halfParPlayed += h.par;
+      halfGross += d.rawGross;
+      if (fmtType === "stroke_stableford") {
+        const pts = Number(d.stablefordPoints) || 0;
+        halfSubMetric += pts;
+        subVal = `<span class="text-[10px] sm:text-[11px] ${getStablefordTextColorClass(pts)}">${pts}</span>`;
+      } else if (showOverSubRow) {
+        const diff = d.rawGross - h.par;
+        halfSubMetric += diff;
+        subVal = `<span class="text-[10px] sm:text-[11px] ${getOverTextColorClass(diff)}">${formatOverValue(diff)}</span>`;
+      } else {
+        const netHole = Number(d.netHoleScore) || 0;
+        const netDiff = netHole - h.par;
+        halfSubMetric += netHole;
+        subVal = `<span class="text-[10px] sm:text-[11px] ${getOverTextColorClass(netDiff)}">${netHole}</span>`;
+      }
+    }
+    subCells += `<td class="sc-col-hole py-1 sm:py-1.5 px-0.5 sm:px-1 text-center bg-emerald-50/60 border-t border-slate-200 border-r border-slate-100 tabular-nums">${subVal}</td>`;
+  });
+
+  let sumSubHtml = `<span class="text-slate-300">-</span>`;
+  if (halfPlayed > 0) {
+    if (showOverSubRow) {
+      sumSubHtml = `<span class="${getOverTextColorClass(halfSubMetric)}">${formatOverValue(halfSubMetric)}</span>`;
+    } else if (fmtType === "stroke_stableford") {
+      sumSubHtml = `<span class="text-emerald-900 font-black">${halfSubMetric}</span>`;
+    } else {
+      sumSubHtml = `<span class="${getOverTextColorClass(halfSubMetric - halfParPlayed)}">${halfSubMetric}</span>`;
+    }
+  }
+
+  const cardCls = compact
+    ? "rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs"
+    : "rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs";
+  const headerCls = compact
+    ? "px-2.5 sm:px-3 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between"
+    : "px-3 sm:px-3.5 py-1.5 sm:py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between";
+
+  return `
+    <div class="${cardCls}">
+      <div class="${headerCls}">
+        <span class="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-800">${escapeHtml(nineObj.label)}</span>
+        <span class="text-[10px] sm:text-[11px] font-bold text-slate-500">Par ${nineObj.par}</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="sc-nine-table w-full border-collapse">
+          <thead>
+            <tr>
+              <th class="sc-col-label py-1.5 sm:py-2 px-1.5 sm:px-2.5 text-left text-[10px] sm:text-[11px] font-extrabold text-emerald-100 bg-emerald-900 border-r border-emerald-800/80 sm:w-14">Hố</th>
+              ${holeHeaders}
+              <th class="sc-col-sum py-1.5 sm:py-2 px-1 sm:px-2 text-center text-[10px] sm:text-[11px] font-black text-amber-300 bg-emerald-950 border-l border-emerald-800 sm:w-11">${sumColLabel}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="sc-col-label py-1 sm:py-1.5 px-1.5 sm:px-2.5 text-[10px] sm:text-[11px] font-bold text-slate-400 bg-slate-100/90 border-r border-slate-200/80 border-b-2 border-slate-300">Par</td>
+              ${parCells}
+              <td class="sc-col-sum py-1 sm:py-1.5 px-1 sm:px-2 text-center text-[10px] sm:text-[11px] font-extrabold text-slate-500 bg-slate-200/70 border-l border-slate-300 border-b-2 border-slate-300 tabular-nums">${nineObj.par}</td>
+            </tr>
+            <tr>
+              <td class="sc-col-label py-2 sm:py-2.5 px-1.5 sm:px-2.5 text-[10px] sm:text-xs font-extrabold text-slate-800 bg-white border-r border-slate-100">Gross</td>
+              ${grossCells}
+              <td class="sc-col-sum py-2 sm:py-2.5 px-1 sm:px-2 text-center text-xs sm:text-sm font-black text-slate-900 bg-amber-50/70 border-l border-slate-200 tabular-nums">${halfPlayed > 0 ? halfGross : "-"}</td>
+            </tr>
+            <tr>
+              <td class="sc-col-label py-1 sm:py-1.5 px-1.5 sm:px-2.5 text-[10px] sm:text-[11px] font-extrabold text-emerald-900 bg-emerald-50/60 border-t border-slate-200 border-r border-slate-100 whitespace-nowrap">${subRowTitle}</td>
+              ${subCells}
+              <td class="sc-col-sum py-1 sm:py-1.5 px-1 sm:px-2 text-center text-[11px] sm:text-xs font-black bg-emerald-100/70 border-t border-slate-200 border-l border-slate-200 tabular-nums">${sumSubHtml}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function buildCompact3ColKpiHtml(ctx, visibilityCls = "", tight = false) {
+  const { golfer, course, isSys36Player, divDisplay, grossText, hdcCardMain, netShortLabel, netCardMain } = ctx;
+  const padCls = tight ? "p-1.5" : "p-2";
+  const wrapCls = visibilityCls ? `${visibilityCls} space-y-1.5` : "space-y-1.5";
+  return `
+    <div class="${wrapCls}">
+      <div class="grid grid-cols-3 gap-1.5 text-center">
+        <div class="rounded-xl ${padCls} bg-slate-900 text-white">
+          <div class="text-[9px] font-bold uppercase text-slate-400">GROSS</div>
+          <div class="text-base sm:text-lg font-black tabular-nums leading-tight mt-0.5">${grossText}</div>
+          <div class="text-[10px] font-bold text-amber-300 truncate">${escapeHtml(golfer.grossToParText)} • ${escapeHtml(golfer.thruLabel)}</div>
+        </div>
+        <div class="rounded-xl ${padCls} bg-white border border-slate-200">
+          <div class="text-[9px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC S36" : "HDC"}</div>
+          <div class="text-base sm:text-lg font-black text-slate-900 tabular-nums leading-tight mt-0.5">${escapeHtml(hdcCardMain)}</div>
+          <div class="text-[10px] font-semibold text-slate-500 truncate">${escapeHtml(divDisplay)} • ${escapeHtml(course.name)}</div>
+        </div>
+        <div class="rounded-xl ${padCls} bg-emerald-50 border border-emerald-200">
+          <div class="text-[9px] font-bold uppercase text-emerald-800">${netShortLabel}</div>
+          <div class="text-sm font-black text-emerald-950 tabular-nums leading-tight mt-1 truncate">${escapeHtml(netCardMain)}</div>
+          ${golfer.isGrossCapped ? `<div class="text-[9px] font-semibold text-emerald-700 truncate">Trần: ${golfer.adjustedGrossTotal}</div>` : ""}
+        </div>
+      </div>
+      ${
+        golfer.prizeBadge
+          ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200"><span class="text-[10px] font-bold uppercase text-amber-800">Danh hiệu</span>${renderPrizeBadgeHTML(golfer.prizeBadge)}</div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function buildMobileActionBarHtml(ctx) {
+  const { golfer, course, isSys36Player } = ctx;
+  const golferIdJs = escapeJsStr(golfer.id);
+  const metaParts = [
+    golfer.flightName ? escapeHtml(golfer.flightName) : "",
+    escapeHtml(course.name),
+    `XP Hố ${golfer.startHole}`,
+    golfer.vga ? `VGA ${escapeHtml(golfer.vga)}` : ""
+  ].filter(Boolean);
+
+  return `
+    <div class="flex items-center justify-between gap-2">
+      <div class="min-w-0 flex flex-wrap items-center gap-1 text-[10px] font-semibold text-slate-600">
+        <span class="truncate">${metaParts.join(" • ")}</span>
+        ${golfer.excluded ? `<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">OB</span>` : ""}
+        ${isSys36Player ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 text-[9px] font-extrabold tabular-nums">S36: ${golfer.sys36PointsTotal}đ</span>` : ""}
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="event.stopPropagation(); App.openGolferScorecard('${golferIdJs}')" class="px-2 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-extrabold text-slate-700 hover:bg-slate-50 active:scale-95 transition whitespace-nowrap">⤢ Chi tiết</button>
+        <button type="button" onclick="event.stopPropagation(); App.toggleGolferExpanded('${golferIdJs}')" class="px-2 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-extrabold hover:bg-emerald-800 active:scale-95 transition whitespace-nowrap">▴ Thu gọn</button>
+      </div>
+    </div>
+  `;
+}
+
+function buildInlineDesktopSummaryHtml(ctx) {
+  const {
+    golfer,
+    settings,
+    course,
+    clubInfo,
+    isSys36Player,
+    divDisplay,
+    grossText,
+    hdcCardMain,
+    netCardTitle,
+    netCardMain,
+    sym
+  } = ctx;
+
+  const metaItems = [
+    golfer.flightName ? `<span class="font-bold text-slate-700">${escapeHtml(golfer.flightName)}</span>` : "",
+    `<span>${escapeHtml(course.fullLabel)}</span>`,
+    `<span>Xuất phát Hố ${golfer.startHole}</span>`,
+    golfer.teeTime ? `<span>Tee ${escapeHtml(golfer.teeTime)}</span>` : "",
+    golfer.vga ? `<span>VGA: ${escapeHtml(golfer.vga)}</span>` : ""
+  ].filter(Boolean);
+
+  const badgeParts = [];
+  if (golfer.excluded) {
+    badgeParts.push(
+      `<span class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">${golfer.excludedByGuestPolicy ? "OB • Khách mời" : "OB • Không tính giải"}</span>`
+    );
+  }
+  if (settings?.guestConfig?.enabled && golfer.isGuest) {
+    badgeParts.push(`<span class="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">🎫 Khách mời</span>`);
+  } else if (clubInfo) {
+    badgeParts.push(
+      `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-bold">${renderClubLogoImgHTML(clubInfo, "w-3.5 h-3.5")}${escapeHtml(clubInfo.name)}</span>`
+    );
+  }
+
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900 text-white text-xs">
+          <span class="text-[10px] font-bold uppercase text-slate-400">Gross</span>
+          <strong class="text-sm font-black tabular-nums">${grossText}</strong>
+          <span class="text-[11px] font-bold text-amber-300">${escapeHtml(golfer.grossToParText)} (${escapeHtml(golfer.thruLabel)})</span>
+        </span>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs">
+          <span class="text-[10px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC S36" : "HDC"}</span>
+          <strong class="text-sm font-black tabular-nums">${escapeHtml(hdcCardMain)}</strong>
+          <span class="text-[11px] font-semibold text-slate-500">${escapeHtml(divDisplay)} • ${escapeHtml(course.name)}</span>
+        </span>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-100/80 border border-emerald-300 text-emerald-950 text-xs">
+          <span class="text-[10px] font-bold uppercase text-emerald-800">${netCardTitle}</span>
+          <strong class="text-sm font-black tabular-nums">${escapeHtml(netCardMain)}</strong>
+          ${golfer.isGrossCapped ? `<span class="text-[10px] font-semibold text-emerald-800">• Trần ${golfer.adjustedGrossTotal}</span>` : ""}
+        </span>
+        ${golfer.prizeBadge ? renderPrizeBadgeHTML(golfer.prizeBadge) : ""}
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-700">
+        <span class="inline-flex items-center gap-1"><span class="golf-sym-eagle !w-5 !h-5 !text-[10px]">E</span><span class="tabular-nums">${sym.eagle}</span></span>
+        <span class="inline-flex items-center gap-1"><span class="golf-sym-birdie !w-5 !h-5 !text-[10px]">B</span><span class="tabular-nums">${sym.birdie}</span></span>
+        <span class="inline-flex items-center gap-1"><span class="golf-sym-par !w-5 !h-5 !text-[10px]">P</span><span class="tabular-nums">${sym.par}</span></span>
+        <span class="inline-flex items-center gap-1"><span class="golf-sym-bogey !w-5 !h-5 !text-[10px]">+1</span><span class="tabular-nums">${sym.bogey}</span></span>
+        <span class="inline-flex items-center gap-1"><span class="golf-sym-double !w-5 !h-5 !text-[10px]">+2</span><span class="tabular-nums">${sym.double}</span></span>
+        ${isSys36Player ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 font-extrabold tabular-nums">S36: ${golfer.sys36PointsTotal}</span>` : ""}
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-medium text-slate-600">
+      ${metaItems.join('<span class="text-slate-300">•</span>')}
+      ${badgeParts.join("")}
+    </div>
+  `;
+}
+
+function buildTransparencyAlertsHtml(golfer) {
+  const transparencyAlerts = [];
+  if (golfer.isGrossCapped) {
+    transparencyAlerts.push(
+      `• <strong>Áp dụng Điểm Trần (Max Score Cap):</strong> Tổng Gross thực tế <strong>${golfer.rawGrossTotal} gậy</strong> → Gross điều chỉnh tính Net: <strong>${golfer.adjustedGrossTotal} gậy</strong> (${golfer.cappedHolesCount} hố chạm trần).`
+    );
+  }
+  if (golfer.isNetCut) {
+    transparencyAlerts.push(
+      `• <strong>Áp dụng Cắt Âm (${escapeHtml(golfer.divisionName)}):</strong> Điểm Net thực tế <strong>${golfer.rawNet}</strong> vượt mức cắt âm (${golfer.divisionNegCutLimit}) → Điểm Net xét bảng cá nhân chốt ở <strong>${golfer.officialNet}</strong> (không cắt âm khi xét giải Best Net).`
+    );
+  }
+  return transparencyAlerts.length > 0
+    ? `<div class="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 sm:p-3 text-[11px] sm:text-xs text-amber-950 space-y-1 leading-relaxed">${transparencyAlerts.join("<br/>")}</div>`
+    : "";
+}
+
+/**
+ * Tạo HTML phần thân bảng điểm 18 hố của Golfer dùng chung cho Modal và Inline Expand.
+ * @param {object} golfer
+ * @param {object} settings
+ * @param {{ variant?: "modal"|"inline-desktop"|"inline-mobile"|"inline-responsive", clubInfo?: object|null, useRawNet?: boolean }} [options]
+ */
+export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
+  if (!golfer) return "";
+
+  const variant = options.variant || "modal";
+  const safeSettings = settings || {};
+  const course = getCourseData(golfer.courseCombo);
+  const fmtType = safeSettings.formatType || "stroke_net";
+  const isSys36Player = fmtType === "stroke_sys36" || Boolean(golfer.useSystem36);
+  const showOverSubRow = fmtType === "stroke_sys36" || (Boolean(golfer.useSystem36) && fmtType !== "stroke_stableford");
+  const clubInfo =
+    options.clubInfo !== undefined
+      ? options.clubInfo
+      : resolveGolferClubInfo(golfer, buildClubLogoMap(safeSettings.clubs));
+
+  const isBestNetWinner = golfer.prizeBadge?.code === "BEST_NET" && fmtType !== "stroke_stableford";
+  const useRawNet = typeof options.useRawNet === "boolean" ? options.useRawNet : isBestNetWinner;
+
+  const netCardTitle =
+    fmtType === "stroke_stableford"
+      ? "ĐIỂM STABLEFORD"
+      : fmtType === "stroke_sys36"
+        ? "NET SYSTEM 36"
+        : useRawNet
+          ? "NET BEST NET"
+          : "NET XÉT GIẢI";
+  const netShortLabel =
+    fmtType === "stroke_stableford"
+      ? "STABLEFORD"
+      : fmtType === "stroke_sys36"
+        ? "NET S36"
+        : useRawNet
+          ? "BEST NET"
+          : "NET";
+
+  const netCardMain =
+    golfer.played === 0
+      ? "-"
+      : fmtType === "stroke_stableford"
+        ? `${golfer.stablefordTotal} đ`
+        : golfer.isFinished
+          ? useRawNet
+            ? `${golfer.rawNet} (${golfer.rawNetToParText || golfer.netToParText})`
+            : `${golfer.officialNet} (${golfer.netToParText})`
+          : `${useRawNet ? golfer.rawNetToParText || golfer.netToParText : golfer.netToParText}`;
+
+  const hdcCardMain = isSys36Player
+    ? golfer.isFinished
+      ? `${golfer.sys36Hdc}`
+      : "-"
+    : String(golfer.inputHdc);
+
+  const sym = golfer.symbolCounts || { eagle: 0, birdie: 0, par: 0, bogey: 0, double: 0 };
+  const ctx = {
+    golfer,
+    settings: safeSettings,
+    course,
+    clubInfo,
+    isSys36Player,
+    divDisplay: formatDivisionDisplay(golfer.divisionName),
+    grossText: golfer.played > 0 ? String(golfer.rawGrossTotal) : "-",
+    hdcCardMain,
+    netCardTitle,
+    netShortLabel,
+    netCardMain,
+    sym
+  };
+
+  const isCompactTable = variant !== "modal";
+  const front9 = buildNineCardTable(golfer, course.frontNine, true, fmtType, showOverSubRow, isCompactTable);
+  const back9 = buildNineCardTable(golfer, course.backNine, false, fmtType, showOverSubRow, isCompactTable);
+  const alertsHtml = buildTransparencyAlertsHtml(golfer);
+
+  if (variant === "inline-mobile") {
+    return `
+      <div class="bg-slate-200/70 border-l-4 border-emerald-600 border-t border-slate-300 border-b-2 border-b-slate-300 shadow-inner px-2.5 py-2.5 space-y-2">
+        ${buildMobileActionBarHtml(ctx)}
+        ${buildCompact3ColKpiHtml(ctx, "", true)}
+        ${alertsHtml}
+        <div class="space-y-2">${front9}${back9}</div>
+      </div>
+    `;
+  }
+
+  if (variant === "inline-desktop") {
+    return `
+      <div class="bg-slate-200/70 border-l-4 border-emerald-600 border-t border-slate-300 shadow-inner px-4 py-3 space-y-2.5">
+        <div class="flex items-center justify-between gap-2 pb-1 border-b border-slate-300/80">
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+            Bảng điểm 18 hố • ${escapeHtml(golfer.name)}
+          </span>
+          <span class="text-[11px] font-bold text-slate-600">${escapeHtml(course.fullLabel)}</span>
+        </div>
+        ${buildInlineDesktopSummaryHtml(ctx)}
+        ${alertsHtml}
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-2.5">${front9}${back9}</div>
+      </div>
+    `;
+  }
+
+  if (variant === "inline-responsive") {
+    return `
+      <div class="bg-slate-200/70 border-l-4 border-emerald-600 border-t border-slate-300 border-b-2 border-b-slate-300 shadow-inner px-2.5 sm:px-4 py-2.5 space-y-2">
+        <div class="md:hidden space-y-2">
+          ${buildMobileActionBarHtml(ctx)}
+          ${buildCompact3ColKpiHtml(ctx, "", true)}
+        </div>
+        <div class="hidden md:block space-y-2">
+          <div class="flex items-center justify-between gap-2 pb-1 border-b border-slate-300/80">
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+              Bảng điểm 18 hố • ${escapeHtml(golfer.name)}
+            </span>
+            <span class="text-[11px] font-bold text-slate-600">${escapeHtml(course.fullLabel)}</span>
+          </div>
+          ${buildInlineDesktopSummaryHtml(ctx)}
+        </div>
+        ${alertsHtml}
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-2.5">${front9}${back9}</div>
+      </div>
+    `;
+  }
+
+  // Default: "modal"
+  return `
+    ${buildCompact3ColKpiHtml(ctx, "sm:hidden", false)}
+    <div class="hidden sm:grid sm:grid-cols-4 gap-2.5 text-center">
+      <div class="rounded-2xl p-3 bg-slate-900 text-white">
+        <div class="text-[10px] font-bold uppercase text-slate-400">GROSS THỰC TẾ</div>
+        <div class="text-2xl font-black tabular-nums mt-0.5">${ctx.grossText}</div>
+        <div class="text-xs font-bold text-amber-300">${escapeHtml(golfer.grossToParText)} (${escapeHtml(golfer.thruLabel)})</div>
+      </div>
+      <div class="rounded-2xl p-3 bg-slate-50 border border-slate-200">
+        <div class="text-[10px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC SYSTEM 36" : "COURSE HDC"}</div>
+        <div class="text-xl font-black text-slate-900 tabular-nums mt-1">${escapeHtml(hdcCardMain)}</div>
+        <div class="text-[11px] font-semibold text-slate-500">${escapeHtml(ctx.divDisplay)} • ${escapeHtml(course.name)}</div>
+      </div>
+      <div class="rounded-2xl p-3 bg-emerald-50 border border-emerald-200">
+        <div class="text-[10px] font-bold uppercase text-emerald-800">${netCardTitle}</div>
+        <div class="text-xl font-black text-emerald-950 tabular-nums mt-1">${escapeHtml(netCardMain)}</div>
+        ${golfer.isGrossCapped ? `<div class="text-[11px] font-semibold text-emerald-700 mt-0.5">Gross trần: ${golfer.adjustedGrossTotal}</div>` : ""}
+      </div>
+      <div class="rounded-2xl p-3 bg-amber-50 border border-amber-200 flex flex-col items-center justify-center">
+        <div class="text-[10px] font-bold uppercase text-amber-800 mb-1">DANH HIỆU</div>
+        ${renderPrizeBadgeHTML(golfer.prizeBadge)}
+      </div>
+    </div>
+
+    ${alertsHtml}
+
+    <div class="grid grid-cols-5 sm:flex sm:flex-wrap items-center sm:justify-between gap-1 sm:gap-2 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-slate-50 border border-slate-200 text-[11px] sm:text-xs font-bold">
+      <span class="inline-flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5"><span class="golf-sym-eagle !w-5 !h-5 !text-[10px]">E</span><span class="hidden sm:inline">Eagle-:</span> <span class="tabular-nums">${sym.eagle}</span></span>
+      <span class="inline-flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5"><span class="golf-sym-birdie !w-5 !h-5 !text-[10px]">B</span><span class="hidden sm:inline">Birdie:</span> <span class="tabular-nums">${sym.birdie}</span></span>
+      <span class="inline-flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5"><span class="golf-sym-par !w-5 !h-5 !text-[10px]">P</span><span class="hidden sm:inline">Par:</span> <span class="tabular-nums">${sym.par}</span></span>
+      <span class="inline-flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5"><span class="golf-sym-bogey !w-5 !h-5 !text-[10px]">+1</span><span class="hidden sm:inline">Bogey:</span> <span class="tabular-nums">${sym.bogey}</span></span>
+      <span class="inline-flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5"><span class="golf-sym-double !w-5 !h-5 !text-[10px]">+2</span><span class="hidden sm:inline">Double+:</span> <span class="tabular-nums">${sym.double}</span></span>
+      ${
+        isSys36Player
+          ? `<span class="col-span-5 sm:col-span-1 inline-flex items-center justify-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 font-extrabold tabular-nums">Điểm S36: ${golfer.sys36PointsTotal}</span>`
+          : ""
+      }
+    </div>
+
+    ${front9}
+    ${back9}
+  `;
+}
 
 export const scorecardModalMixin = {
   renderGolferScorecardModal(app, golferId) {
@@ -35,9 +477,6 @@ export const scorecardModalMixin = {
     if (!golfer) return false;
 
     const course = getCourseData(golfer.courseCombo);
-    const fmtType = settings.formatType || "stroke_net";
-    const isSys36Player = fmtType === "stroke_sys36" || Boolean(golfer.useSystem36);
-    const showOverSubRow = fmtType === "stroke_sys36" || (Boolean(golfer.useSystem36) && fmtType !== "stroke_stableford");
     const clubMap = buildClubLogoMap(settings.clubs);
     const clubInfo = resolveGolferClubInfo(golfer, clubMap);
 
@@ -69,206 +508,17 @@ export const scorecardModalMixin = {
       </span>`
     );
 
-    // Cố định thứ tự 2 bảng 9 hố theo đúng cấu trúc cụm sân (course.frontNine ở trên, course.backNine ở dưới)
-    // bất kể Golfer xuất phát Shotgun ở hố nào; ẩn hoàn toàn dòng SI (Stroke Index).
-    const buildNineCardTable = (nineObj, isFront) => {
-      const holes = nineObj.holes;
-      const sumColLabel = isFront ? "OUT" : "IN";
-      const subRowTitle =
-        fmtType === "stroke_stableford"
-          ? "Điểm Stb"
-          : showOverSubRow
-            ? "Over"
-            : "Net Hố";
-
-      let holeHeaders = "";
-      let parCells = "";
-      let grossCells = "";
-      let subCells = "";
-      let halfPlayed = 0;
-      let halfParPlayed = 0;
-      let halfGross = 0;
-      let halfSubMetric = 0;
-
-      holes.forEach((h) => {
-        const d = golfer.holeDetails[h.holeNumber];
-        const isStart = golfer.startHole === h.holeNumber;
-        const isNtp = h.par === 3;
-
-        holeHeaders += `
-          <th class="py-2 px-1 text-center text-[11px] font-extrabold border-r border-emerald-800/70 tabular-nums ${
-            isStart ? "bg-emerald-800 text-amber-200 ring-1 ring-inset ring-amber-400/70" : "bg-emerald-900 text-white"
-          }">
-            ${h.holeNumber}
-            ${
-              isStart
-                ? `<span class="block text-[8px] font-black text-amber-300 leading-none mt-0.5">🚩XP</span>`
-                : isNtp
-                  ? `<span class="block text-[8px] font-bold text-emerald-200/85 leading-none mt-0.5">Par3</span>`
-                  : ""
-            }
-          </th>
-        `;
-        parCells += `<td class="py-1.5 px-1 text-center text-[11px] font-semibold text-slate-400 bg-slate-100/90 border-r border-slate-100 border-b-2 border-slate-300 tabular-nums">${h.par}</td>`;
-        grossCells += `<td class="py-2.5 px-1 text-center bg-white border-r border-slate-100">${renderGolfScoreCell(d)}</td>`;
-
-        let subVal = `<span class="text-slate-300">-</span>`;
-        if (d && d.rawGross !== null) {
-          halfPlayed++;
-          halfParPlayed += h.par;
-          halfGross += d.rawGross;
-          if (fmtType === "stroke_stableford") {
-            const pts = Number(d.stablefordPoints) || 0;
-            halfSubMetric += pts;
-            subVal = `<span class="text-[11px] ${getStablefordTextColorClass(pts)}">${pts}</span>`;
-          } else if (showOverSubRow) {
-            const diff = d.rawGross - h.par;
-            halfSubMetric += diff;
-            subVal = `<span class="text-[11px] ${getOverTextColorClass(diff)}">${formatOverValue(diff)}</span>`;
-          } else {
-            const netHole = Number(d.netHoleScore) || 0;
-            const netDiff = netHole - h.par;
-            halfSubMetric += netHole;
-            subVal = `<span class="text-[11px] ${getOverTextColorClass(netDiff)}">${netHole}</span>`;
-          }
-        }
-        subCells += `<td class="py-1.5 px-1 text-center bg-emerald-50/60 border-t border-slate-200 border-r border-slate-100 tabular-nums">${subVal}</td>`;
-      });
-
-      let sumSubHtml = `<span class="text-slate-300">-</span>`;
-      if (halfPlayed > 0) {
-        if (showOverSubRow) {
-          sumSubHtml = `<span class="${getOverTextColorClass(halfSubMetric)}">${formatOverValue(halfSubMetric)}</span>`;
-        } else if (fmtType === "stroke_stableford") {
-          sumSubHtml = `<span class="text-emerald-900 font-black">${halfSubMetric}</span>`;
-        } else {
-          sumSubHtml = `<span class="${getOverTextColorClass(halfSubMetric - halfParPlayed)}">${halfSubMetric}</span>`;
-        }
-      }
-
-      return `
-        <div class="rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div class="px-3.5 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
-            <span class="text-xs font-extrabold uppercase tracking-wider text-slate-800">${escapeHtml(nineObj.label)}</span>
-            <span class="text-[11px] font-bold text-slate-500">Par ${nineObj.par}</span>
-          </div>
-          <div class="overflow-x-auto">
-            <table class="w-full min-w-[420px] border-collapse">
-              <thead>
-                <tr>
-                  <th class="py-2 px-2.5 text-left text-[11px] font-extrabold text-emerald-100 bg-emerald-900 border-r border-emerald-800/80 w-16">Hố</th>
-                  ${holeHeaders}
-                  <th class="py-2 px-2 text-center text-[11px] font-black text-amber-300 bg-emerald-950 border-l border-emerald-800 w-12">${sumColLabel}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td class="py-1.5 px-2.5 text-[11px] font-bold text-slate-400 bg-slate-100/90 border-r border-slate-200/80 border-b-2 border-slate-300">Par</td>
-                  ${parCells}
-                  <td class="py-1.5 px-2 text-center text-[11px] font-extrabold text-slate-500 bg-slate-200/70 border-l border-slate-300 border-b-2 border-slate-300 tabular-nums">${nineObj.par}</td>
-                </tr>
-                <tr>
-                  <td class="py-2.5 px-2.5 text-xs font-extrabold text-slate-800 bg-white border-r border-slate-100">Gross</td>
-                  ${grossCells}
-                  <td class="py-2.5 px-2 text-center text-sm font-black text-slate-900 bg-amber-50/70 border-l border-slate-200 tabular-nums">${halfPlayed > 0 ? halfGross : "-"}</td>
-                </tr>
-                <tr>
-                  <td class="py-1.5 px-2.5 text-[11px] font-extrabold text-emerald-900 bg-emerald-50/60 border-t border-slate-200 border-r border-slate-100 whitespace-nowrap">${subRowTitle}</td>
-                  ${subCells}
-                  <td class="py-1.5 px-2 text-center text-xs font-black bg-emerald-100/70 border-t border-slate-200 border-l border-slate-200 tabular-nums">${sumSubHtml}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      `;
-    };
-
-    const transparencyAlerts = [];
-    if (golfer.isGrossCapped) {
-      transparencyAlerts.push(
-        `• <strong>Áp dụng Điểm Trần (Max Score Cap):</strong> Tổng Gross thực tế <strong>${golfer.rawGrossTotal} gậy</strong> → Gross điều chỉnh tính Net: <strong>${golfer.adjustedGrossTotal} gậy</strong> (${golfer.cappedHolesCount} hố chạm trần).`
-      );
-    }
-    if (golfer.isNetCut) {
-      transparencyAlerts.push(
-        `• <strong>Áp dụng Cắt Âm (${escapeHtml(golfer.divisionName)}):</strong> Điểm Net thực tế <strong>${golfer.rawNet}</strong> vượt mức cắt âm (${golfer.divisionNegCutLimit}) → Điểm Net xét bảng cá nhân chốt ở <strong>${golfer.officialNet}</strong> (không cắt âm khi xét giải Best Net).`
-      );
-    }
-
-    const isBestNetWinner = golfer.prizeBadge?.code === "BEST_NET" && fmtType !== "stroke_stableford";
-    const netCardTitle =
-      fmtType === "stroke_stableford"
-        ? "ĐIỂM STABLEFORD"
-        : fmtType === "stroke_sys36"
-          ? "NET SYSTEM 36"
-          : isBestNetWinner
-            ? "NET BEST NET"
-            : "NET XÉT GIẢI";
-    const netCardMain =
-      golfer.played === 0
-        ? "-"
-        : fmtType === "stroke_stableford"
-          ? `${golfer.stablefordTotal} đ`
-          : golfer.isFinished
-            ? isBestNetWinner
-              ? `${golfer.rawNet} (${golfer.rawNetToParText || golfer.netToParText})`
-              : `${golfer.officialNet} (${golfer.netToParText})`
-            : `${golfer.netToParText}`;
-
-    const hdcCardMain = isSys36Player
-      ? golfer.isFinished
-        ? `${golfer.sys36Hdc}`
-        : "-"
-      : String(golfer.inputHdc);
+    const hasTabState = Boolean(app?.state?.strokeDivisionTab);
+    const isIndividualTable = app?.state?.strokeCompetitionTab !== "team" && app?.state?.strokeDisplayMode !== "flights";
+    const modalUseRawNet =
+      hasTabState && isIndividualTable
+        ? (app.state.strokeDivisionTab === "gross" || app.state.strokeDivisionTab === "net_all") &&
+          settings.formatType !== "stroke_stableford"
+        : undefined;
 
     setElHtml(
       "sc-modal-body",
-      `
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-        <div class="rounded-2xl p-3 bg-slate-900 text-white">
-          <div class="text-[10px] font-bold uppercase text-slate-400">GROSS THỰC TẾ</div>
-          <div class="text-2xl font-black tabular-nums mt-0.5">${golfer.played > 0 ? golfer.rawGrossTotal : "-"}</div>
-          <div class="text-xs font-bold text-amber-300">${escapeHtml(golfer.grossToParText)} (${escapeHtml(golfer.thruLabel)})</div>
-        </div>
-        <div class="rounded-2xl p-3 bg-slate-50 border border-slate-200">
-          <div class="text-[10px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC SYSTEM 36" : "COURSE HDC"}</div>
-          <div class="text-xl font-black text-slate-900 tabular-nums mt-1">${escapeHtml(hdcCardMain)}</div>
-          <div class="text-[11px] font-semibold text-slate-500">${escapeHtml(formatDivisionDisplay(golfer.divisionName))} • ${escapeHtml(course.name)}</div>
-        </div>
-        <div class="rounded-2xl p-3 bg-emerald-50 border border-emerald-200">
-          <div class="text-[10px] font-bold uppercase text-emerald-800">${netCardTitle}</div>
-          <div class="text-xl font-black text-emerald-950 tabular-nums mt-1">${escapeHtml(netCardMain)}</div>
-          ${golfer.isGrossCapped ? `<div class="text-[11px] font-semibold text-emerald-700 mt-0.5">Gross trần: ${golfer.adjustedGrossTotal}</div>` : ""}
-        </div>
-        <div class="rounded-2xl p-3 bg-amber-50 border border-amber-200 flex flex-col items-center justify-center">
-          <div class="text-[10px] font-bold uppercase text-amber-800 mb-1">DANH HIỆU</div>
-          ${renderPrizeBadgeHTML(golfer.prizeBadge)}
-        </div>
-      </div>
-
-      ${
-        transparencyAlerts.length > 0
-          ? `<div class="rounded-xl bg-amber-50 border border-amber-300 p-3 text-xs text-amber-950 space-y-1 leading-relaxed">${transparencyAlerts.join("<br/>")}</div>`
-          : ""
-      }
-
-      <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold">
-        <span class="inline-flex items-center gap-1.5"><span class="golf-sym-eagle !w-5 !h-5 !text-[10px]">E</span> Eagle-: ${golfer.symbolCounts.eagle}</span>
-        <span class="inline-flex items-center gap-1.5"><span class="golf-sym-birdie !w-5 !h-5 !text-[10px]">B</span> Birdie: ${golfer.symbolCounts.birdie}</span>
-        <span class="inline-flex items-center gap-1.5"><span class="golf-sym-par !w-5 !h-5 !text-[10px]">P</span> Par: ${golfer.symbolCounts.par}</span>
-        <span class="inline-flex items-center gap-1.5"><span class="golf-sym-bogey !w-5 !h-5 !text-[10px]">+1</span> Bogey: ${golfer.symbolCounts.bogey}</span>
-        <span class="inline-flex items-center gap-1.5"><span class="golf-sym-double !w-5 !h-5 !text-[10px]">+2</span> Double+: ${golfer.symbolCounts.double}</span>
-        ${
-          isSys36Player
-            ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 font-extrabold tabular-nums">Điểm S36: ${golfer.sys36PointsTotal}</span>`
-            : ""
-        }
-      </div>
-
-      ${buildNineCardTable(course.frontNine, true)}
-      ${buildNineCardTable(course.backNine, false)}
-    `
+      buildGolferScorecardBodyHTML(golfer, settings, { variant: "modal", clubInfo, useRawNet: modalUseRawNet })
     );
     return true;
   },
@@ -363,29 +613,29 @@ export const scorecardModalMixin = {
 
       return `
         <div class="rounded-2xl border border-slate-200 overflow-hidden">
-          <div class="px-3.5 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+          <div class="px-3 sm:px-3.5 py-1.5 sm:py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
             <span class="text-xs font-extrabold uppercase tracking-wider text-slate-700">${escapeHtml(title)}</span>
             <span class="text-[11px] text-slate-500 font-medium">${escapeHtml(rangeLabel)}</span>
           </div>
           <div class="overflow-x-auto">
-            <table class="w-full min-w-[390px] border-collapse">
+            <table class="w-full min-w-[340px] sm:min-w-[390px] border-collapse">
               <thead>
                 <tr>
-                  <th class="py-2 px-2.5 text-left text-[11px] font-bold text-slate-500 bg-slate-50 border-b border-slate-200 w-16">Hố</th>
+                  <th class="py-2 px-2 sm:px-2.5 text-left text-[11px] font-bold text-slate-500 bg-slate-50 border-b border-slate-200 w-14 sm:w-16">Hố</th>
                   ${headerCells}
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td class="py-1 px-2.5 text-left text-[10px] font-semibold text-slate-400 border-b border-slate-100">Par•SI</td>
+                  <td class="py-1 px-2 sm:px-2.5 text-left text-[10px] font-semibold text-slate-400 border-b border-slate-100">Par•SI</td>
                   ${parSiCells}
                 </tr>
                 <tr>
-                  <td class="py-2.5 px-2.5 text-left text-[11px] font-bold text-slate-600 border-b border-slate-100">Kết quả</td>
+                  <td class="py-2.5 px-2 sm:px-2.5 text-left text-[11px] font-bold text-slate-600 border-b border-slate-100">Kết quả</td>
                   ${resultCells}
                 </tr>
                 <tr>
-                  <td class="py-1.5 px-2.5 text-left text-[11px] font-semibold text-slate-500 bg-slate-50/70">Tỷ số</td>
+                  <td class="py-1.5 px-2 sm:px-2.5 text-left text-[11px] font-semibold text-slate-500 bg-slate-50/70">Tỷ số</td>
                   ${runningCells}
                 </tr>
               </tbody>
@@ -401,7 +651,7 @@ export const scorecardModalMixin = {
     setElHtml(
       "sc-modal-body",
       `
-      <div class="rounded-2xl border p-4 ${bannerBg}">
+      <div class="rounded-2xl border p-3 sm:p-4 ${bannerBg}">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div class="text-xs font-bold uppercase tracking-wider opacity-85">
@@ -418,21 +668,21 @@ export const scorecardModalMixin = {
         </div>
       </div>
 
-      <div class="grid grid-cols-3 gap-2.5 text-center">
-        <div class="rounded-2xl p-3 bg-orange-50/70 border border-orange-200">
+      <div class="grid grid-cols-3 gap-1.5 sm:gap-2.5 text-center">
+        <div class="rounded-2xl p-2 sm:p-3 bg-orange-50/70 border border-orange-200">
           <div class="text-[11px] font-black uppercase text-orange-700">${escapeHtml(shortA)}</div>
           <div class="text-xs font-bold text-slate-800 mt-0.5 leading-snug">${escapeHtml(namesA)}</div>
           <div class="text-xl font-black text-team-a tabular-nums mt-1">${s.winsA} <span class="text-[11px] font-semibold text-slate-500">hố thắng</span></div>
           <div class="text-[10px] font-bold text-slate-500">Tổng HDC: ${s.totalHdcA}</div>
         </div>
 
-        <div class="rounded-2xl p-3 bg-slate-50 border border-slate-200 flex flex-col justify-center">
+        <div class="rounded-2xl p-2 sm:p-3 bg-slate-50 border border-slate-200 flex flex-col justify-center">
           <div class="text-[11px] font-bold text-slate-500 uppercase">HÒA HỐ (TIED)</div>
           <div class="text-2xl font-black text-amber-600 tabular-nums mt-0.5">${s.halved}</div>
           <div class="text-[11px] text-slate-500 font-semibold mt-1">Còn lại: ${s.remaining} hố</div>
         </div>
 
-        <div class="rounded-2xl p-3 bg-blue-50/70 border border-blue-200">
+        <div class="rounded-2xl p-2 sm:p-3 bg-blue-50/70 border border-blue-200">
           <div class="text-[11px] font-black uppercase text-blue-900">${escapeHtml(shortB)}</div>
           <div class="text-xs font-bold text-slate-800 mt-0.5 leading-snug">${escapeHtml(namesB)}</div>
           <div class="text-xl font-black text-blue-900 tabular-nums mt-1">${s.winsB} <span class="text-[11px] font-semibold text-slate-500">hố thắng</span></div>

@@ -630,6 +630,10 @@ export const tvModeMixin = {
       this.state.strokeCourseFilter = "all";
       this.state.strokeSearchQuery = "";
       this.state.strokeDisplayMode = "table";
+      this.closeScorecardModal?.();
+      if (this.state.expandedGolferIds instanceof Set) {
+        this.state.expandedGolferIds.clear();
+      }
 
       this._applyTvScale();
       this._renderTvChrome();

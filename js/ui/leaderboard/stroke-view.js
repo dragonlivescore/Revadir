@@ -50,6 +50,7 @@ import {
   patchKeyedSlots,
   patchKeyedList
 } from "./keyed-patcher.js";
+import { buildGolferScorecardBodyHTML } from "./scorecard-modal.js";
 
 function findSlotElement(root, slotKey) {
   if (!root) return null;
@@ -103,10 +104,49 @@ function getStrokeEvalRevToken(ev, app) {
   return revKey ? `${id}:${revKey}` : String(id);
 }
 
+function buildGolferDetailVersion(g, settings, clubMap, rowViewOpts) {
+  const clubInfo = resolveGolferClubInfo(g, clubMap);
+  const pb = g.prizeBadge;
+  const details = g.holeDetails || {};
+  let holesSig = "";
+  for (let h = 1; h <= 18; h++) {
+    const d = details[h] || details[String(h)];
+    if (!d) {
+      holesSig += ";";
+    } else {
+      holesSig += `${d.rawGross ?? ""}:${d.adjustedGross ?? ""}:${d.netHoleScore ?? ""}:${d.stablefordPoints ?? ""}:${d.isCapped ? 1 : 0};`;
+    }
+  }
+  return (
+    `${g.id}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.adjustedGrossTotal ?? ""}|` +
+    `${g.cappedHolesCount ?? ""}|${g.rawNet ?? ""}|${g.officialNet ?? ""}|${g.stablefordTotal ?? ""}|` +
+    `${g.inputHdc ?? ""}|${g.useSystem36 ? 1 : 0}|${g.isGuest ? 1 : 0}|` +
+    `${g.sys36Hdc ?? ""}|${g.sys36PointsTotal ?? ""}|${g.divisionNegCutLimit ?? ""}|` +
+    `${g.isGrossCapped ? 1 : 0}|${g.isNetCut ? 1 : 0}|${g.excluded ? 1 : 0}|` +
+    `${g.excludedByGuestPolicy ? 1 : 0}|${g.vga ?? ""}|` +
+    `${pb?.code ?? ""}|${pb?.label ?? ""}|${pb?.tier ?? ""}|${pb?.isOfficial ? 1 : 0}|` +
+    `${g.startHole ?? ""}|${g.teeTime ?? ""}|${g.thruLabel ?? ""}|${g.courseCombo ?? ""}|` +
+    `${g.flightName ?? ""}|${g.divisionName ?? ""}|` +
+    `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|` +
+    `${rowViewOpts?.useRawNet ? 1 : 0}|${rowViewOpts?.hideDivision ? 1 : 0}|` +
+    `${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|H:${holesSig}`
+  );
+}
+
+function invokeToggleExpand(app, golferId) {
+  const targetApp = typeof window !== "undefined" && window.App ? window.App : app;
+  if (typeof targetApp?.toggleGolferExpanded === "function") {
+    targetApp.toggleGolferExpanded(golferId);
+  } else {
+    targetApp?.openGolferScorecard?.(golferId);
+  }
+}
+
 function buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, rowViewOpts, isFlashed) {
   const clubInfo = resolveGolferClubInfo(g, clubMap);
   const rankDelta = app?.state?.tvMode ? Number(app.state.tvRankDeltaMap?.[g.id] || 0) : 0;
   const isHighlighted = Boolean(app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id);
+  const isExpanded = Boolean(rowViewOpts?.expandedSet?.has(g.id));
   const pb = g.prizeBadge;
   return (
     `${g.rank ?? ""}|${g.name ?? ""}|${g.vga ?? ""}|${g.divisionId ?? ""}|${g.divisionName ?? ""}|` +
@@ -117,11 +157,11 @@ function buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, r
     `${g.rawNet ?? ""}|${g.rawNetToPar ?? ""}|${g.rawNetToParText ?? ""}|` +
     `${g.officialNet ?? ""}|${g.officialNetToPar ?? ""}|${g.netToParText ?? ""}|${g.isNetCut ? 1 : 0}|` +
     `${g.stablefordTotal ?? ""}|${g.isGuest ? 1 : 0}|${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|` +
-    `${pb?.code ?? ""}|${pb?.label ?? ""}|${pb?.isOfficial ? 1 : 0}|` +
+    `${pb?.code ?? ""}|${pb?.label ?? ""}|${pb?.tier ?? ""}|${pb?.isOfficial ? 1 : 0}|` +
     `${isFlashed ? 1 : 0}|${isHighlighted ? 1 : 0}|${rankDelta}|` +
     `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|${isMultiCourse ? 1 : 0}|` +
     `${rowViewOpts?.hideDivision ? 1 : 0}|${rowViewOpts?.sortCol ?? ""}|${rowViewOpts?.useRawNet ? 1 : 0}|` +
-    `${app?.state?.tvMode ? 1 : 0}`
+    `${app?.state?.tvMode ? 1 : 0}|${isExpanded ? 1 : 0}`
   );
 }
 
@@ -148,13 +188,14 @@ function buildStrokeFlightCardVersion(fl, settings, clubMap) {
   return ver;
 }
 
-function buildExcludedGolferVersion(g, isMultiCourse, clubMap) {
+function buildExcludedGolferVersion(g, isMultiCourse, clubMap, settings, isExpanded = false) {
   const clubInfo = resolveGolferClubInfo(g, clubMap);
-  return (
+  const base =
     `${g.id}|${g.name ?? ""}|${g.excludedByGuestPolicy ? 1 : 0}|${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|` +
     `${g.flightName ?? ""}|${g.divisionName ?? ""}|${g.effectiveHdc ?? ""}|${g.courseCombo ?? ""}|` +
-    `${isMultiCourse ? 1 : 0}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.grossToParText ?? ""}|${g.thruLabel ?? ""}`
-  );
+    `${isMultiCourse ? 1 : 0}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.grossToParText ?? ""}|${g.thruLabel ?? ""}|${isExpanded ? 1 : 0}`;
+  if (!isExpanded) return base;
+  return `${base}|D:${buildGolferDetailVersion(g, settings, clubMap, { useRawNet: false, hideDivision: false })}`;
 }
 
 export const strokeViewMixin = {
@@ -837,6 +878,9 @@ export const strokeViewMixin = {
           : "Net";
     const mobileNetColHeader = settings.formatType === "stroke_stableford" ? "Điểm" : "Net";
 
+    const expandedSet =
+      !app?.state?.tvMode && app?.state?.expandedGolferIds instanceof Set ? app.state.expandedGolferIds : null;
+
     const needsTableShell = getShellMode(bodyEl) !== "stroke_table" || forceFullRender;
     if (needsTableShell) {
       const prevScrollEl = bodyEl.querySelector?.(".stroke-desktop-table");
@@ -849,7 +893,10 @@ export const strokeViewMixin = {
               <h3 data-slot-key="section-title" class="text-sm sm:text-base font-extrabold text-slate-900 tv-section-title leading-snug"></h3>
               <p data-slot-key="section-hint" class="text-[11px] text-slate-500 tv-subtext mt-0.5 leading-snug"></p>
             </div>
-            <span data-slot-key="golfer-count" class="px-2.5 py-1 rounded-full text-xs font-extrabold bg-slate-200 text-slate-800 tv-pill-bg shrink-0"></span>
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" data-slot-key="collapse-all-btn" onclick="App.collapseAllExpandedGolfers()" class="hidden tv-hide px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-200 transition shrink-0"></button>
+              <span data-slot-key="golfer-count" class="px-2.5 py-1 rounded-full text-xs font-extrabold bg-slate-200 text-slate-800 tv-pill-bg shrink-0"></span>
+            </div>
           </div>
 
           <!-- Mobile-first (< 768px): Danh sách thẻ gọn 100% chiều ngang, không cuộn ngang -->
@@ -865,7 +912,7 @@ export const strokeViewMixin = {
             <div data-slot-key="mobile-rows" class="divide-y divide-slate-100"></div>
           </div>
 
-          <!-- Desktop / Tablet / TV Mode (>= 768px hoặc body.tv-mode): Bảng 9 cột đầy đủ -->
+          <!-- Desktop / Tablet / TV Mode (>= 768px hoặc body.tv-mode): Bảng 10 cột đầy đủ -->
           <div class="stroke-desktop-table hidden md:block overflow-x-auto rounded-b-2xl">
             <table class="w-full text-left border-collapse min-w-[760px]">
               <thead>
@@ -879,6 +926,7 @@ export const strokeViewMixin = {
                   <th data-slot-key="hdc-col-header" class="tv-col-hdc tv-hide py-3 px-2.5 text-center"></th>
                   <th data-slot-key="net-col-header" class="tv-col-net py-3 px-3 text-center"></th>
                   <th class="tv-col-prize py-3 px-3 text-right">Danh hiệu dự kiến</th>
+                  <th class="tv-hide py-3 px-2.5 text-right w-[96px]">Chi tiết</th>
                 </tr>
               </thead>
               <tbody data-slot-key="desktop-tbody" class="divide-y divide-slate-100 tv-divider text-xs sm:text-sm"></tbody>
@@ -898,7 +946,7 @@ export const strokeViewMixin = {
     patchTextIfChanged(findSlotElement(bodyEl, "section-title"), sectionTitle);
     patchHtmlIfChanged(
       findSlotElement(bodyEl, "section-hint"),
-      `<span class="hidden sm:inline">${escapeHtml(subRuleHint)} • </span>Bấm vào tên Golfer để xem Scorecard 18 hố.`
+      `<span class="hidden sm:inline">${escapeHtml(subRuleHint)} • </span>Bấm vào dòng Golfer để xổ bảng 18 hố so sánh.`
     );
     patchTextIfChanged(findSlotElement(bodyEl, "golfer-count"), `${filteredGolfers.length} Golfer`);
     patchTextIfChanged(findSlotElement(bodyEl, "mobile-net-header"), mobileNetColHeader);
@@ -910,7 +958,7 @@ export const strokeViewMixin = {
     const sortCol = activeTab === "gross" ? "gross" : "net";
     // Cắt âm chỉ áp dụng và hiển thị ở tab bảng cá nhân; Best Gross & Best Net hiển thị Net thực tế không cắt âm
     const useRawNet = !isDivisionTab && settings.formatType !== "stroke_stableford";
-    const rowViewOpts = { hideDivision: isDivisionTab, sortCol, useRawNet };
+    const rowViewOpts = { hideDivision: isDivisionTab, sortCol, useRawNet, expandedSet };
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
     patchClassIfChanged(
@@ -932,8 +980,9 @@ export const strokeViewMixin = {
       }
       if (desktopTbody) {
         patchKeyedList(desktopTbody, [], { getKey: (g) => g.id, forceFullRebuild: forceFullRender });
+        const emptyColSpan = rowViewOpts.hideDivision ? 9 : 10;
         const emptyRow = document.createElement("tr");
-        emptyRow.innerHTML = `<td colspan="9" class="py-10 text-center text-sm text-slate-400">Không có Golfer nào khớp điều kiện lọc.</td>`;
+        emptyRow.innerHTML = `<td colspan="${emptyColSpan}" class="py-10 text-center text-sm text-slate-400">Không có Golfer nào khớp điều kiện lọc.</td>`;
         desktopTbody.appendChild(emptyRow);
       }
       if (mobileRowsWrap) {
@@ -943,7 +992,7 @@ export const strokeViewMixin = {
         emptyMobile.textContent = "Không có Golfer nào khớp điều kiện lọc.";
         mobileRowsWrap.appendChild(emptyMobile);
       }
-      this._renderExcludedGolfersSection(bodyEl, ev, settings, {
+      const expandedExcludedCount = this._renderExcludedGolfersSection(bodyEl, ev, settings, {
         courseFilter,
         statusFilter,
         searchQ,
@@ -951,8 +1000,10 @@ export const strokeViewMixin = {
         isMultiCourse,
         clubMap,
         evalRevToken,
-        app
+        app,
+        expandedSet
       });
+      this._updateStrokeCollapseAllButton(bodyEl, expandedExcludedCount);
       this._lastPatchStats = {
         mode: "stroke_table",
         desktop: { total: 0, created: 0, reused: 0, moved: 0, removed: 0, nodesPatched: 0, cellsPatched: 0 },
@@ -1006,39 +1057,115 @@ export const strokeViewMixin = {
       }
     }
 
-    const invokeScorecard = (golferId) => {
-      const targetApp = typeof window !== "undefined" && window.App ? window.App : app;
-      targetApp.openGolferScorecard(golferId);
+    const desktopItems = [];
+    let expandedMainCount = 0;
+    for (let i = 0; i < visibleGolfers.length; i++) {
+      const g = visibleGolfers[i];
+      const isExpanded = Boolean(expandedSet?.has(g.id));
+      if (isExpanded) expandedMainCount++;
+      desktopItems.push({ kind: "golfer", key: g.id, golfer: g, isExpanded });
+      if (isExpanded) {
+        desktopItems.push({ kind: "detail", key: `detail:${g.id}`, golfer: g });
+      }
+    }
+
+    const getDesktopItemVersion = (entry) =>
+      entry.kind === "detail"
+        ? `detail|${buildGolferDetailVersion(entry.golfer, settings, clubMap, rowViewOpts)}`
+        : buildStrokeGolferRowVersion(
+            entry.golfer,
+            settings,
+            isMultiCourse,
+            clubMap,
+            app,
+            rowViewOpts,
+            changedIds.has(entry.golfer.id)
+          );
+
+    const getMobileRowVersion = (g) => {
+      const isExpanded = Boolean(expandedSet?.has(g.id));
+      const baseVer = buildStrokeGolferRowVersion(
+        g,
+        settings,
+        isMultiCourse,
+        clubMap,
+        app,
+        rowViewOpts,
+        changedIds.has(g.id)
+      );
+      return isExpanded
+        ? `${baseVer}|exp:1|D:${buildGolferDetailVersion(g, settings, clubMap, rowViewOpts)}`
+        : `${baseVer}|exp:0`;
     };
 
-    const getRowVersion = (g) =>
-      buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, rowViewOpts, changedIds.has(g.id));
-
     const desktopStats = desktopTbody
-      ? patchKeyedList(desktopTbody, visibleGolfers, {
-          getKey: (g) => g.id,
-          getItemVersion: getRowVersion,
+      ? patchKeyedList(desktopTbody, desktopItems, {
+          getKey: (entry) => entry.key,
+          getItemVersion: getDesktopItemVersion,
           forceFullRebuild: forceFullRender,
-          createNode: (g) => {
+          createNode: (entry) => {
+            if (entry.kind === "detail") {
+              const g = entry.golfer;
+              const tr = document.createElement("tr");
+              tr.className = "stroke-detail-row tv-hide";
+              const td = document.createElement("td");
+              td.className = "p-0 bg-slate-200/70 border-t border-slate-300 border-b-[3px] border-b-slate-300";
+              td.colSpan = rowViewOpts.hideDivision ? 9 : 10;
+              patchHtmlIfChanged(
+                td,
+                buildGolferScorecardBodyHTML(g, settings, {
+                  variant: "inline-desktop",
+                  clubInfo: resolveGolferClubInfo(g, clubMap),
+                  useRawNet: rowViewOpts.useRawNet
+                })
+              );
+              tr.appendChild(td);
+              return tr;
+            }
+            const g = entry.golfer;
             const tr = document.createElement("tr");
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
             const hlCls =
               app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
                 ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
                 : "";
-            tr.className = `cursor-pointer hover:bg-orange-50/50 transition ${hlCls} ${flashCls}`.trim();
-            tr.onclick = () => invokeScorecard(g.id);
+            const expCls = entry.isExpanded ? "stroke-row-expanded" : "";
+            tr.className = `cursor-pointer hover:bg-orange-50/50 transition ${expCls} ${hlCls} ${flashCls}`.trim();
+            tr.onclick = () => invokeToggleExpand(app, g.id);
             patchKeyedCells(tr, this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app, rowViewOpts));
             return tr;
           },
-          patchNode: (tr, g) => {
+          patchNode: (tr, entry) => {
+            if (entry.kind === "detail") {
+              const td = tr.firstChild;
+              if (!td) return { mutated: false, cellsPatched: 0 };
+              const nextColSpan = rowViewOpts.hideDivision ? 9 : 10;
+              let spanChanged = false;
+              if (td.colSpan !== nextColSpan) {
+                td.colSpan = nextColSpan;
+                spanChanged = true;
+              }
+              const htmlChanged = patchHtmlIfChanged(
+                td,
+                buildGolferScorecardBodyHTML(entry.golfer, settings, {
+                  variant: "inline-desktop",
+                  clubInfo: resolveGolferClubInfo(entry.golfer, clubMap),
+                  useRawNet: rowViewOpts.useRawNet
+                })
+              );
+              const mutated = spanChanged || htmlChanged;
+              return { mutated, cellsPatched: mutated ? 1 : 0 };
+            }
+            const g = entry.golfer;
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
             const hlCls =
               app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
                 ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
                 : "";
-            const nextCls = `cursor-pointer hover:bg-orange-50/50 transition ${hlCls} ${flashCls}`.trim();
+            const expCls = entry.isExpanded ? "stroke-row-expanded" : "";
+            const nextCls = `cursor-pointer hover:bg-orange-50/50 transition ${expCls} ${hlCls} ${flashCls}`.trim();
             const clsChanged = patchClassIfChanged(tr, nextCls);
+            tr.onclick = () => invokeToggleExpand(app, g.id);
             const cellRes = patchKeyedCells(
               tr,
               this._buildStrokeGolferRowCells(g, settings, isMultiCourse, clubMap, app, rowViewOpts)
@@ -1054,42 +1181,56 @@ export const strokeViewMixin = {
     const mobileStats = mobileRowsWrap
       ? patchKeyedList(mobileRowsWrap, visibleGolfers, {
           getKey: (g) => g.id,
-          getItemVersion: getRowVersion,
+          getItemVersion: getMobileRowVersion,
           forceFullRebuild: forceFullRender,
           createNode: (g) => {
             const row = document.createElement("div");
+            const isExpanded = Boolean(expandedSet?.has(g.id));
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
             const hlCls =
               app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
                 ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
                 : "";
-            row.className = `cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${hlCls} ${flashCls}`.trim();
-            row.onclick = () => invokeScorecard(g.id);
+            const expCls = isExpanded ? "bg-emerald-50/75 border-l-4 border-l-emerald-600" : "";
             row.innerHTML = `
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-start gap-2 flex-1 min-w-0">
-                  <div data-slot-key="rank" class="mt-0.5"></div>
-                  <div data-slot-key="identity" class="flex-1 min-w-0"></div>
+              <div class="stroke-mobile-summary cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${expCls} ${hlCls} ${flashCls}">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-start gap-2 flex-1 min-w-0">
+                    <div data-slot-key="rank" class="mt-0.5"></div>
+                    <div data-slot-key="identity" class="flex-1 min-w-0"></div>
+                  </div>
+                  <div class="shrink-0 flex items-center gap-1.5 text-right tabular-nums">
+                    <div data-slot-key="thru" class="w-[38px]"></div>
+                    <div data-slot-key="gross" class="w-[46px]"></div>
+                    <div data-slot-key="net" class="w-[56px]"></div>
+                  </div>
                 </div>
-                <div class="shrink-0 flex items-center gap-1.5 text-right tabular-nums">
-                  <div data-slot-key="thru" class="w-[38px]"></div>
-                  <div data-slot-key="gross" class="w-[46px]"></div>
-                  <div data-slot-key="net" class="w-[56px]"></div>
-                </div>
+                <div data-slot-key="prize" class="hidden"></div>
               </div>
-              <div data-slot-key="prize" class="hidden"></div>
+              <div data-slot-key="detail" class="hidden"></div>
             `;
+            const summaryEl = row.querySelector?.(".stroke-mobile-summary") || row.firstElementChild || row.firstChild;
+            if (summaryEl) {
+              summaryEl.onclick = () => invokeToggleExpand(app, g.id);
+            }
             patchKeyedSlots(row, this._buildStrokeGolferMobileSlots(g, settings, isMultiCourse, clubMap, rowViewOpts));
             return row;
           },
           patchNode: (row, g) => {
+            const isExpanded = Boolean(expandedSet?.has(g.id));
             const flashCls = changedIds.has(g.id) ? "match-flash" : "";
             const hlCls =
               app?.state?.highlightedGolferId && app.state.highlightedGolferId === g.id
                 ? "bg-emerald-50/70 ring-2 ring-inset ring-emerald-400"
                 : "";
-            const nextCls = `cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${hlCls} ${flashCls}`.trim();
-            const clsChanged = patchClassIfChanged(row, nextCls);
+            const expCls = isExpanded ? "bg-emerald-50/75 border-l-4 border-l-emerald-600" : "";
+            const nextSummaryCls =
+              `stroke-mobile-summary cursor-pointer px-2.5 py-2.5 active:bg-orange-50/70 hover:bg-orange-50/40 transition ${expCls} ${hlCls} ${flashCls}`.trim();
+            const summaryEl = row.querySelector?.(".stroke-mobile-summary") || row.firstElementChild || row.firstChild;
+            const clsChanged = summaryEl ? patchClassIfChanged(summaryEl, nextSummaryCls) : false;
+            if (summaryEl) {
+              summaryEl.onclick = () => invokeToggleExpand(app, g.id);
+            }
             const slotRes = patchKeyedSlots(
               row,
               this._buildStrokeGolferMobileSlots(g, settings, isMultiCourse, clubMap, rowViewOpts)
@@ -1102,7 +1243,7 @@ export const strokeViewMixin = {
         })
       : null;
 
-    this._renderExcludedGolfersSection(bodyEl, ev, settings, {
+    const expandedExcludedCount = this._renderExcludedGolfersSection(bodyEl, ev, settings, {
       courseFilter,
       statusFilter,
       searchQ,
@@ -1110,8 +1251,10 @@ export const strokeViewMixin = {
       isMultiCourse,
       clubMap,
       evalRevToken,
-      app
+      app,
+      expandedSet
     });
+    this._updateStrokeCollapseAllButton(bodyEl, expandedMainCount + expandedExcludedCount);
 
     this._lastPatchStats = {
       mode: "stroke_table",
@@ -1122,7 +1265,19 @@ export const strokeViewMixin = {
     };
   },
 
-  _buildExcludedGolferSlots(g, isMultiCourse, clubMap) {
+  _updateStrokeCollapseAllButton(bodyEl, expandedCount) {
+    const btn = findSlotElement(bodyEl, "collapse-all-btn");
+    if (!btn) return;
+    if (expandedCount >= 2) {
+      btn.classList.remove("hidden");
+      patchTextIfChanged(btn, `Thu gọn tất cả (${expandedCount})`);
+    } else {
+      btn.classList.add("hidden");
+      patchTextIfChanged(btn, "");
+    }
+  },
+
+  _buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings = {}, isExpanded = false) {
     const clubInfo = resolveGolferClubInfo(g, clubMap);
     const grossText = g.played > 0 ? String(g.rawGrossTotal) : "-";
     const toParText = g.played > 0 ? g.grossToParText : "-";
@@ -1140,20 +1295,36 @@ export const strokeViewMixin = {
                 : ""
           }
         </div>
-        <div class="text-[11px] font-semibold text-slate-500 tv-subtext mt-0.5">
-          ${escapeHtml(g.flightName)} · ${escapeHtml(formatDivisionDisplay(g.divisionName))} · HDC ${escapeHtml(g.effectiveHdc)}${
+        <div class="text-[11px] font-semibold text-slate-500 tv-subtext mt-0.5 flex items-center gap-1.5 flex-wrap">
+          <span>${escapeHtml(g.flightName)} · ${escapeHtml(formatDivisionDisplay(g.divisionName))} · HDC ${escapeHtml(g.effectiveHdc)}${
             isMultiCourse ? ` · Sân ${escapeHtml(g.courseCombo)}` : ""
-          }
+          }</span>
+          <span class="md:hidden text-[10px] font-bold ${isExpanded ? "text-emerald-700" : "text-slate-400"}">${isExpanded ? "▴ Ẩn" : "▾ 18 hố"}</span>
         </div>
       </div>
     `;
     const scoreHtml = `
-      <div class="text-xs sm:text-sm font-black text-slate-700 tv-section-title">${escapeHtml(grossText)} <span class="text-[11px] font-bold text-slate-400 tv-subtext">(${escapeHtml(toParText)})</span></div>
-      <div class="text-[10px] font-bold text-slate-400 tv-subtext">${escapeHtml(g.thruLabel)}</div>
+      <div>
+        <div class="text-xs sm:text-sm font-black text-slate-700 tv-section-title">${escapeHtml(grossText)} <span class="text-[11px] font-bold text-slate-400 tv-subtext">(${escapeHtml(toParText)})</span></div>
+        <div class="text-[10px] font-bold text-slate-400 tv-subtext">${escapeHtml(g.thruLabel)}</div>
+      </div>
+      <button type="button" onclick="event.stopPropagation(); App.openGolferScorecard('${escapeJsStr(g.id)}')" class="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-900 text-[11px] font-extrabold border border-slate-200 transition" title="Mở bảng điểm dạng cửa sổ"><span>⤢</span><span>Chi tiết</span></button>
+      <span class="hidden md:inline-block text-slate-400 text-xs font-black stroke-expand-chevron${isExpanded ? " is-open" : ""}" aria-hidden="true">▾</span>
     `;
     return [
       { key: "info", html: infoHtml },
-      { key: "score", html: scoreHtml }
+      { key: "score", html: scoreHtml },
+      {
+        key: "detail",
+        className: isExpanded ? "block" : "hidden",
+        html: isExpanded
+          ? buildGolferScorecardBodyHTML(g, settings, {
+              variant: "inline-responsive",
+              clubInfo,
+              useRawNet: false
+            })
+          : ""
+      }
     ];
   },
 
@@ -1161,10 +1332,10 @@ export const strokeViewMixin = {
     bodyEl,
     ev,
     settings,
-    { courseFilter, statusFilter, searchQ, activeTab, isMultiCourse, clubMap, evalRevToken = "", app = null }
+    { courseFilter, statusFilter, searchQ, activeTab, isMultiCourse, clubMap, evalRevToken = "", app = null, expandedSet = null }
   ) {
     const slot = findSlotElement(bodyEl, "excluded-section");
-    if (!slot) return;
+    if (!slot) return 0;
     const rawExcluded = Array.isArray(ev?.excludedGolfers) ? ev.excludedGolfers : [];
     const exFilterKey = `ex|${activeTab}|${courseFilter}|${statusFilter}|${searchQ}`;
     const list = strokeExcludedFilterMemo.getOrCompute(evalRevToken || "ex", exFilterKey, () =>
@@ -1190,7 +1361,7 @@ export const strokeViewMixin = {
       if (existingRows) {
         patchKeyedList(existingRows, [], { getKey: (g) => `excluded:${g.id}` });
       }
-      return;
+      return 0;
     }
 
     slot.classList.remove("hidden");
@@ -1200,7 +1371,7 @@ export const strokeViewMixin = {
           <div class="px-3.5 sm:px-5 py-3 border-b border-rose-100 tv-divider bg-rose-50/60 tv-surface flex flex-wrap items-center justify-between gap-2">
             <div class="min-w-0">
               <h3 class="text-xs sm:text-sm font-extrabold text-rose-900 tv-section-title">🚫 Golfer Không Tính Điểm Giải (OB / Không Xếp Hạng)</h3>
-              <p class="text-[11px] text-slate-500 tv-subtext mt-0.5">Ẩn khỏi bảng xếp hạng chính và không xét giải thưởng • Bấm vào tên để xem Scorecard 18 hố.</p>
+              <p class="text-[11px] text-slate-500 tv-subtext mt-0.5">Ẩn khỏi bảng xếp hạng chính và không xét giải thưởng • Bấm vào dòng để xổ bảng 18 hố.</p>
             </div>
             <span data-slot-key="excluded-count" class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800 tv-pill-bg shrink-0"></span>
           </div>
@@ -1212,36 +1383,55 @@ export const strokeViewMixin = {
 
     patchTextIfChanged(findSlotElement(slot, "excluded-count"), `${list.length} Golfer`);
     const rowsWrap = findSlotElement(slot, "excluded-rows");
-    if (!rowsWrap) return;
+    if (!rowsWrap) return 0;
 
-    const invokeScorecard = (golferId) => {
-      const targetApp = typeof window !== "undefined" && window.App ? window.App : app;
-      targetApp?.openGolferScorecard?.(golferId);
-    };
+    let expandedExcludedCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (expandedSet?.has(list[i].id)) expandedExcludedCount++;
+    }
 
     patchKeyedList(rowsWrap, list, {
       getKey: (g) => `excluded:${g.id}`,
-      getItemVersion: (g) => buildExcludedGolferVersion(g, isMultiCourse, clubMap),
+      getItemVersion: (g) =>
+        buildExcludedGolferVersion(g, isMultiCourse, clubMap, settings, Boolean(expandedSet?.has(g.id))),
       createNode: (g) => {
+        const isExpanded = Boolean(expandedSet?.has(g.id));
         const row = document.createElement("div");
-        row.className = "cursor-pointer px-3.5 sm:px-5 py-2.5 hover:bg-rose-50/40 transition flex items-center justify-between gap-3";
-        row.onclick = () => invokeScorecard(g.id);
+        row.className = isExpanded ? "bg-emerald-50/20" : "";
         row.innerHTML = `
-          <div data-slot-key="info" class="flex items-center gap-2.5 min-w-0"></div>
-          <div data-slot-key="score" class="text-right shrink-0 tabular-nums"></div>
+          <div class="stroke-excluded-header cursor-pointer px-3.5 sm:px-5 py-2.5 hover:bg-rose-50/40 transition flex items-center justify-between gap-3">
+            <div data-slot-key="info" class="flex items-center gap-2.5 min-w-0"></div>
+            <div data-slot-key="score" class="flex items-center gap-2.5 text-right shrink-0 tabular-nums"></div>
+          </div>
+          <div data-slot-key="detail" class="hidden"></div>
         `;
-        patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap));
+        const headerEl = row.querySelector?.(".stroke-excluded-header") || row.firstElementChild || row.firstChild;
+        if (headerEl) {
+          headerEl.onclick = () => invokeToggleExpand(app, g.id);
+        }
+        patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings, isExpanded));
         return row;
       },
       patchNode: (row, g) => {
-        const res = patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap));
-        return { mutated: res.mutated, cellsPatched: res.slotsPatched };
+        const isExpanded = Boolean(expandedSet?.has(g.id));
+        const clsChanged = patchClassIfChanged(row, isExpanded ? "bg-emerald-50/20" : "");
+        const headerEl = row.querySelector?.(".stroke-excluded-header") || row.firstElementChild || row.firstChild;
+        if (headerEl) {
+          headerEl.onclick = () => invokeToggleExpand(app, g.id);
+        }
+        const res = patchKeyedSlots(
+          row,
+          this._buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings, isExpanded)
+        );
+        return { mutated: clsChanged || res.mutated, cellsPatched: res.slotsPatched };
       }
     });
+    return expandedExcludedCount;
   },
 
   _buildStrokeGolferMobileSlots(g, settings, showCourseTag = false, clubMap = null, viewOpts = {}) {
     const useRawNet = Boolean(viewOpts?.useRawNet);
+    const isExpanded = Boolean(viewOpts?.expandedSet?.has(g.id));
     const clubInfo = resolveGolferClubInfo(g, clubMap);
     let rankBadge = `<span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-100 text-slate-400 font-bold text-[11px] shrink-0">-</span>`;
     if (g.rank === 1) {
@@ -1323,6 +1513,7 @@ export const strokeViewMixin = {
               : ""
         }
         ${courseMetaHtml}
+        <span class="ml-auto text-[10px] font-bold ${isExpanded ? "text-emerald-700" : "text-slate-400"}">${isExpanded ? "▴ Ẩn" : "▾ 18 hố"}</span>
       </div>
     `;
     const prizeHtml = g.prizeBadge ? renderMobilePrizeBadgeHTML(g.prizeBadge) : "";
@@ -1333,7 +1524,18 @@ export const strokeViewMixin = {
       { key: "thru", className: "w-[38px]", html: thruMobileHtml },
       { key: "gross", className: "w-[46px]", html: grossMobileHtml },
       { key: "net", className: "w-[56px]", html: netMobileHtml },
-      { key: "prize", className: g.prizeBadge ? "mt-1.5 pl-8" : "hidden", html: prizeHtml }
+      { key: "prize", className: g.prizeBadge ? "mt-1.5 pl-8" : "hidden", html: prizeHtml },
+      {
+        key: "detail",
+        className: isExpanded ? "block" : "hidden",
+        html: isExpanded
+          ? buildGolferScorecardBodyHTML(g, settings, {
+              variant: "inline-mobile",
+              clubInfo,
+              useRawNet
+            })
+          : ""
+      }
     ];
   },
 
@@ -1364,6 +1566,7 @@ export const strokeViewMixin = {
     const hideDivision = Boolean(viewOpts?.hideDivision);
     const sortCol = viewOpts?.sortCol || "";
     const useRawNet = Boolean(viewOpts?.useRawNet);
+    const isExpanded = Boolean(viewOpts?.expandedSet?.has(g.id));
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
     const clubInfo = resolveGolferClubInfo(g, clubMap);
@@ -1504,7 +1707,12 @@ export const strokeViewMixin = {
       { key: "toPar", className: `tv-col-topar py-3 px-2.5 text-center${grossSortCls}`, html: toParHtml },
       { key: "hdc", className: "tv-col-hdc tv-hide py-3 px-2.5 text-center", html: hdcCellHtml },
       { key: "net", className: `tv-col-net py-3 px-3 text-center${netSortCls}`, html: netCellHtml },
-      { key: "prize", className: "tv-col-prize py-3 px-3 text-right", html: renderPrizeBadgeHTML(g.prizeBadge) }
+      { key: "prize", className: "tv-col-prize py-3 px-3 text-right", html: renderPrizeBadgeHTML(g.prizeBadge) },
+      {
+        key: "action",
+        className: "tv-hide py-3 px-2.5 text-right whitespace-nowrap",
+        html: `<button type="button" onclick="event.stopPropagation(); App.openGolferScorecard('${escapeJsStr(g.id)}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-900 text-[11px] font-extrabold border border-slate-200 transition" title="Mở bảng điểm dạng cửa sổ"><span>⤢</span><span>Chi tiết</span></button><span class="inline-block ml-1.5 text-slate-400 text-xs font-black stroke-expand-chevron${isExpanded ? " is-open" : ""}" aria-hidden="true">▾</span>`
+      }
     ];
   },
 

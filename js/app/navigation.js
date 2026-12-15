@@ -191,11 +191,13 @@ export const navigationMixin = {
     if (!slug) {
       this._stopLeaderboardFreshnessTimer();
       DataService.disconnectTournament();
+      this.closeScorecardModal?.({ skipHistoryBack: true });
       this._caddieResumeAttemptedForSlug = "";
       this.state.currentSlug = "";
       this.state.notFoundSlug = "";
       this.state.tournament = null;
       this.state.evaluation = null;
+      this.state.expandedGolferIds = new Set();
       this.state.activeCaddieMatchId = null;
       this.state.activeCaddieFlightId = null;
       this.state.caddieSoftUnlockedHoles = {};
@@ -255,6 +257,7 @@ export const navigationMixin = {
     this.clearCaddieLockTimer();
     this._clearPeriodicBackupTimer();
     this._stopLeaderboardFreshnessTimer();
+    this.closeScorecardModal?.({ skipHistoryBack: true });
 
     if (!this.state.systemAdminLoggedIn) {
       this.state.adminUnlocked = false;
@@ -286,6 +289,7 @@ export const navigationMixin = {
     this.state.strokeStatusFilter = "all";
     this.state.strokeCourseFilter = "all";
     this.state.strokeSearchQuery = "";
+    this.state.expandedGolferIds = new Set();
     this.state.strokeFiltersOpen = false;
     this.state.matchSearchQuery = "";
     this.state.leaderboardFilter = "all";
@@ -432,6 +436,7 @@ export const navigationMixin = {
     this.clearCaddieLockTimer();
     this._clearPeriodicBackupTimer();
     this._stopLeaderboardFreshnessTimer();
+    this.closeScorecardModal?.({ skipHistoryBack: true });
     this.closeOpsDashboard?.();
     this.closeAuditModal?.();
     this.closePreflightModal?.();
@@ -456,6 +461,7 @@ export const navigationMixin = {
     this.state.strokeStatusFilter = "all";
     this.state.strokeCourseFilter = "all";
     this.state.strokeSearchQuery = "";
+    this.state.expandedGolferIds = new Set();
     this.state.strokeFiltersOpen = false;
     this.state.matchSearchQuery = "";
     this.state.leaderboardFilter = "all";
@@ -995,6 +1001,7 @@ export const navigationMixin = {
     }
 
     // Nếu đang ở màn hình loading / not-found / portal / dashboard khi nhận dữ liệu giải -> mở đúng view đích (`admin`, `score-entry` hoặc `leaderboard`)
+    let hasPendingTv = false;
     if (
       this.state.view === "loading" ||
       this.state.view === "not-found" ||
@@ -1019,7 +1026,8 @@ export const navigationMixin = {
         const nextTargetView = pendingView === "admin" && this.state.adminUnlocked ? "admin" : "leaderboard";
         this.navigate(nextTargetView);
       }
-      if (this._pendingUrlTvConfig?.enabled && this.state.view === "leaderboard" && !this._pendingUrlPin) {
+      hasPendingTv = Boolean(this._pendingUrlTvConfig?.enabled && this.state.view === "leaderboard" && !this._pendingUrlPin);
+      if (hasPendingTv) {
         const tvCfg = this._pendingUrlTvConfig;
         this._pendingUrlTvConfig = null;
         loadTvMode(this)
@@ -1036,6 +1044,7 @@ export const navigationMixin = {
           .catch(() => {});
       }
     } else if (this.state.view === "leaderboard") {
+      hasPendingTv = Boolean(this._pendingUrlTvConfig?.enabled && !this._pendingUrlPin);
       // Gộp nhiều event trong cùng tick và chỉ keyed-patch khi người dùng thực sự đang xem Leaderboard
       if (typeof LeaderboardUI.scheduleRender === "function") {
         LeaderboardUI.scheduleRender(this, changedIds);
@@ -1049,6 +1058,7 @@ export const navigationMixin = {
       deepLinkOpenGolferId &&
       this.state.view === "leaderboard" &&
       !this.state.tvMode &&
+      !hasPendingTv &&
       typeof this.openGolferScorecard === "function"
     ) {
       this.openGolferScorecard(deepLinkOpenGolferId);
@@ -1189,6 +1199,9 @@ export const navigationMixin = {
     }
     if (viewName !== "leaderboard") {
       this.state.highlightedGolferId = "";
+      if (this.state.openScorecardId || this._scorecardModalPushedHistory) {
+        this.closeScorecardModal?.({ skipHistoryBack: true });
+      }
     }
 
     if (this.state.view === "caddie" && viewName !== "caddie") {
@@ -1393,6 +1406,26 @@ export const navigationMixin = {
   showAllStrokeLeaderboardRows() {
     this.state.strokeShowAllRows = true;
     LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  toggleGolferExpanded(golferId) {
+    if (!golferId || this.state.tvMode) return;
+    if (!(this.state.expandedGolferIds instanceof Set)) {
+      this.state.expandedGolferIds = new Set();
+    }
+    if (this.state.expandedGolferIds.has(golferId)) {
+      this.state.expandedGolferIds.delete(golferId);
+    } else {
+      this.state.expandedGolferIds.add(golferId);
+    }
+    LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+  },
+
+  collapseAllExpandedGolfers() {
+    if (this.state.expandedGolferIds instanceof Set && this.state.expandedGolferIds.size > 0) {
+      this.state.expandedGolferIds.clear();
+      LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+    }
   },
 
   _applyPendingLeaderboardDeepLink(tournament, evaluation, isStroke) {
