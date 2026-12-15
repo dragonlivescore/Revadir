@@ -4,12 +4,51 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#051814" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta id="apple-app-title" name="apple-mobile-web-app-title" content="Dragon Score" />
   <title>Dragon Golf Links • Hệ Thống Live Score</title>
   <link rel="icon" type="image/png" href="/logo-livescore-light.png" />
   <link rel="apple-touch-icon" href="/logo-livescore-light.png" />
-  <link rel="manifest" href="/manifest.webmanifest" />
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(location.search || "");
+        var raw = params.get("t") || "";
+        if (!raw) {
+          var seg = String(location.pathname || "").replace(/^\/+|\/+$/g, "").split("/")[0] || "";
+          if (seg && seg.toLowerCase() !== "index.html") raw = decodeURIComponent(seg);
+        }
+        var slug = String(raw || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 80);
+        var ui = String(params.get("caddieUi") || "").trim().toLowerCase();
+        var link = document.createElement("link");
+        link.id = "app-manifest-link";
+        link.rel = "manifest";
+        if (slug) {
+          var qs = "t=" + encodeURIComponent(slug);
+          if (ui === "v1" || ui === "v2") qs += "&caddieUi=" + encodeURIComponent(ui);
+          link.href = "/api/manifest?" + qs;
+        } else {
+          link.href = "/manifest.webmanifest";
+        }
+        document.head.appendChild(link);
+      } catch (e) {
+        var fb = document.createElement("link");
+        fb.id = "app-manifest-link";
+        fb.rel = "manifest";
+        fb.href = "/manifest.webmanifest";
+        document.head.appendChild(fb);
+      }
+    })();
+  </script>
+  <noscript><link rel="manifest" href="/manifest.webmanifest" /></noscript>
 
   <!-- Google Font: Be Vietnam Pro -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />

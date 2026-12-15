@@ -102,6 +102,65 @@ export const navigationMixin = {
     }
   },
 
+  _syncPwaManifest(slug, tournamentName = "") {
+    if (typeof document === "undefined" || !document.head) return;
+    const cleanSlug = sanitizeTournamentSlug(slug);
+    const cleanName = String(tournamentName || "")
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80);
+
+    let nextHref = "/manifest.webmanifest";
+    if (cleanSlug) {
+      const qs = new URLSearchParams();
+      qs.set("t", cleanSlug);
+      if (cleanName) qs.set("name", cleanName);
+      try {
+        const currentParams = new URLSearchParams(window.location.search || "");
+        const ui = String(currentParams.get("caddieUi") || "").trim().toLowerCase();
+        if (ui === "v1" || ui === "v2") qs.set("caddieUi", ui);
+      } catch (e) {}
+      nextHref = `/api/manifest?${qs.toString()}`;
+    }
+
+    const existing =
+      (typeof document.getElementById === "function" && document.getElementById("app-manifest-link")) ||
+      (typeof document.querySelector === "function" && document.querySelector('link[rel="manifest"]'));
+    const currentHref = existing && typeof existing.getAttribute === "function" ? existing.getAttribute("href") || "" : "";
+    if (currentHref !== nextHref && typeof document.createElement === "function") {
+      const nextLink = document.createElement("link");
+      nextLink.id = "app-manifest-link";
+      nextLink.rel = "manifest";
+      nextLink.href = nextHref;
+      if (existing && existing.parentNode && typeof existing.parentNode.replaceChild === "function") {
+        existing.parentNode.replaceChild(nextLink, existing);
+      } else if (typeof document.head.appendChild === "function") {
+        document.head.appendChild(nextLink);
+      }
+    }
+
+    const appTitle = cleanName
+      ? cleanName.length > 24
+        ? `${cleanName.slice(0, 23).trimEnd()}…`
+        : cleanName
+      : "Dragon Score";
+    const appleTitleMeta =
+      (typeof document.getElementById === "function" && document.getElementById("apple-app-title")) ||
+      (typeof document.querySelector === "function" && document.querySelector('meta[name="apple-mobile-web-app-title"]'));
+    if (
+      appleTitleMeta &&
+      typeof appleTitleMeta.getAttribute === "function" &&
+      typeof appleTitleMeta.setAttribute === "function" &&
+      appleTitleMeta.getAttribute("content") !== appTitle
+    ) {
+      appleTitleMeta.setAttribute("content", appTitle);
+    }
+    if (cleanSlug && cleanName) {
+      document.title = `${cleanName} • Dragon Golf Links`;
+    }
+  },
+
   handleRouteChange() {
     syncCaddieUiFlagFromUrl();
     const params = new URLSearchParams(window.location.search || "");
@@ -127,6 +186,7 @@ export const navigationMixin = {
         : null;
 
     const slug = this.getRouteSlugFromLocation();
+    this._syncPwaManifest(slug, "");
 
     if (!slug) {
       this._stopLeaderboardFreshnessTimer();
@@ -906,6 +966,7 @@ export const navigationMixin = {
     this.state.tournament = tournament;
     this.state.evaluation = evaluation;
     this.state.prevItemSignatures = nextSigs;
+    this._syncPwaManifest(this.state.currentSlug, tournament?.settings?.name || "");
     this._onTvDataUpdated?.(tournament, evaluation);
 
     const deepLinkOpenGolferId = this._applyPendingLeaderboardDeepLink(tournament, evaluation, isStroke);

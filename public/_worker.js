@@ -921,6 +921,74 @@ function jsonResponse(obj, status = 200, extraHeaders = {}) {
   });
 }
 
+function sanitizeManifestLabel(raw, maxLen) {
+  const cleaned = String(raw || "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+export function buildDynamicManifest(url) {
+  const slug = sanitizeSlug(url?.searchParams?.get("t") || "");
+  const rawUi = String(url?.searchParams?.get("caddieUi") || "").trim().toLowerCase();
+  const caddieUi = rawUi === "v1" || rawUi === "v2" ? rawUi : "";
+  const customName = sanitizeManifestLabel(url?.searchParams?.get("name") || "", 80);
+
+  let startUrl = slug ? `/${encodeURIComponent(slug)}` : "/";
+  if (caddieUi) {
+    startUrl += `?caddieUi=${encodeURIComponent(caddieUi)}`;
+  }
+
+  const name = customName ? `${customName} • Dragon Score` : "Dragon Golf Links • Live Score";
+  const shortName = customName ? sanitizeManifestLabel(customName, 24) : "Dragon Score";
+
+  return {
+    id: slug ? `/${encodeURIComponent(slug)}` : "/",
+    name,
+    short_name: shortName,
+    description: customName
+      ? `Live Score trực tuyến — ${customName} • Dragon Golf Links`
+      : "Hệ thống Live Score trực tuyến 27 hố — Dragon Golf Links",
+    start_url: startUrl,
+    scope: "/",
+    display: "standalone",
+    orientation: "any",
+    background_color: "#051814",
+    theme_color: "#051814",
+    lang: "vi",
+    icons: [
+      {
+        src: "/logo-dragon.jpg",
+        sizes: "192x192",
+        type: "image/jpeg",
+        purpose: "any"
+      },
+      {
+        src: "/logo-dragon.jpg",
+        sizes: "512x512",
+        type: "image/jpeg",
+        purpose: "any"
+      }
+    ]
+  };
+}
+
+function handleManifestRequest(request, url) {
+  const manifest = buildDynamicManifest(url);
+  const body = request.method === "HEAD" ? null : JSON.stringify(manifest);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/manifest+json; charset=utf-8",
+      "Cache-Control": "public, max-age=300, s-maxage=300",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -928,6 +996,9 @@ export default {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === "/api/manifest") {
+      return handleManifestRequest(request, url);
+    }
     if (url.pathname === "/api/leaderboard") {
       return handleLeaderboardRequest(request, env, ctx, url);
     }
