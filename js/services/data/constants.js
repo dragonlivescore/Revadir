@@ -3,7 +3,11 @@
  */
 
 import { normalizeCourseComboId, normalizeActiveCourseCombos } from "../../config/courses.js";
-import { MatchPlayEngine } from "../../engines/match-play-engine.js";
+import {
+  MatchPlayEngine,
+  DEFAULT_MATCH_HANDICAP_CONFIG,
+  normalizeMatchHandicapConfig
+} from "../../engines/match-play-engine.js";
 import {
   StrokePlayEngine,
   getDefaultDivisions,
@@ -69,6 +73,7 @@ export const DEFAULT_TOURNAMENT_SETTINGS = Object.freeze({
   multiDayMatchPlay: false,
   matchDaysCount: 1,
   matchHandicapRule: "up_headstart",
+  matchHandicapConfig: { ...DEFAULT_MATCH_HANDICAP_CONFIG },
   maxScoreCap: "double_par",
   preferLowerHdcOnTie: true,
   preferLowerHdcOnTieDivision: true,
@@ -79,12 +84,12 @@ export const DEFAULT_TOURNAMENT_SETTINGS = Object.freeze({
   autoLockEnabled: true,
   autoLockDelaySeconds: 60,
   sys36MaxHdc: 36,
-  teamAName: "ICT TIGER TEAM",
-  teamAShort: "Tiger",
+  teamAName: "ĐỘI A",
+  teamAShort: "",
   captainA: "",
   teamAColor: "#ea580c",
-  teamBName: "ICT LION TEAM",
-  teamBShort: "Lion",
+  teamBName: "ĐỘI B",
+  teamBShort: "",
   captainB: "",
   teamBColor: "#1e3a8a",
   tournamentLogoUrl: "",
@@ -316,6 +321,7 @@ export function createBlankTournament(customSettings = {}) {
       multiDayMatchPlay,
       matchDaysCount,
       matchHandicapRule,
+      matchHandicapConfig: normalizeMatchHandicapConfig(customSettings.matchHandicapConfig),
       maxScoreCap: customSettings.maxScoreCap || "double_par",
       preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(customSettings, "division"),
       preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(customSettings, "division"),
@@ -338,9 +344,11 @@ export function createBlankTournament(customSettings = {}) {
       guestConfig: normalizeGuestConfig(customSettings.guestConfig),
       teamCompetition: normalizeTeamCompetitionConfig(customSettings.teamCompetition),
       teamAName: String(customSettings.teamAName || "").trim() || "ĐỘI A",
+      teamAShort: String(customSettings.teamAShort || "").trim(),
       captainA: String(customSettings.captainA || "").trim(),
       teamAColor: customSettings.teamAColor || "#ea580c",
       teamBName: String(customSettings.teamBName || "").trim() || "ĐỘI B",
+      teamBShort: String(customSettings.teamBShort || "").trim(),
       captainB: String(customSettings.captainB || "").trim(),
       teamBColor: customSettings.teamBColor || "#1e3a8a",
       showDay2Public: Boolean(multiDayMatchPlay ? customSettings.showDay2Public : false),

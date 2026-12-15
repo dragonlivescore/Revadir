@@ -116,6 +116,8 @@ export const App = {
     auditEntityFilter: "all",
     officialExportModalOpen: false,
     officialExportOptions: null,
+    htmlExportModalOpen: false,
+    htmlExportOptions: null,
     confirmDialogOpen: false,
     pinModalTarget: "caddie",
 
@@ -260,6 +262,9 @@ export const App = {
         }
         if (this.state.officialExportModalOpen || isModalVisible("modal-official-export")) {
           this.closeOfficialExportModal?.();
+        }
+        if (this.state.htmlExportModalOpen || isModalVisible("modal-html-export")) {
+          this.closeHtmlExportModal?.();
         }
         if (this.state.swapGolfersModal?.open || isModalVisible("modal-swap-golfers")) {
           this.closeSwapGolfersModal?.();
@@ -411,6 +416,16 @@ bindLazyMethodStubs(
     "printOfficialExportPreview",
     "downloadOfficialCsvFallback",
     "downloadOfficialExportWord",
+    "openHtmlExportModal",
+    "closeHtmlExportModal",
+    "setHtmlExportOption",
+    "downloadHtmlResultReport",
+    "copyHtmlResultForExcel",
+    "printHtmlResultReport",
+    "updateSetupMatchHandicapField",
+    "applySetupMatchHandicapPreset",
+    "recalculateMatchesStartingUp",
+    "cancelRecalculateMatchesStartingUp",
     "scoreEntryToggleHelp",
     "closeScoreEntry",
     "scoreEntryClearSearch"

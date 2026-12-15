@@ -69,6 +69,138 @@ function roundHalf(val) {
   return Object.is(r, -0) ? 0 : r;
 }
 
+export const DEFAULT_MATCH_HANDICAP_CONFIG = Object.freeze({
+  fourballFactor: 0.25,
+  singleFactor: 0.4,
+  roundingMode: "btc_half_first",
+  halfMinThreshold: 0.25,
+  intMinThreshold: 0.75,
+  maxUpCap: null
+});
+
+export const MATCH_UP_ROUNDING_OPTIONS = [
+  {
+    id: "btc_half_first",
+    label: "Bảng làm tròn BTC (≥ ngưỡng 0.5 → 0.5 UP; ≥ ngưỡng nguyên → làm tròn nguyên)"
+  },
+  {
+    id: "nearest_half",
+    label: "Làm tròn đến 0.5 UP gần nhất (0.5, 1, 1.5, 2...)"
+  },
+  {
+    id: "nearest_int",
+    label: "Làm tròn số nguyên gần nhất (0, 1, 2, 3...)"
+  },
+  {
+    id: "floor_half",
+    label: "Làm tròn xuống theo bậc 0.5 UP (0.49 → 0, 0.99 → 0.5)"
+  },
+  {
+    id: "floor_int",
+    label: "Làm tròn xuống số nguyên (0.99 → 0, 1.99 → 1)"
+  }
+];
+
+export const MATCH_UP_PRESETS = [
+  {
+    id: "btc_standard",
+    label: "Chuẩn BTC (4B × 0.25, SM × 0.40)",
+    config: {
+      fourballFactor: 0.25,
+      singleFactor: 0.4,
+      roundingMode: "btc_half_first",
+      halfMinThreshold: 0.25,
+      intMinThreshold: 0.75,
+      maxUpCap: null
+    }
+  },
+  {
+    id: "half_step",
+    label: "Làm tròn 0.5 UP (4B × 0.25, SM × 0.50)",
+    config: {
+      fourballFactor: 0.25,
+      singleFactor: 0.5,
+      roundingMode: "nearest_half",
+      halfMinThreshold: 0.25,
+      intMinThreshold: 0.75,
+      maxUpCap: null
+    }
+  },
+  {
+    id: "integer_half",
+    label: "Nguyên UP (4B × 0.25, SM × 0.50)",
+    config: {
+      fourballFactor: 0.25,
+      singleFactor: 0.5,
+      roundingMode: "nearest_int",
+      halfMinThreshold: 0.25,
+      intMinThreshold: 0.75,
+      maxUpCap: null
+    }
+  },
+  {
+    id: "capped_3up",
+    label: "Trần tối đa 3 UP (4B × 0.25, SM × 0.40)",
+    config: {
+      fourballFactor: 0.25,
+      singleFactor: 0.4,
+      roundingMode: "btc_half_first",
+      halfMinThreshold: 0.25,
+      intMinThreshold: 0.75,
+      maxUpCap: 3
+    }
+  }
+];
+
+const VALID_ROUNDING_MODES = new Set(MATCH_UP_ROUNDING_OPTIONS.map((o) => o.id));
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function normalizeMatchHandicapConfig(raw = null) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const fourballFactor = Math.round(clampNum(src.fourballFactor, 0, 2, DEFAULT_MATCH_HANDICAP_CONFIG.fourballFactor) * 1000) / 1000;
+  const singleFactor = Math.round(clampNum(src.singleFactor, 0, 2, DEFAULT_MATCH_HANDICAP_CONFIG.singleFactor) * 1000) / 1000;
+  const roundingMode = VALID_ROUNDING_MODES.has(src.roundingMode)
+    ? src.roundingMode
+    : DEFAULT_MATCH_HANDICAP_CONFIG.roundingMode;
+  const halfMinThreshold =
+    Math.round(clampNum(src.halfMinThreshold, 0, 1, DEFAULT_MATCH_HANDICAP_CONFIG.halfMinThreshold) * 1000) / 1000;
+  const intMinThreshold =
+    Math.round(
+      clampNum(src.intMinThreshold, halfMinThreshold, 1, Math.max(halfMinThreshold, DEFAULT_MATCH_HANDICAP_CONFIG.intMinThreshold)) *
+        1000
+    ) / 1000;
+
+  let maxUpCap = null;
+  if (src.maxUpCap !== null && src.maxUpCap !== undefined && String(src.maxUpCap).trim() !== "") {
+    const parsedCap = Number(src.maxUpCap);
+    if (Number.isFinite(parsedCap) && parsedCap > 0) {
+      maxUpCap = roundHalf(Math.min(18, Math.max(0.5, parsedCap)));
+    }
+  }
+
+  return {
+    fourballFactor,
+    singleFactor,
+    roundingMode,
+    halfMinThreshold,
+    intMinThreshold,
+    maxUpCap
+  };
+}
+
+export function formatMatchHandicapSummary(raw = null) {
+  const cfg = normalizeMatchHandicapConfig(raw);
+  const f4 = cfg.fourballFactor.toFixed(2).replace(/0$/, "");
+  const f1 = cfg.singleFactor.toFixed(2).replace(/0$/, "");
+  const capText = cfg.maxUpCap !== null ? ` • Trần ${roundHalf(cfg.maxUpCap)} UP` : "";
+  return `4B × ${f4} • SM × ${f1}${capText}`;
+}
+
 function getSideTotalHdc(players, format) {
   const list = Array.isArray(players) ? players : [];
   const limit = format === "4B" ? 2 : 1;
@@ -80,20 +212,37 @@ function getSideTotalHdc(players, format) {
 }
 
 registerMatchHandicapStrategy("up_headstart", {
-  label: "Chấp UP đầu trận (4B × 0.25, SM × 0.40 theo bảng làm tròn BTC)",
+  label: "Chấp UP đầu trận (Theo công thức & tỉ lệ cấu hình)",
   shortLabel: "Chấp UP đầu trận",
-  calculate(format, teamAPlayers, teamBPlayers) {
+  calculate(format, teamAPlayers, teamBPlayers, rawConfig = null) {
+    const cfg = normalizeMatchHandicapConfig(rawConfig);
     const totalA = getSideTotalHdc(teamAPlayers, format);
     const totalB = getSideTotalHdc(teamBPlayers, format);
     const diff = totalA - totalB;
-    const factor = format === "4B" ? 0.25 : 0.4;
+    const factor = format === "4B" ? cfg.fourballFactor : cfg.singleFactor;
     const rawUp = Math.abs(diff) * factor;
 
     let upAmount = 0;
-    if (rawUp >= 0.75) {
+    if (cfg.roundingMode === "nearest_half") {
+      upAmount = roundHalf(rawUp);
+    } else if (cfg.roundingMode === "nearest_int") {
       upAmount = Math.round(rawUp);
-    } else if (rawUp >= 0.25) {
-      upAmount = 0.5;
+    } else if (cfg.roundingMode === "floor_half") {
+      upAmount = Math.floor(rawUp * 2 + 1e-9) / 2;
+    } else if (cfg.roundingMode === "floor_int") {
+      upAmount = Math.floor(rawUp + 1e-9);
+    } else {
+      if (rawUp >= cfg.intMinThreshold) {
+        upAmount = Math.round(rawUp);
+      } else if (rawUp >= cfg.halfMinThreshold) {
+        upAmount = 0.5;
+      }
+    }
+
+    let isCapped = false;
+    if (cfg.maxUpCap !== null && upAmount > cfg.maxUpCap) {
+      upAmount = cfg.maxUpCap;
+      isCapped = true;
     }
 
     let startingUp = 0;
@@ -101,16 +250,21 @@ registerMatchHandicapStrategy("up_headstart", {
       startingUp = diff > 0 ? upAmount : -upAmount;
     }
 
+    const upText = Number.isInteger(upAmount) ? String(upAmount) : upAmount.toFixed(1);
+    const capSuffix = isCapped ? ` (chặn trần ${cfg.maxUpCap} UP)` : "";
+
     return {
       strategyId: "up_headstart",
+      config: cfg,
       totalHdcA: totalA,
       totalHdcB: totalB,
       hdcDiff: Math.abs(diff),
       factor,
       rawUp,
       upAmount,
+      isCapped,
       startingUp,
-      formulaText: `Chênh HDC: |${totalA} - ${totalB}| = ${Math.abs(diff)} × ${factor} = ${rawUp.toFixed(2)} → BTC làm tròn ${Number.isInteger(upAmount) ? upAmount : upAmount.toFixed(1)} UP`
+      formulaText: `Chênh HDC: |${totalA} - ${totalB}| = ${Math.abs(diff)} × ${factor} = ${rawUp.toFixed(2)} → làm tròn ${upText} UP${capSuffix}`
     };
   }
 });
@@ -162,9 +316,13 @@ export const MatchPlayEngine = {
     return "up_headstart";
   },
 
-  calculateStartingUp(format, teamAPlayers, teamBPlayers, strategyId = "up_headstart") {
+  calculateStartingUp(format, teamAPlayers, teamBPlayers, strategyId = "up_headstart", configOrSettings = null) {
     const strat = getMatchHandicapStrategy(strategyId);
-    return strat.calculate(format, teamAPlayers, teamBPlayers);
+    const cfg =
+      configOrSettings && typeof configOrSettings === "object" && configOrSettings.matchHandicapConfig !== undefined
+        ? configOrSettings.matchHandicapConfig
+        : configOrSettings;
+    return strat.calculate(format, teamAPlayers, teamBPlayers, cfg);
   },
 
   getStartingUpLabel(startingUp, teamAShort = "Đội A", teamBShort = "Đội B") {
@@ -274,7 +432,13 @@ export const MatchPlayEngine = {
     const order = getShotgunPlayingOrder(course.id, startHole);
 
     const strategyId = this.resolveHandicapStrategyId(settings);
-    const hdcInfo = this.calculateStartingUp(format, match.teamAPlayers, match.teamBPlayers, strategyId);
+    const hdcInfo = this.calculateStartingUp(
+      format,
+      match.teamAPlayers,
+      match.teamBPlayers,
+      strategyId,
+      settings.matchHandicapConfig
+    );
     const startingUp =
       typeof match.startingUp === "number" && Number.isFinite(match.startingUp)
         ? roundHalf(match.startingUp)

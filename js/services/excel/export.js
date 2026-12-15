@@ -8,7 +8,11 @@ import {
   normalizeCourseComboId,
   normalizeActiveCourseCombos
 } from "../../config/courses.js";
-import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
+import {
+  MatchPlayEngine,
+  normalizeMatchDay,
+  formatMatchHandicapSummary
+} from "../../engines/match-play-engine.js";
 import {
   StrokePlayEngine,
   isStrokePlayFormat,
@@ -501,7 +505,11 @@ export const excelExportMixin = {
       ],
       ["   (Cột 'Cụm Sân (AB/BC/CA)' cho phép chỉ định riêng AB, BC hoặc CA cho từng trận nếu giải chia nhiều sân trong cùng 1 ngày; để trống sẽ lấy theo Ngày đấu.)"],
       ["3. Cột 'Thể Thức 4B/SM': Nhập '4B' (Fourball 2v2, ngăn cách 2 tên và 2 HDC bằng dấu '&') hoặc 'SM' (Single Match 1v1)."],
-      ["4. Cột 'UP Chấp': Để trống hoặc ghi 'AUTO' để hệ thống tự tính theo luật giải; hoặc nhập 1, -0.5, 0 nếu BTC chốt riêng."],
+      ["4. Cột 'UP Chấp': Để trống hoặc ghi 'AUTO' để hệ thống tự tính theo luật giải (" +
+        (settings.formatType === "match_scratch" || settings.matchHandicapRule === "scratch"
+          ? "Không chấp 0 UP"
+          : formatMatchHandicapSummary(settings.matchHandicapConfig)) +
+        "); hoặc nhập 1, -0.5, 0 nếu BTC chốt riêng."],
       ["5. Cột 'Mã Trận PIN': Mỗi trận có 1 mã PIN bí mật riêng biệt để phát cho Caddie nhập điểm."],
       ["6. Lưu file (.xlsx) và tải lên ở mục Admin -> Xem trước (Preview) -> Xác Nhận Nạp Lên Server."]
     ]);

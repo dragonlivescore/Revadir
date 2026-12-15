@@ -24,9 +24,6 @@ export function toggleElHidden(id, hide) {
 export function getTeamShort(teamName, fallback) {
   const clean = String(teamName || "").trim();
   if (!clean) return fallback;
-  const upper = clean.toUpperCase();
-  if (upper.includes("TIGER")) return "Tiger";
-  if (upper.includes("LION")) return "Lion";
   return clean.length > 14 ? clean.split(/\s+/).slice(-2).join(" ") : clean;
 }
 

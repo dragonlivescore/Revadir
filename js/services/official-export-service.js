@@ -30,6 +30,15 @@ import {
   buildPrintableDocumentHtml
 } from "./export/official-preview-html.js";
 import {
+  listHtmlReportCriteria,
+  resolveHtmlReportOptions,
+  buildHtmlResultFilename,
+  buildHtmlResultReport,
+  buildHtmlResultFragment,
+  buildHtmlResultDocument,
+  downloadHtmlResultReport
+} from "./export/html-report.js";
+import {
   escapeXml,
   buildOfficialDocxBytes,
   downloadOfficialDocx
@@ -236,6 +245,13 @@ export {
   buildExportManifest,
   renderOfficialExportPreviewHtml,
   buildPrintableDocumentHtml,
+  listHtmlReportCriteria,
+  resolveHtmlReportOptions,
+  buildHtmlResultFilename,
+  buildHtmlResultReport,
+  buildHtmlResultFragment,
+  buildHtmlResultDocument,
+  downloadHtmlResultReport,
   escapeXml,
   buildOfficialDocxBytes,
   downloadOfficialDocx,
@@ -260,6 +276,13 @@ export const OfficialExportService = {
   downloadOfficialCsvFallback,
   renderOfficialExportPreviewHtml,
   buildPrintableDocumentHtml,
+  listHtmlReportCriteria,
+  resolveHtmlReportOptions,
+  buildHtmlResultFilename,
+  buildHtmlResultReport,
+  buildHtmlResultFragment,
+  buildHtmlResultDocument,
+  downloadHtmlResultReport,
   escapeXml,
   buildOfficialDocxBytes,
   downloadOfficialDocx

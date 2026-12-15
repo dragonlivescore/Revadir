@@ -4,6 +4,13 @@
 
 import { TOURNAMENT_FORMATS } from "../../engines/stroke-play-engine.js";
 import {
+  MatchPlayEngine,
+  MATCH_UP_ROUNDING_OPTIONS,
+  MATCH_UP_PRESETS,
+  normalizeMatchHandicapConfig,
+  formatMatchHandicapSummary
+} from "../../engines/match-play-engine.js";
+import {
   MAX_TOURNAMENT_LOGOS,
   MAX_BANNER_URL_LENGTH,
   MAX_BANNER_THUMB_LENGTH,
@@ -20,9 +27,188 @@ import {
 import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 
+const PREVIEW_HDC_DIFFS = [1, 2, 3, 4, 5, 6, 8, 10];
+
+export function buildMatchFormulaPreviewRowsHtml(rawConfig) {
+  const cfg = normalizeMatchHandicapConfig(rawConfig);
+  return PREVIEW_HDC_DIFFS.map((diff) => {
+    const res4B = MatchPlayEngine.calculateStartingUp("4B", [{ hdc: diff }, { hdc: 0 }], [{ hdc: 0 }, { hdc: 0 }], "up_headstart", cfg);
+    const resSM = MatchPlayEngine.calculateStartingUp("SM", [{ hdc: diff }], [{ hdc: 0 }], "up_headstart", cfg);
+    const fmt = (n) => (Number.isInteger(n) ? `${n} UP` : `${n.toFixed(1)} UP`);
+    return `
+      <tr class="border-t border-amber-200/70">
+        <td class="py-1 px-2 text-center font-mono font-bold text-slate-700">${diff}</td>
+        <td class="py-1 px-2 text-center font-mono font-black text-orange-800">${fmt(res4B.upAmount)}</td>
+        <td class="py-1 px-2 text-center font-mono font-black text-blue-900">${fmt(resSM.upAmount)}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+export function updateMatchFormulaPreviewDOM(prefix, rawConfig) {
+  if (typeof document === "undefined") return;
+  const cfg = normalizeMatchHandicapConfig(rawConfig);
+  const pill = document.getElementById(`${prefix}-up-summary-pill`);
+  if (pill) pill.textContent = formatMatchHandicapSummary(cfg);
+  const tbody = document.getElementById(`${prefix}-up-preview-tbody`);
+  if (tbody) tbody.innerHTML = buildMatchFormulaPreviewRowsHtml(cfg);
+}
+
+export function renderMatchHandicapFormulaToolHTML({
+  draftKey = "setupDraft",
+  config = null,
+  isExistingTournament = false,
+  matchesCount = 0,
+  confirmPending = false
+} = {}) {
+  const isSetup = draftKey === "setupDraft";
+  const prefix = isSetup ? "setup" : "ct";
+  const fieldFn = isSetup ? "updateSetupMatchHandicapField" : "updateCreateMatchHandicapField";
+  const presetFn = isSetup ? "applySetupMatchHandicapPreset" : "applyCreateMatchHandicapPreset";
+  const cfg = normalizeMatchHandicapConfig(config);
+  const summaryText = formatMatchHandicapSummary(cfg);
+  const isBtcMode = cfg.roundingMode === "btc_half_first";
+  const capVal = cfg.maxUpCap !== null && cfg.maxUpCap !== undefined ? String(cfg.maxUpCap) : "";
+
+  const presetBtnsHtml = MATCH_UP_PRESETS.map((p) => {
+    const isActive =
+      Math.abs(cfg.fourballFactor - p.config.fourballFactor) < 1e-6 &&
+      Math.abs(cfg.singleFactor - p.config.singleFactor) < 1e-6 &&
+      cfg.roundingMode === p.config.roundingMode &&
+      (cfg.maxUpCap ?? null) === (p.config.maxUpCap ?? null);
+    return `
+      <button type="button" onclick="App.${presetFn}('${p.id}')"
+        class="px-2.5 py-1 rounded-lg border text-[11px] font-extrabold transition ${
+          isActive
+            ? "bg-orange-600 border-orange-600 text-white shadow-xs"
+            : "bg-white border-amber-300 text-amber-950 hover:bg-amber-50"
+        }">
+        ${escapeHtml(p.label)}
+      </button>
+    `;
+  }).join("");
+
+  const roundingOptionsHtml = MATCH_UP_ROUNDING_OPTIONS.map(
+    (opt) => `<option value="${opt.id}" ${opt.id === cfg.roundingMode ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
+  ).join("");
+
+  const recalcSectionHtml =
+    isExistingTournament && matchesCount > 0
+      ? confirmPending
+        ? `
+          <div class="rounded-xl bg-amber-100 border border-amber-400 p-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11px] font-extrabold text-amber-950">Xác nhận lưu công thức &amp; tính lại UP chấp đầu trận cho ${matchesCount} trận (giữ nguyên điểm từng hố)?</span>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="App.recalculateMatchesStartingUp(true)" class="px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-black transition">
+                ✓ Xác nhận tính lại
+              </button>
+              <button type="button" onclick="App.cancelRecalculateMatchesStartingUp()" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-bold hover:bg-slate-50 transition">
+                Hủy
+              </button>
+            </div>
+          </div>
+        `
+        : `
+          <button type="button" onclick="App.recalculateMatchesStartingUp(false)"
+            class="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black transition shadow-xs">
+            ↻ Lưu &amp; Tính lại UP cho toàn bộ ${matchesCount} trận đấu
+          </button>
+        `
+      : "";
+
+  return `
+    <div class="rounded-xl bg-white border border-amber-300 p-3 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="text-xs font-black text-amber-950">⚙️ Công Thức &amp; Tỉ Lệ Chấp UP Riêng</div>
+        <span id="${prefix}-up-summary-pill" class="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10.5px] font-black text-amber-950 tabular-nums">${escapeHtml(summaryText)}</span>
+      </div>
+
+      <div class="space-y-1">
+        <div class="text-[10.5px] font-bold text-slate-500 uppercase">Mẫu nhanh (Preset)</div>
+        <div class="flex flex-wrap gap-1.5">${presetBtnsHtml}</div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Hệ số Fourball (4B)</label>
+          <input type="number" step="0.05" min="0" max="2" value="${escapeHtml(cfg.fourballFactor)}"
+            oninput="App.${fieldFn}('fourballFactor', this.value, false)"
+            onchange="App.${fieldFn}('fourballFactor', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Hệ số Single Match (SM)</label>
+          <input type="number" step="0.05" min="0" max="2" value="${escapeHtml(cfg.singleFactor)}"
+            oninput="App.${fieldFn}('singleFactor', this.value, false)"
+            onchange="App.${fieldFn}('singleFactor', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Trần chấp tối đa (Max UP)</label>
+          <input type="number" step="0.5" min="0" max="18" value="${escapeHtml(capVal)}" placeholder="Không giới hạn"
+            oninput="App.${fieldFn}('maxUpCap', this.value, false)"
+            onchange="App.${fieldFn}('maxUpCap', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-center outline-none focus:border-orange-500" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Quy tắc làm tròn UP</label>
+        <select onchange="App.${fieldFn}('roundingMode', this.value, true)"
+          class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none focus:border-orange-500">
+          ${roundingOptionsHtml}
+        </select>
+      </div>
+
+      ${
+        isBtcMode
+          ? `
+            <div class="grid grid-cols-2 gap-2 pt-0.5">
+              <div>
+                <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Ngưỡng tối thiểu lên 0.5 UP</label>
+                <input type="number" step="0.05" min="0" max="1" value="${escapeHtml(cfg.halfMinThreshold)}"
+                  oninput="App.${fieldFn}('halfMinThreshold', this.value, false)"
+                  onchange="App.${fieldFn}('halfMinThreshold', this.value, true)"
+                  class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-center outline-none focus:border-orange-500" />
+              </div>
+              <div>
+                <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Ngưỡng làm tròn nguyên UP</label>
+                <input type="number" step="0.05" min="0" max="1" value="${escapeHtml(cfg.intMinThreshold)}"
+                  oninput="App.${fieldFn}('intMinThreshold', this.value, false)"
+                  onchange="App.${fieldFn}('intMinThreshold', this.value, true)"
+                  class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-center outline-none focus:border-orange-500" />
+              </div>
+            </div>
+          `
+          : ""
+      }
+
+      <div class="rounded-lg bg-amber-50/70 border border-amber-200 overflow-hidden">
+        <div class="px-2.5 py-1.5 bg-amber-100/70 text-[10.5px] font-black text-amber-950">
+          📊 Bảng quy đổi nhanh theo công thức đang chọn
+        </div>
+        <table class="w-full text-[11px]">
+          <thead>
+            <tr class="bg-amber-50 text-slate-600">
+              <th class="py-1 px-2 text-center font-bold">Chênh HDC</th>
+              <th class="py-1 px-2 text-center font-bold">4B (UP)</th>
+              <th class="py-1 px-2 text-center font-bold">SM (UP)</th>
+            </tr>
+          </thead>
+          <tbody id="${prefix}-up-preview-tbody">
+            ${buildMatchFormulaPreviewRowsHtml(cfg)}
+          </tbody>
+        </table>
+      </div>
+
+      ${recalcSectionHtml}
+    </div>
+  `;
+}
+
 export const TEAM_COLOR_PRESETS = [
-  { name: "Cam Tiger", hex: "#ea580c" },
-  { name: "Xanh Navy Lion", hex: "#1e3a8a" },
+  { name: "Cam Đậm", hex: "#ea580c" },
+  { name: "Xanh Navy", hex: "#1e3a8a" },
   { name: "Đen Carbon", hex: "#111827" },
   { name: "Vàng Gold", hex: "#b45309" },
   { name: "Đỏ Crimson", hex: "#dc2626" },
@@ -39,9 +225,6 @@ export function formatPoints(num) {
 export function getTeamShort(teamName, fallback) {
   const clean = String(teamName || "").trim();
   if (!clean) return fallback;
-  const upper = clean.toUpperCase();
-  if (upper.includes("TIGER")) return "Tiger";
-  if (upper.includes("LION")) return "Lion";
   return clean.length > 14 ? clean.split(/\s+/).slice(-2).join(" ") : clean;
 }
 

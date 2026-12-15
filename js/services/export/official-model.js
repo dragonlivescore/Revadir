@@ -265,32 +265,32 @@ export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"]) {
   });
   const sortedNtp = Array.from(ntpSet).sort((a, b) => a - b);
 
-  let ldHoleLady = "#...";
-  let ldHoleMen = "#...";
+  let ldHoleLady = "";
+  let ldHoleMen = "";
   if (combos.length === 1) {
     if (combos[0] === "AB") {
-      ldHoleLady = "#07";
-      ldHoleMen = "#18";
+      ldHoleLady = " #07";
+      ldHoleMen = " #18";
     } else if (combos[0] === "BC") {
-      ldHoleLady = "#13";
-      ldHoleMen = "#18";
+      ldHoleLady = " #13";
+      ldHoleMen = " #18";
     } else if (combos[0] === "CA") {
-      ldHoleLady = "#21";
-      ldHoleMen = "#07";
+      ldHoleLady = " #21";
+      ldHoleMen = " #07";
     }
   }
 
   const longestDriveRows = [
     {
       code: "LONGEST_DRIVE_LADY",
-      label: `LONGEST DRIVE ${ldHoleLady} (FOR LADY):`,
+      label: `LONGEST DRIVE${ldHoleLady} (FOR LADY):`,
       golferName: "",
       distance: "",
       unitHint: "yard"
     },
     {
       code: "LONGEST_DRIVE_MEN",
-      label: `LONGEST DRIVE ${ldHoleMen} (FOR MEN) :`,
+      label: `LONGEST DRIVE${ldHoleMen} (FOR MEN):`,
       golferName: "",
       distance: "",
       unitHint: "yard"
@@ -892,6 +892,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     isOfficial: resultStatus === "OFFICIAL" || resultStatus === "ARCHIVED",
     officialLockedAtText: formatDateTimeVN(officialLockedTs),
     exportedAtText: formatDateTimeVN(exportedAt),
+    venueLogoUrl: "/logo-dragon.jpg",
     logoUrl: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl)[0] || "/logo-dragon.jpg",
     logoUrls: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl)
   };

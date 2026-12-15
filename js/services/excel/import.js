@@ -548,9 +548,23 @@ export const excelImportMixin = {
     const teeCol = findCol((h) => h.includes("tee") || h.includes("gio"));
     const startCol = findCol((h) => h.includes("xuat phat") || h.includes("start"));
     const pinCol = findCol((h) => h.includes("pin") || h.includes("ma tran"));
-    const teamACol = findCol((h) => h.includes("golfer doi a") || h.includes("doi a") || h.includes("team a") || h.includes("tiger"));
+    const normTeamA = normalizeHeaderText(settings.teamAName || "");
+    const normTeamB = normalizeHeaderText(settings.teamBName || "");
+    const teamACol = findCol(
+      (h) =>
+        h.includes("golfer doi a") ||
+        h.includes("doi a") ||
+        h.includes("team a") ||
+        (normTeamA && h.includes(normTeamA))
+    );
     const hdcACol = findCol((h) => h === "hdc a" || h.includes("hdc doi a"));
-    const teamBCol = findCol((h) => h.includes("golfer doi b") || h.includes("doi b") || h.includes("team b") || h.includes("lion"));
+    const teamBCol = findCol(
+      (h) =>
+        h.includes("golfer doi b") ||
+        h.includes("doi b") ||
+        h.includes("team b") ||
+        (normTeamB && h.includes(normTeamB))
+    );
     const hdcBCol = findCol((h) => h === "hdc b" || h.includes("hdc doi b"));
     const upCol = findCol((h) => h.includes("up chap") || h === "up" || h.includes("chap"));
 
@@ -645,7 +659,13 @@ export const excelImportMixin = {
         usedPins.add(pin);
       }
 
-      const calc = MatchPlayEngine.calculateStartingUp(format, teamAPlayers, teamBPlayers, strategyId);
+      const calc = MatchPlayEngine.calculateStartingUp(
+        format,
+        teamAPlayers,
+        teamBPlayers,
+        strategyId,
+        settings.matchHandicapConfig
+      );
       let startingUp = calc.startingUp;
       if (upCol !== -1) {
         const parsedUp = parseExplicitUpValue(row[upCol], settings.teamAName, settings.teamBName);

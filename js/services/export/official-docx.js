@@ -64,7 +64,7 @@ function buildParagraphXml(runsOrText, opts = {}) {
 
 function buildSectionHeadingXml(text, opts = {}) {
   return buildParagraphXml(
-    buildRunXml(text, { bold: true, underline: true, size: 24 }),
+    [buildRunXml(text, { bold: true, underline: true, size: 24 })],
     {
       align: "left",
       spaceBefore: 160,
@@ -108,16 +108,17 @@ function buildTableXml(colWidthsDxa, rowsXml, opts = {}) {
 function buildTechnicalSectionXml(model, romanNum) {
   const tech = model.technicalPrizes;
   if (!tech) return "";
-  // Tổng bề rộng ~ 9500 dxa (khớp A4 trừ lề)
-  const cols = [450, 3850, 3400, 1800];
+  // Tổng bề rộng ~ 9500 dxa (khớp A4 trừ lề) — 5 cột sạch không dấu chấm để BTC gõ trực tiếp vào ô
+  const cols = [400, 3800, 3500, 1050, 750];
   const makeGroupRows = (rows) =>
     rows
       .map((r) => {
         const c1 = buildCellXml(buildParagraphXml("•", { align: "center", bold: true, size: 22, spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[0], padV: 25, padH: 40 });
         const c2 = buildCellXml(buildParagraphXml(r.label, { align: "left", size: 22, spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[1], padV: 25, padH: 40 });
-        const c3 = buildCellXml(buildParagraphXml("........................................", { align: "left", size: 22, color: "64748B", spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[2], padV: 25, padH: 40 });
-        const c4 = buildCellXml(buildParagraphXml(`.............. ${r.unitHint}`, { align: "left", size: 22, color: "64748B", spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[3], padV: 25, padH: 40 });
-        return `<w:tr>${c1}${c2}${c3}${c4}</w:tr>`;
+        const c3 = buildCellXml(buildParagraphXml("", { align: "left", size: 22, spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[2], padV: 25, padH: 40 });
+        const c4 = buildCellXml(buildParagraphXml("", { align: "right", size: 22, spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[3], padV: 25, padH: 40 });
+        const c5 = buildCellXml(buildParagraphXml(r.unitHint, { align: "left", size: 22, spaceBefore: 10, spaceAfter: 10 }), { widthDxa: cols[4], padV: 25, padH: 40 });
+        return `<w:tr>${c1}${c2}${c3}${c4}${c5}</w:tr>`;
       })
       .join("");
 
@@ -976,7 +977,7 @@ export async function downloadOfficialDocx(tournament, evaluation = null, option
   const model = buildOfficialExportModel(tournament, resolvedEval, resolvedOptions);
   emitProgress(onProgress, 12, "Đang chuẩn bị tài nguyên logo watermark...");
   const logoAsset = model.options.includeWatermark
-    ? await resolveLogoAssetBytes(model.header.logoUrl)
+    ? await resolveLogoAssetBytes(model.header.venueLogoUrl || "/logo-dragon.jpg")
     : null;
   const bytes = buildOfficialDocxBytes(model, model.options, { ...(logoAsset || {}), onProgress });
 

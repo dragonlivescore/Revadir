@@ -19,7 +19,7 @@ import {
   ADMIN_MODALS_HTML,
   SCORE_ENTRY_VIEW_INNER_HTML
 } from "./admin-templates.js";
-import { TEAM_COLOR_PRESETS, adminBrandingMixin } from "./admin/helpers.js";
+import { TEAM_COLOR_PRESETS, adminBrandingMixin, updateMatchFormulaPreviewDOM } from "./admin/helpers.js";
 import { adminSetupMixin } from "./admin/setup-view.js";
 import { adminRosterMixin } from "./admin/roster-view.js";
 import { adminToolsMixin } from "./admin/tools-view.js";
@@ -36,6 +36,7 @@ const log = createLogger("admin-ui");
 export { TEAM_COLOR_PRESETS };
 
 export const AdminUI = {
+  updateMatchFormulaPreviewDOM,
   ensureMounted() {
     const dashEl = document.getElementById("view-dashboard");
     if (dashEl && dashEl.dataset.mounted !== "1") {

@@ -936,6 +936,7 @@ export const adminScoreEntryActionsMixin = {
       this.state.engineModalOpen ||
       this.state.opsDashboardOpen ||
       this.state.officialExportModalOpen ||
+      this.state.htmlExportModalOpen ||
       !document.getElementById("modal-pin")?.classList.contains("hidden")
     ) {
       return false;

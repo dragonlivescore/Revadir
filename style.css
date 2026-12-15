@@ -154,12 +154,14 @@ body.tv-mode .dragon-corner-credit {
 .bg-team-a-soft { background-color: var(--team-a-soft); }
 .bg-team-b-soft { background-color: var(--team-b-soft); }
 
+.badge-team-a,
 .badge-tiger {
   background: linear-gradient(135deg, var(--team-a) 0%, #c2410c 100%);
   color: #ffffff;
   border: 1px solid rgba(17, 24, 39, 0.35);
 }
 
+.badge-team-b,
 .badge-lion {
   background: linear-gradient(135deg, var(--team-b) 0%, #172554 100%);
   color: #fef08a;
@@ -1008,10 +1010,12 @@ body.tv-mode .tv-surface {
   color: #f1f5f9 !important;
 }
 
+body.tv-mode .tv-team-a-label,
 body.tv-mode .tv-tiger-label {
   color: #fb923c !important;
 }
 
+body.tv-mode .tv-team-b-label,
 body.tv-mode .tv-lion-label {
   color: #fcd34d !important;
 }

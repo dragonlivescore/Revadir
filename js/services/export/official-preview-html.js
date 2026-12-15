@@ -23,8 +23,9 @@ function renderTechnicalSectionHtml(model, romanNum) {
           <tr>
             <td class="tech-bullet">•</td>
             <td class="tech-label">${escapeHtml(r.label)}</td>
-            <td class="tech-blank">..................................................</td>
-            <td class="tech-unit">.................. ${escapeHtml(r.unitHint)}</td>
+            <td class="tech-blank"></td>
+            <td class="tech-dist"></td>
+            <td class="tech-unit">${escapeHtml(r.unitHint)}</td>
           </tr>
         `
       )
@@ -39,7 +40,7 @@ function renderTechnicalSectionHtml(model, romanNum) {
       <table class="tech-table">
         <tbody>
           ${renderGroupRows(tech.longestDriveRows || [])}
-          <tr><td colspan="4" class="tech-spacer"></td></tr>
+          <tr><td colspan="5" class="tech-spacer"></td></tr>
           ${renderGroupRows(tech.nearestToPinRows || [])}
         </tbody>
       </table>
@@ -569,16 +570,18 @@ export const PREVIEW_DOCUMENT_CSS = `
     font-weight: 700;
   }
   .tech-label {
-    width: 42%;
+    width: 40%;
     white-space: nowrap;
   }
   .tech-blank {
-    width: 34%;
-    color: #475569;
-    letter-spacing: 0.5px;
+    width: 37%;
+  }
+  .tech-dist {
+    width: 11%;
+    text-align: right;
   }
   .tech-unit {
-    width: 20%;
+    width: 8%;
     white-space: nowrap;
   }
   .tech-spacer {
@@ -778,7 +781,7 @@ export function renderOfficialExportPreviewHtml(model, rawOptions = null) {
   const watermarkHtml = opts.includeWatermark
     ? `
       <div class="official-doc-watermark" aria-hidden="true">
-        <img src="${escapeHtml(h.logoUrl || "/logo-dragon.jpg")}" alt="" />
+        <img src="${escapeHtml(h.venueLogoUrl || "/logo-dragon.jpg")}" alt="" />
         <div class="official-doc-watermark-text">${escapeHtml(String(h.venueName || "DRAGON GOLF LINKS").toUpperCase())}</div>
       </div>
     `

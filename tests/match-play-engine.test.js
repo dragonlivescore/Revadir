@@ -1,8 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   MatchPlayEngine,
+  normalizeMatchHandicapConfig,
   resolveAutoLockDelayMs
 } from "../js/engines/match-play-engine.js";
+import { DEFAULT_TOURNAMENT_SETTINGS, createBlankTournament } from "../js/services/data/constants.js";
+import { HERO_MATCHPLAY_INNER_HTML } from "../js/ui/matchplay-templates.js";
+import { TEAM_COLOR_PRESETS, getTeamShort } from "../js/ui/admin/helpers.js";
 
 function makeBaseMatch(overrides = {}) {
   return {
@@ -219,5 +223,84 @@ describe("match-play-engine.js — Tính điểm Đối kháng (Match Play)", ()
     );
     expect(adminOpen.isLocked).toBe(false);
     expect(adminOpen.reason).toBe("admin_unlocked");
+  });
+
+  it("hỗ trợ cấu hình công thức & tỉ lệ chấp UP tùy chỉnh (hệ số, kiểu làm tròn, ngưỡng, trần UP)", () => {
+    // 1. Custom factors + nearest_half: |10 - 0| * 0.35 = 3.5 -> 3.5 UP
+    const customHalf = MatchPlayEngine.calculateStartingUp(
+      "SM",
+      [{ hdc: 10 }],
+      [{ hdc: 0 }],
+      "up_headstart",
+      { fourballFactor: 0.3, singleFactor: 0.35, roundingMode: "nearest_half" }
+    );
+    expect(customHalf.upAmount).toBe(3.5);
+    expect(customHalf.startingUp).toBe(3.5);
+
+    // 2. nearest_int: |10 - 0| * 0.25 = 2.5 -> 3 UP
+    const nearestInt = MatchPlayEngine.calculateStartingUp(
+      "4B",
+      [{ hdc: 5 }, { hdc: 5 }],
+      [{ hdc: 0 }, { hdc: 0 }],
+      "up_headstart",
+      { fourballFactor: 0.25, singleFactor: 0.4, roundingMode: "nearest_int" }
+    );
+    expect(nearestInt.upAmount).toBe(3);
+
+    // 3. floor_half: |5 - 0| * 0.25 = 1.25 -> 1.0 UP
+    const floorHalf = MatchPlayEngine.calculateStartingUp(
+      "4B",
+      [{ hdc: 5 }, { hdc: 0 }],
+      [{ hdc: 0 }, { hdc: 0 }],
+      "up_headstart",
+      { fourballFactor: 0.25, roundingMode: "floor_half" }
+    );
+    expect(floorHalf.upAmount).toBe(1);
+
+    // 4. floor_int: |7 - 0| * 0.25 = 1.75 -> 1 UP
+    const floorInt = MatchPlayEngine.calculateStartingUp(
+      "4B",
+      [{ hdc: 7 }, { hdc: 0 }],
+      [{ hdc: 0 }, { hdc: 0 }],
+      "up_headstart",
+      { fourballFactor: 0.25, roundingMode: "floor_int" }
+    );
+    expect(floorInt.upAmount).toBe(1);
+
+    // 5. maxUpCap + custom thresholds
+    const capped = MatchPlayEngine.calculateStartingUp(
+      "SM",
+      [{ hdc: 0 }],
+      [{ hdc: 20 }],
+      "up_headstart",
+      { singleFactor: 0.5, roundingMode: "btc_half_first", halfMinThreshold: 0.2, intMinThreshold: 0.8, maxUpCap: 3 }
+    );
+    expect(capped.upAmount).toBe(3);
+    expect(capped.startingUp).toBe(-3);
+    expect(capped.isCapped).toBe(true);
+
+    // 6. normalizeMatchHandicapConfig bounds
+    const norm = normalizeMatchHandicapConfig({ fourballFactor: 9, singleFactor: -1, maxUpCap: 99 });
+    expect(norm.fourballFactor).toBe(2);
+    expect(norm.singleFactor).toBe(0);
+    expect(norm.maxUpCap).toBe(18);
+  });
+
+  it("không còn chuỗi ICT / Tiger / Lion cứng trong mặc định giải mới và giao diện Match Play", () => {
+    expect(DEFAULT_TOURNAMENT_SETTINGS.teamAName).toBe("ĐỘI A");
+    expect(DEFAULT_TOURNAMENT_SETTINGS.teamBName).toBe("ĐỘI B");
+    expect(DEFAULT_TOURNAMENT_SETTINGS.teamAShort).toBe("");
+    expect(DEFAULT_TOURNAMENT_SETTINGS.teamBShort).toBe("");
+
+    const blank = createBlankTournament({ name: "Ryder Cup Test", formatType: "match_up_cap" });
+    expect(blank.settings.teamAName).toBe("ĐỘI A");
+    expect(blank.settings.teamBName).toBe("ĐỘI B");
+    expect(blank.settings.teamAShort).toBe("");
+    expect(blank.settings.teamBShort).toBe("");
+
+    expect(HERO_MATCHPLAY_INNER_HTML).not.toMatch(/\b(ICT|TIGER|LION)\b/i);
+    expect(TEAM_COLOR_PRESETS.some((p) => /tiger|lion|ict/i.test(p.name))).toBe(false);
+    expect(getTeamShort("Blue Tiger Team", "Đội A")).toBe("Tiger Team");
+    expect(getTeamShort("Super Red Lion Club", "Đội B")).toBe("Lion Club");
   });
 });

@@ -22,7 +22,7 @@ function formatAuditTimeVN(ts) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} • ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
 }
 
-function formatAuditValue(val, players = []) {
+function formatAuditValue(val, players = [], settings = null) {
   if (val === null || val === undefined || val === "") return "Trống";
   if (typeof val === "object") {
     try {
@@ -61,8 +61,8 @@ function formatAuditValue(val, players = []) {
       return String(val);
     }
   }
-  if (val === "TIGER") return "Đội A (Tiger)";
-  if (val === "LION") return "Đội B (Lion)";
+  if (val === "TIGER") return String(settings?.teamAName || "").trim() || "Đội A";
+  if (val === "LION") return String(settings?.teamBName || "").trim() || "Đội B";
   if (val === "TIED") return "Hòa (TIED)";
   return String(val);
 }
@@ -242,9 +242,9 @@ export const adminAuditMixin = {
                     </div>
                     ${playerNames ? `<div class="text-[11px] font-semibold text-slate-600">Golfer: ${escapeHtml(playerNames)}</div>` : ""}
                     <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                      <span class="text-slate-500">Cũ: <strong class="text-slate-800">${escapeHtml(formatAuditValue(ev.oldValue, ev.players))}</strong></span>
+                      <span class="text-slate-500">Cũ: <strong class="text-slate-800">${escapeHtml(formatAuditValue(ev.oldValue, ev.players, app?.state?.tournament?.settings))}</strong></span>
                       <span class="text-slate-400 font-black">→</span>
-                      <span class="text-slate-500">Mới: <strong class="text-emerald-800">${escapeHtml(formatAuditValue(ev.newValue, ev.players))}</strong></span>
+                      <span class="text-slate-500">Mới: <strong class="text-emerald-800">${escapeHtml(formatAuditValue(ev.newValue, ev.players, app?.state?.tournament?.settings))}</strong></span>
                     </div>
                     ${
                       ev.reason

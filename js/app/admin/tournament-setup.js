@@ -10,7 +10,12 @@ import {
   normalizeActiveCourseCombos,
   COURSE_COMBO_ORDER
 } from "../../config/courses.js";
-import { DEFAULT_AUTO_LOCK_DELAY_SECONDS } from "../../engines/match-play-engine.js";
+import {
+  MatchPlayEngine,
+  MATCH_UP_PRESETS,
+  normalizeMatchHandicapConfig,
+  DEFAULT_AUTO_LOCK_DELAY_SECONDS
+} from "../../engines/match-play-engine.js";
 import {
   StrokePlayEngine,
   isStrokePlayFormat,
@@ -151,7 +156,91 @@ export const adminTournamentSetupMixin = {
     if (!this.state.setupDraft) getAdminUI()?.initSetupDraftFromCurrent(this);
     this.state.setupDraft.matchHandicapRule = strategyId;
     this.state.setupDraft.formatType = strategyId === "scratch" ? "match_scratch" : "match_up_cap";
+    this.state.confirmRecalcUpPending = false;
     getAdminUI()?.renderTournamentSetupPanel(this);
+  },
+
+  updateSetupMatchHandicapField(field, value, rerender = false) {
+    if (!this.state.setupDraft) getAdminUI()?.initSetupDraftFromCurrent(this);
+    const d = this.state.setupDraft;
+    const raw = { ...normalizeMatchHandicapConfig(d.matchHandicapConfig) };
+    if (field === "roundingMode") {
+      raw.roundingMode = String(value || "btc_half_first");
+    } else if (field === "maxUpCap") {
+      const trimmed = String(value == null ? "" : value).trim();
+      raw.maxUpCap = trimmed === "" ? null : Number(trimmed);
+    } else {
+      raw[field] = Number(value);
+    }
+    d.matchHandicapConfig = normalizeMatchHandicapConfig(raw);
+    this.state.confirmRecalcUpPending = false;
+    if (rerender) {
+      getAdminUI()?.renderTournamentSetupPanel(this);
+    } else {
+      getAdminUI()?.updateMatchFormulaPreviewDOM?.("setup", d.matchHandicapConfig);
+    }
+  },
+
+  applySetupMatchHandicapPreset(presetId) {
+    if (!this.state.setupDraft) getAdminUI()?.initSetupDraftFromCurrent(this);
+    const preset = MATCH_UP_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    this.state.setupDraft.matchHandicapConfig = normalizeMatchHandicapConfig(preset.config);
+    this.state.confirmRecalcUpPending = false;
+    getAdminUI()?.renderTournamentSetupPanel(this);
+  },
+
+  cancelRecalculateMatchesStartingUp() {
+    this.state.confirmRecalcUpPending = false;
+    getAdminUI()?.renderTournamentSetupPanel(this);
+  },
+
+  async recalculateMatchesStartingUp(confirmed = false) {
+    if (!this.state.tournament || !this.state.setupDraft) return;
+    if (!confirmed) {
+      this.state.confirmRecalcUpPending = true;
+      getAdminUI()?.renderTournamentSetupPanel(this);
+      return;
+    }
+    this.state.confirmRecalcUpPending = false;
+
+    const d = this.state.setupDraft;
+    const cfg = normalizeMatchHandicapConfig(d.matchHandicapConfig);
+    d.matchHandicapConfig = cfg;
+    const strategyId = d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule || "up_headstart";
+
+    const matches = Array.isArray(this.state.tournament.matches) ? this.state.tournament.matches : [];
+    this.captureSnapshot("Tự lưu trước khi tính lại UP chấp đầu trận", true);
+
+    const nextSettings = {
+      ...this.state.tournament.settings,
+      formatType: d.formatType,
+      matchHandicapRule: strategyId,
+      matchHandicapConfig: cfg
+    };
+
+    const updatedMatches = matches.map((m) => {
+      const fmt = m.format === "4B" ? "4B" : "SM";
+      const calc = MatchPlayEngine.calculateStartingUp(fmt, m.teamAPlayers, m.teamBPlayers, strategyId, cfg);
+      return {
+        ...m,
+        startingUp: calc.startingUp
+      };
+    });
+
+    try {
+      await DataService.setFullTournament({
+        ...this.state.tournament,
+        settings: nextSettings,
+        matches: updatedMatches
+      });
+      this.resetMatchForm();
+      getAdminUI()?.renderTournamentSetupPanel(this);
+      this.showToast(`✅ Đã lưu công thức mới & tính lại UP đầu trận cho ${updatedMatches.length} trận (giữ nguyên 100% điểm các hố)!`);
+    } catch (err) {
+      log.logError(err, { details: { action: "recalculateMatchesStartingUp" } });
+      this.showToast(`⚠️ ${err?.message || "Lỗi tính lại UP chấp đầu trận!"}`);
+    }
   },
 
   updateSetupDivision(idx, field, val) {
@@ -475,12 +564,15 @@ export const adminTournamentSetupMixin = {
       guestConfig: normalizedGuestCfg,
       teamCompetition: normalizedTeamCfg,
       matchHandicapRule: d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule,
+      matchHandicapConfig: normalizeMatchHandicapConfig(d.matchHandicapConfig),
       multiDayMatchPlay,
       matchDaysCount,
       teamAName: String(d.teamAName || "").trim() || "ĐỘI A",
+      teamAShort: "",
       captainA: String(d.captainA || "").trim(),
       teamAColor: d.teamAColor || "#ea580c",
       teamBName: String(d.teamBName || "").trim() || "ĐỘI B",
+      teamBShort: "",
       captainB: String(d.captainB || "").trim(),
       teamBColor: d.teamBColor || "#1e3a8a"
     };

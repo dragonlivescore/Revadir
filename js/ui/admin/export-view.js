@@ -221,5 +221,133 @@ export const adminExportMixin = {
         }
       } catch (_) {}
     }
+  },
+
+  renderHtmlExportModal(app, exportSvc) {
+    try {
+      if (!app?.state?.htmlExportModalOpen || !app?.state?.tournament || !exportSvc) return;
+      const bodyEl = document.getElementById("modal-html-export-body");
+      const subEl = document.getElementById("html-export-subtitle");
+      if (!bodyEl) return;
+
+      const tournament = app.state.tournament;
+      const evaluation = app.state.evaluation;
+      const isStroke = isStrokePlayFormat(tournament.settings?.formatType);
+      const options = exportSvc.resolveHtmlReportOptions(tournament, evaluation, app.state.htmlExportOptions || {});
+      app.state.htmlExportOptions = options;
+
+      const built = exportSvc.buildHtmlResultReport(tournament, evaluation, {
+        ...options,
+        slug: app.state.currentSlug || app.state.slug || DataService.tournamentSlug || ""
+      });
+
+      if (subEl) {
+        subEl.textContent = `${tournament.settings?.name || "Dragon Golf Links"} • ${built.fileName}`;
+      }
+
+      const langViActive = options.lang !== "en";
+      const criteriaButtonsHtml = (built.criteriaList || [])
+        .map((c) => {
+          const active = c.id === options.criteria;
+          return `
+            <button type="button" onclick="App.setHtmlExportOption('criteria', '${escapeHtml(c.id)}')"
+              class="px-3 py-1.5 rounded-xl border text-xs font-extrabold transition ${
+                active
+                  ? "bg-emerald-700 border-emerald-700 text-white shadow-xs"
+                  : "bg-white border-slate-300 text-slate-700 hover:border-emerald-400"
+              }">
+              ${escapeHtml(c.label)}
+            </button>
+          `;
+        })
+        .join("");
+
+      const strokeCheckboxesHtml = isStroke
+        ? `
+          <div class="flex flex-wrap items-center gap-4 pt-1">
+            <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+              <input type="checkbox" ${options.showClub ? "checked" : ""}
+                onchange="App.setHtmlExportOption('showClub', this.checked)"
+                class="w-4 h-4 rounded accent-emerald-600" />
+              <span>Hiển thị cột CLB / Đội</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+              <input type="checkbox" ${options.groupEvery5 !== false ? "checked" : ""}
+                onchange="App.setHtmlExportOption('groupEvery5', this.checked)"
+                class="w-4 h-4 rounded accent-emerald-600" />
+              <span>Cách dòng mỗi 5 hạng</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+              <input type="checkbox" ${options.onlyScored ? "checked" : ""}
+                onchange="App.setHtmlExportOption('onlyScored', this.checked)"
+                class="w-4 h-4 rounded accent-emerald-600" />
+              <span>Chỉ hiện Golfer đã có điểm</span>
+            </label>
+          </div>
+        `
+        : "";
+
+      bodyEl.innerHTML = `
+        <div class="space-y-4">
+          <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-xs font-black uppercase tracking-wide text-slate-800">🌐 Ngôn ngữ &amp; Tiêu chí Xuất Kết Quả HTML</h4>
+                <p class="text-[11px] text-slate-500 mt-0.5">Giữ nguyên màu sắc, kẻ bảng và cột chú thích Giải Đạt Được khi mở file HTML hoặc copy dán trực tiếp vào Excel.</p>
+              </div>
+              <div class="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 gap-1 shrink-0">
+                <button type="button" onclick="App.setHtmlExportOption('lang', 'vi')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
+                    langViActive ? "bg-emerald-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  }">
+                  🇻🇳 Tiếng Việt
+                </button>
+                <button type="button" onclick="App.setHtmlExportOption('lang', 'en')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
+                    !langViActive ? "bg-emerald-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  }">
+                  🇬🇧 English
+                </button>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-600 uppercase">Chọn tiêu chí / bảng đấu cần xuất:</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${criteriaButtonsHtml}
+              </div>
+            </div>
+
+            ${strokeCheckboxesHtml}
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <span class="font-mono text-[11px] font-bold text-slate-600 truncate">${escapeHtml(built.fileName)}</span>
+              <div class="flex items-center gap-2 flex-wrap">
+                <button type="button" onclick="App.copyHtmlResultForExcel()" class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition">
+                  📋 Copy bảng (giữ màu) sang Excel
+                </button>
+                <button type="button" onclick="App.downloadHtmlResultReport()" class="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition">
+                  📥 Tải HTML (.html)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-slate-200/80 border border-slate-300 p-3 sm:p-5 overflow-x-auto">
+            <div id="html-export-preview-stage">
+              ${built.fragment}
+            </div>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      log.logError(err, { details: { view: "html-export-modal" } });
+      try {
+        const bodyEl = document.getElementById("modal-html-export-body");
+        if (bodyEl && app?.state?.htmlExportModalOpen) {
+          bodyEl.innerHTML = `<div class="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs font-bold text-rose-800">Không thể tạo báo cáo HTML lúc này.</div>`;
+        }
+      } catch (_) {}
+    }
   }
 };

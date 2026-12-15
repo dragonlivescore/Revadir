@@ -64,7 +64,7 @@ export const backupToolsMixin = {
   closeEngineModal() {
     this.state.engineModalOpen = false;
     document.getElementById("modal-engine-switch")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
+    if (!this.state.openScorecardId && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.htmlExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -121,7 +121,7 @@ export const backupToolsMixin = {
     this.state.opsDashboardOpen = false;
     this._clearOpsRefreshTimer();
     document.getElementById("modal-ops-dashboard")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.htmlExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -174,7 +174,7 @@ export const backupToolsMixin = {
   closeAuditModal() {
     this.state.auditModalOpen = false;
     document.getElementById("modal-audit-log")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.officialExportModalOpen && !this.state.htmlExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
     }
   },
@@ -216,8 +216,181 @@ export const backupToolsMixin = {
   closeOfficialExportModal() {
     this.state.officialExportModalOpen = false;
     document.getElementById("modal-official-export")?.classList.add("hidden");
-    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.preflightModalOpen) {
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.htmlExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
+    }
+  },
+
+  async _safeRenderHtmlExportModal() {
+    if (!this.state.htmlExportModalOpen) return;
+    try {
+      const [ui, exportSvc] = await Promise.all([loadAdminUI(), loadOfficialExportService()]);
+      ui.renderHtmlExportModal?.(this, exportSvc);
+    } catch (err) {
+      log.logError(err, { details: { action: "_safeRenderHtmlExportModal" } });
+    }
+  },
+
+  async openHtmlExportModal() {
+    if (!this.state.tournament) return;
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.openPinModal("admin");
+      return;
+    }
+    let ui;
+    let exportSvc;
+    try {
+      [ui, exportSvc] = await Promise.all([loadAdminUI(), loadOfficialExportService()]);
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { modal: "html-export" } });
+      this.showToast("⚠️ Không tải được giao diện xuất kết quả HTML. Kiểm tra mạng!");
+      return;
+    }
+    this.state.htmlExportOptions = exportSvc.resolveHtmlReportOptions(
+      this.state.tournament,
+      this.state.evaluation,
+      this.state.htmlExportOptions || {}
+    );
+    this.state.htmlExportModalOpen = true;
+    ui.renderHtmlExportModal?.(this, exportSvc);
+    toggleElHidden("modal-html-export", false);
+    document.body.style.overflow = "hidden";
+  },
+
+  closeHtmlExportModal() {
+    this.state.htmlExportModalOpen = false;
+    document.getElementById("modal-html-export")?.classList.add("hidden");
+    if (!this.state.openScorecardId && !this.state.engineModalOpen && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.preflightModalOpen) {
+      document.body.style.overflow = "";
+    }
+  },
+
+  async setHtmlExportOption(key, value) {
+    if (!this.state.tournament) return;
+    try {
+      const [ui, exportSvc] = await Promise.all([loadAdminUI(), loadOfficialExportService()]);
+      const next = { ...(this.state.htmlExportOptions || {}), [key]: value };
+      this.state.htmlExportOptions = exportSvc.resolveHtmlReportOptions(
+        this.state.tournament,
+        this.state.evaluation,
+        next
+      );
+      ui.renderHtmlExportModal?.(this, exportSvc);
+    } catch (err) {
+      log.logError(err, { details: { action: "setHtmlExportOption", key } });
+    }
+  },
+
+  async downloadHtmlResultReport() {
+    if (!this.state.tournament) return null;
+    try {
+      const exportSvc = await loadOfficialExportService();
+      const options = exportSvc.resolveHtmlReportOptions(
+        this.state.tournament,
+        this.state.evaluation,
+        this.state.htmlExportOptions || {}
+      );
+      const res = exportSvc.downloadHtmlResultReport(this.state.tournament, this.state.evaluation, {
+        ...options,
+        slug: this.state.currentSlug || this.state.slug || DataService.tournamentSlug || ""
+      });
+      this.showToast(`📥 Đã tải file kết quả HTML: ${res.fileName}`);
+      return res;
+    } catch (err) {
+      log.logError(err, { details: { action: "downloadHtmlResultReport" } });
+      this.showToast("⚠️ Không thể xuất file HTML. Vui lòng thử lại!");
+      return null;
+    }
+  },
+
+  async copyHtmlResultForExcel() {
+    if (!this.state.tournament) return false;
+    try {
+      const exportSvc = await loadOfficialExportService();
+      const options = exportSvc.resolveHtmlReportOptions(
+        this.state.tournament,
+        this.state.evaluation,
+        this.state.htmlExportOptions || {}
+      );
+      const built = exportSvc.buildHtmlResultReport(this.state.tournament, this.state.evaluation, {
+        ...options,
+        slug: this.state.currentSlug || this.state.slug || DataService.tournamentSlug || ""
+      });
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.write === "function" &&
+        typeof ClipboardItem !== "undefined"
+      ) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([built.fragment], { type: "text/html" }),
+            "text/plain": new Blob([built.tsv], { type: "text/plain" })
+          })
+        ]);
+        this.showToast("✅ Đã copy bảng kết quả (có màu) — bấm Ctrl+V để dán thẳng vào Excel!");
+        return true;
+      }
+
+      const stageEl = typeof document !== "undefined" ? document.getElementById("html-export-preview-stage") : null;
+      if (stageEl && typeof window !== "undefined" && typeof window.getSelection === "function" && typeof document.createRange === "function") {
+        const range = document.createRange();
+        range.selectNodeContents(stageEl);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const ok = document.execCommand?.("copy");
+        sel.removeAllRanges();
+        if (ok) {
+          this.showToast("✅ Đã copy bảng kết quả (có màu) — bấm Ctrl+V để dán thẳng vào Excel!");
+          return true;
+        }
+      }
+
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(built.tsv);
+        this.showToast("📋 Đã copy dữ liệu bảng (TSV) — dán vào Excel bằng Ctrl+V.");
+        return true;
+      }
+      this.showToast("⚠️ Trình duyệt không hỗ trợ copy tự động — hãy dùng nút Tải HTML rồi mở bằng Excel!");
+      return false;
+    } catch (err) {
+      log.logError(err, { details: { action: "copyHtmlResultForExcel" } });
+      this.showToast("⚠️ Không copy được vào clipboard — hãy dùng nút Tải File HTML (.html)!");
+      return false;
+    }
+  },
+
+  async printHtmlResultReport() {
+    if (!this.state.tournament) return;
+    try {
+      const exportSvc = await loadOfficialExportService();
+      const options = exportSvc.resolveHtmlReportOptions(
+        this.state.tournament,
+        this.state.evaluation,
+        this.state.htmlExportOptions || {}
+      );
+      const html = exportSvc.buildHtmlResultDocument(this.state.tournament, this.state.evaluation, {
+        ...options,
+        slug: this.state.currentSlug || this.state.slug || DataService.tournamentSlug || ""
+      });
+      const win = typeof window !== "undefined" ? window.open("", "_blank", "width=960,height=1000") : null;
+      if (!win) {
+        this.showToast("⚠️ Trình duyệt đang chặn popup In — hãy dùng nút Tải File HTML (.html)!");
+        return;
+      }
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      setTimeout(() => {
+        try {
+          win.print();
+        } catch (_) {}
+      }, 250);
+    } catch (err) {
+      log.logError(err, { details: { action: "printHtmlResultReport" } });
+      this.showToast("⚠️ Không mở được bản in HTML!");
     }
   },
 
@@ -325,6 +498,7 @@ export const backupToolsMixin = {
       !this.state.opsDashboardOpen &&
       !this.state.auditModalOpen &&
       !this.state.officialExportModalOpen &&
+      !this.state.htmlExportModalOpen &&
       typeof document !== "undefined" &&
       document.body?.style
     ) {

@@ -1,0 +1,970 @@
+/**
+ * ============================================================================
+ * XUẤT BÁO CÁO KẾT QUẢ HTML CÓ MÀU (SONG NGỮ VI / EN • COPY TRỰC TIẾP SANG EXCEL)
+ * ============================================================================
+ * - Bố cục bảng kết quả sạch, giữ màu sắc & căn lề bằng inline styles tương thích Excel.
+ * - Hỗ trợ lọc theo từng tiêu chí giải: Tổng hợp, Best Gross, Best Net, từng Bảng đấu,
+ *   Danh sách đạt giải, Giải Đồng Đội, và từng Ngày của Match Play.
+ * - Có cột chú thích Giải Đạt Được (và ghi chú cắt âm / countback) bên cạnh từng Golfer.
+ * - Tuyệt đối không đưa mã PIN, token hay thông tin nhạy cảm vào báo cáo HTML.
+ */
+
+import { getCourseData, normalizeActiveCourseCombos } from "../../config/courses.js";
+import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
+import { StrokePlayEngine, TOURNAMENT_FORMATS, isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
+import { sanitizeTournamentSlug } from "../data/constants.js";
+import { escapeHtml } from "../../utils/dom.js";
+import { formatVietnamDateStamp } from "./manifest.js";
+
+const COLOR_HEADER_BG = "#005a32";
+const COLOR_HEADER_FG = "#ffffff";
+const COLOR_TITLE_TEXT = "#005a32";
+const COLOR_META_TEXT = "#0000cc";
+const COLOR_BORDER = "#d1d5db";
+const COLOR_GRAND_BG = "#fef3c7";
+const COLOR_GRAND_FG = "#92400e";
+const COLOR_PRIZE_BG = "#dcfce7";
+const COLOR_PRIZE_FG = "#166534";
+const COLOR_STRIPE_BG = "#f8fafc";
+const COLOR_TEAM_A_BG = "#ffedd5";
+const COLOR_TEAM_A_FG = "#9a3412";
+const COLOR_TEAM_B_BG = "#dbeafe";
+const COLOR_TEAM_B_FG = "#1e3a8a";
+const COLOR_TIE_BG = "#f1f5f9";
+const COLOR_TIE_FG = "#334155";
+
+const MONTH_ABBR_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const I18N = {
+  vi: {
+    systemTitle: "Dragon Golf Links — Bảng Kết Quả Giải Đấu",
+    formatPrefix: "Thể thức",
+    coursePrefix: "Sân",
+    statusPrefix: "Trạng thái",
+    criteriaTitle: {
+      all_combined: "Tổng Hợp Kết Quả Toàn Giải",
+      best_gross: "Kết Quả Toàn Giải - Điểm Gross (Best Gross)",
+      best_net: "Kết Quả Toàn Giải - Điểm Net (Best Net)",
+      best_points: "Kết Quả Toàn Giải - Điểm Stableford",
+      prizes_only: "Tổng Hợp Danh Sách Golfer Đạt Giải",
+      team_competition: "Kết Quả Giải Đồng Đội",
+      match_all: "Kết Quả Đối Kháng Toàn Giải"
+    },
+    divisionHeading: (divName, minHdc, maxHdc, hasRange) =>
+      hasRange ? `Kết Quả ${divName} (${minHdc}-${maxHdc}) - Điểm Net` : `Kết Quả ${divName} - Điểm Net`,
+    divisionStablefordHeading: (divName, minHdc, maxHdc, hasRange) =>
+      hasRange ? `Kết Quả ${divName} (${minHdc}-${maxHdc}) - Điểm Stableford` : `Kết Quả ${divName} - Điểm Stableford`,
+    matchDayHeading: (dayNum, courseName) => `Kết Quả Đối Kháng Ngày ${dayNum} — ${courseName}`,
+    cols: {
+      rank: "Hạng",
+      golfer: "Golfer",
+      club: "CLB / Đội",
+      division: "Bảng",
+      score: "Gross",
+      hcpIndex: "HDC Index",
+      courseHcp: "HDC Sân",
+      hcpAllow: "% HDC",
+      netHcp: "HDC Net",
+      net: "Net",
+      points: "Điểm",
+      thru: "Thru",
+      award: "Giải Đạt Được / Ghi Chú"
+    },
+    matchCols: {
+      match: "Trận",
+      format: "Thể thức",
+      teamA: "Đội A",
+      teamB: "Đội B",
+      handicap: "Chấp UP",
+      thru: "Thru",
+      result: "Kết Quả / Ghi Chú",
+      points: "Điểm"
+    },
+    teamCols: {
+      rank: "Hạng",
+      club: "CLB / Đội",
+      totalNet: "Tổng Net",
+      totalHdc: "Tổng HDC",
+      award: "Giải Đạt Được / Ghi Chú"
+    },
+    awards: {
+      bestGross: "Best Gross",
+      bestNet: "Best Net",
+      bestPoints: "Best Points",
+      divSlots: ["Giải Nhất", "Giải Nhì", "Giải Ba"],
+      teamSlots: ["Vô Địch Đồng Đội", "Giải Nhì Đồng Đội", "Giải Ba Đồng Đội"],
+      netCutTag: (cutVal) => `Cắt âm ${cutVal}`,
+      obTag: "OB (Loại)",
+      notStarted: "Chưa xuất phát",
+      playing: (thru) => `Đang đánh (${thru})`
+    },
+    excludedHeader: "Các golfer sau bị loại (OB) và không đưa vào bảng xếp hạng:",
+    tieNote9631:
+      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback '9-6-3-1' (tổng điểm Net 9 hố sau, 6 hố cuối, 3 hố cuối và hố cuối cùng). Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
+    tieNote18to1:
+      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback từng hố ngược từ Hố 18 về Hố 1 theo cụm sân. Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
+    tieNoteGross:
+      "Giải Best Gross xét tổng gậy Gross thực tế thấp nhất (không áp dụng Handicap, đồng điểm xét Countback trực tiếp).",
+    emptyRows: "Chưa có dữ liệu golfer phù hợp với tiêu chí đã chọn.",
+    matchSummary: (teamA, ptsA, teamB, ptsB, statusText) =>
+      `Tổng tỷ số: ${teamA} ${ptsA} — ${ptsB} ${teamB} • ${statusText}`,
+    matchChampion: {
+      A: (name) => `${name} Vô Địch`,
+      B: (name) => `${name} Vô Địch`,
+      TIE: "Hòa Toàn Giải (TIED)",
+      LIVE: "Đang thi đấu"
+    }
+  },
+  en: {
+    systemTitle: "Dragon Golf Links — Tournament Manager",
+    formatPrefix: "Format",
+    coursePrefix: "Course",
+    statusPrefix: "Status",
+    criteriaTitle: {
+      all_combined: "Full Tournament Results Summary",
+      best_gross: "Traditional Results - Gross Scores (Best Gross)",
+      best_net: "Traditional Results - Net Scores",
+      best_points: "Stableford Results - Points",
+      prizes_only: "Official Award Winners Summary",
+      team_competition: "Team Competition Results",
+      match_all: "Match Play Results - Overall"
+    },
+    divisionHeading: (divName, minHdc, maxHdc, hasRange) =>
+      hasRange ? `${divName} (${minHdc}-${maxHdc}) - Net Scores` : `${divName} - Net Scores`,
+    divisionStablefordHeading: (divName, minHdc, maxHdc, hasRange) =>
+      hasRange ? `${divName} (${minHdc}-${maxHdc}) - Stableford Points` : `${divName} - Stableford Points`,
+    matchDayHeading: (dayNum, courseName) => `Match Play Day ${dayNum} — ${courseName}`,
+    cols: {
+      rank: "Rank",
+      golfer: "Golfer",
+      club: "Club / Team",
+      division: "Division",
+      score: "Score",
+      hcpIndex: "Handicap Index",
+      courseHcp: "Course Hcap",
+      hcpAllow: "Hcap Allow",
+      netHcp: "Net Hcap",
+      net: "Net",
+      points: "Points",
+      thru: "Thru",
+      award: "Award / Note"
+    },
+    matchCols: {
+      match: "Match",
+      format: "Format",
+      teamA: "Team A",
+      teamB: "Team B",
+      handicap: "Starting UP",
+      thru: "Thru",
+      result: "Result / Note",
+      points: "Points"
+    },
+    teamCols: {
+      rank: "Rank",
+      club: "Club / Team",
+      totalNet: "Total Net",
+      totalHdc: "Total Hcap",
+      award: "Award / Note"
+    },
+    awards: {
+      bestGross: "Best Gross",
+      bestNet: "Best Net",
+      bestPoints: "Best Points",
+      divSlots: ["1st Place", "2nd Place", "3rd Place"],
+      teamSlots: ["Team Champion", "2nd Place Team", "3rd Place Team"],
+      netCutTag: (cutVal) => `Net Cut ${cutVal}`,
+      obTag: "DQ / OB",
+      notStarted: "Not Started",
+      playing: (thru) => `In Progress (${thru})`
+    },
+    excludedHeader: "The following golfers were disqualified / excluded from the results:",
+    tieNote9631:
+      "Ties have been broken using the 'Last 9631' method by examining the accumulated scores over the final 9 holes, final 6 holes, final 3 holes and the final 1 hole. Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
+    tieNote18to1:
+      "Ties have been broken using hole-by-hole countback backward from hole 18 to hole 1 of the course card. Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
+    tieNoteGross:
+      "Best Gross is awarded based on lowest total gross strokes without handicap allowance; ties are broken by countback.",
+    emptyRows: "No golfers match the selected category.",
+    matchSummary: (teamA, ptsA, teamB, ptsB, statusText) =>
+      `Overall Score: ${teamA} ${ptsA} — ${ptsB} ${teamB} • ${statusText}`,
+    matchChampion: {
+      A: (name) => `${name} Champion`,
+      B: (name) => `${name} Champion`,
+      TIE: "Match Tied",
+      LIVE: "In Progress"
+    }
+  }
+};
+
+function formatDateLine(settings = {}, lang = "vi", fallbackTs = Date.now()) {
+  const rawDate = String(settings.endDate || settings.startDate || "").trim();
+  const ymd = rawDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  let dayStr;
+  let monthIdx;
+  let yearStr;
+  if (ymd) {
+    yearStr = ymd[1];
+    monthIdx = Math.max(0, Math.min(11, parseInt(ymd[2], 10) - 1));
+    dayStr = ymd[3].padStart(2, "0");
+  } else {
+    const d = new Date(Number(fallbackTs) || Date.now());
+    yearStr = String(d.getFullYear());
+    monthIdx = d.getMonth();
+    dayStr = String(d.getDate()).padStart(2, "0");
+  }
+  if (lang === "en") {
+    return `${dayStr}-${MONTH_ABBR_EN[monthIdx]}-${yearStr}`;
+  }
+  return `${dayStr}/${String(monthIdx + 1).padStart(2, "0")}/${yearStr}`;
+}
+
+function getFormatDisplayName(formatType, lang = "vi") {
+  if (lang === "en") {
+    if (formatType === "stroke_sys36") return "Stroke Play • System 36";
+    if (formatType === "stroke_stableford") return "Stroke Play • Stableford";
+    if (formatType === "match_scratch") return "Match Play • Scratch (0 UP)";
+    if (formatType === "match_up_cap") return "Match Play • Starting UP";
+    return "Stroke Play • Net Score";
+  }
+  const found = TOURNAMENT_FORMATS.find((f) => f.id === formatType);
+  return found ? found.shortLabel : "Đấu Gậy (Stroke Play)";
+}
+
+function formatDivisionLabel(div, lang = "vi") {
+  const raw = String(div?.name || "").trim();
+  if (!raw) return lang === "en" ? "Division A" : "Bảng A";
+  if (lang === "en") {
+    if (/^bảng\s+/i.test(raw)) {
+      return `Division ${raw.replace(/^bảng\s+/i, "").trim()}`;
+    }
+    if (/^division\s+/i.test(raw)) return raw;
+    return `Division ${raw}`;
+  }
+  return /^bảng\b/i.test(raw) ? raw : `Bảng ${raw}`;
+}
+
+function formatPrizeAnnotation(golfer, lang = "vi", divisions = [], formatType = "stroke_net") {
+  const t = I18N[lang] || I18N.vi;
+  const code = String(golfer?.prizeBadge?.code || "");
+  const parts = [];
+
+  if (code === "BEST_GROSS") {
+    parts.push(t.awards.bestGross);
+  } else if (code === "BEST_NET") {
+    parts.push(formatType === "stroke_stableford" ? t.awards.bestPoints : t.awards.bestNet);
+  } else if (code.startsWith("DIV_")) {
+    const lastUnderscore = code.lastIndexOf("_");
+    const divId = code.slice(4, lastUnderscore);
+    const slotNum = parseInt(code.slice(lastUnderscore + 1), 10) || 1;
+    const divObj = (divisions || []).find((d) => d.id === divId) || { name: golfer?.divisionName || "" };
+    const divLabel = formatDivisionLabel(divObj, lang);
+    const slotLabel = t.awards.divSlots[slotNum - 1] || `#${slotNum}`;
+    parts.push(`${slotLabel} (${divLabel})`);
+  }
+
+  if (golfer?.isNetCut) {
+    const divObj = (divisions || []).find((d) => d.id === golfer?.divisionId);
+    const cutVal = divObj?.negCutLimit;
+    if (cutVal !== null && cutVal !== undefined) {
+      parts.push(t.awards.netCutTag(cutVal));
+    }
+  }
+
+  if (golfer && Number(golfer.played) > 0 && !golfer.isFinished) {
+    parts.push(t.awards.playing(golfer.thruLabel || `${golfer.played}/18`));
+  }
+
+  return {
+    code,
+    hasPrize: Boolean(code),
+    isGrand: code === "BEST_GROSS" || code === "BEST_NET",
+    text: parts.join(" • ")
+  };
+}
+
+function formatHandicapIndexText(golfer) {
+  if (!golfer) return "";
+  if (golfer.useSystem36) {
+    return golfer.played > 0 ? `${Number(golfer.numericHdc || 0).toFixed(1)}` : "Sys36";
+  }
+  const n = Number(golfer.numericHdc ?? golfer.effectiveHdc);
+  return Number.isFinite(n) ? n.toFixed(1) : "";
+}
+
+function formatCourseHcpText(golfer) {
+  if (!golfer) return "";
+  if (golfer.useSystem36 && golfer.played === 0) return "-";
+  const n = Number(golfer.effectiveHdc ?? golfer.numericHdc);
+  return Number.isFinite(n) ? String(Math.round(n)) : "";
+}
+
+function buildCriteriaList(tournament, evaluation, lang = "vi") {
+  const isEn = lang === "en";
+  const settings = tournament?.settings || {};
+  const formatType = settings.formatType || "stroke_net";
+  const isStroke = isStrokePlayFormat(formatType);
+  const ev =
+    evaluation && evaluation.mode === (isStroke ? "stroke" : "matchplay")
+      ? evaluation
+      : isStroke
+        ? StrokePlayEngine.evaluateTournament(tournament || {})
+        : MatchPlayEngine.evaluateTournament(tournament || {});
+
+  if (isStroke) {
+    const items = [
+      { id: "all_combined", label: isEn ? "All Categories (Full)" : "Tổng hợp đầy đủ" },
+      { id: "best_gross", label: "Best Gross" },
+      {
+        id: "best_net",
+        label: formatType === "stroke_stableford" ? "Best Points (Stableford)" : "Best Net"
+      }
+    ];
+    (ev.divisions || []).forEach((div) => {
+      const divName = formatDivisionLabel(div, lang);
+      const hasRange =
+        Number.isFinite(div?.minHdc) &&
+        Number.isFinite(div?.maxHdc) &&
+        !/LADY|NỮ|WOMAN|LADIES/i.test(String(div?.name || ""));
+      items.push({
+        id: `div:${div.id}`,
+        label: hasRange ? `${divName} (${div.minHdc}–${div.maxHdc})` : divName
+      });
+    });
+    items.push({ id: "prizes_only", label: isEn ? "Award Winners Only" : "DS Đạt Giải Thưởng" });
+    if (ev.teamCompetition?.enabled) {
+      items.push({ id: "team_competition", label: isEn ? "Team Competition" : "Giải Đồng Đội" });
+    }
+    return { items, ev, isStroke: true };
+  }
+
+  const items = [{ id: "match_all", label: isEn ? "All Match Play Days" : "Toàn giải Đối kháng" }];
+  const daysPresent = Array.from(
+    new Set((ev.evaluatedMatches || []).map((m) => normalizeMatchDay(m.day)))
+  ).sort((a, b) => a - b);
+  daysPresent.forEach((d) => {
+    items.push({ id: `match_day_${d}`, label: isEn ? `Day ${d}` : `Ngày ${d}` });
+  });
+  return { items, ev, isStroke: false };
+}
+
+export function listHtmlReportCriteria(tournament, evaluation = null, lang = "vi") {
+  return buildCriteriaList(tournament, evaluation, lang).items;
+}
+
+export function resolveHtmlReportOptions(tournament, evaluation = null, rawOverrides = {}) {
+  const ov = rawOverrides && typeof rawOverrides === "object" ? rawOverrides : {};
+  const lang = ov.lang === "en" ? "en" : "vi";
+  const { items } = buildCriteriaList(tournament, evaluation, lang);
+  const validIds = new Set(items.map((it) => it.id));
+  const defaultCriteria = items[0]?.id || "all_combined";
+  const criteria = validIds.has(ov.criteria) ? ov.criteria : defaultCriteria;
+  return {
+    lang,
+    criteria,
+    showClub: Boolean(ov.showClub),
+    groupEvery5: ov.groupEvery5 !== false,
+    onlyScored: Boolean(ov.onlyScored)
+  };
+}
+
+export function buildHtmlResultFilename(tournament, options = {}, exportedAt = Date.now(), slugOverride = "") {
+  const settings = tournament?.settings || {};
+  const rawSlug = slugOverride || tournament?.slug || settings.slug || settings.name || "giai-golf";
+  const safeSlug = sanitizeTournamentSlug(rawSlug) || "giai-golf";
+  const datePart = formatVietnamDateStamp(exportedAt);
+  const langPart = options.lang === "en" ? "EN" : "VI";
+  const critRaw = String(options.criteria || "all").replace(/^div:/, "div-").replace(/[^a-zA-Z0-9_-]+/g, "-");
+  return `KetQua_${safeSlug}_${critRaw}_${langPart}_${datePart}.html`;
+}
+
+function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
+  const { lang, showClub, groupEvery5 } = options;
+  const { formatType, divisions, useRawNet = false, showDivisionCol = false, tsvLines = [] } = context;
+  const t = I18N[lang] || I18N.vi;
+  const isStableford = formatType === "stroke_stableford";
+
+  const headers = [
+    t.cols.rank,
+    t.cols.golfer,
+    ...(showClub ? [t.cols.club] : []),
+    ...(showDivisionCol ? [t.cols.division] : []),
+    t.cols.score,
+    t.cols.hcpIndex,
+    t.cols.courseHcp,
+    t.cols.hcpAllow,
+    t.cols.netHcp,
+    isStableford ? t.cols.points : t.cols.net,
+    t.cols.award
+  ];
+
+  tsvLines.push(sectionTitle);
+  tsvLines.push(headers.join("\t"));
+
+  const thStyle =
+    `background-color:${COLOR_HEADER_BG};color:${COLOR_HEADER_FG};font-weight:700;` +
+    `padding:6px 8px;border:1px solid #004225;text-align:center;font-size:12px;white-space:nowrap;`;
+
+  if (!rows || rows.length === 0) {
+    return `
+      <div style="margin:14px 0 18px 0;">
+        <h2 style="text-align:center;color:${COLOR_TITLE_TEXT};font-size:18px;font-weight:700;margin:0 0 10px 0;">${escapeHtml(sectionTitle)}</h2>
+        <div style="text-align:center;font-style:italic;color:#475569;padding:12px 0;font-size:13px;">${escapeHtml(t.emptyRows)}</div>
+      </div>
+    `;
+  }
+
+  const bodyRowsHtml = [];
+  rows.forEach((g, idx) => {
+    if (groupEvery5 && idx > 0 && idx % 5 === 0) {
+      bodyRowsHtml.push(
+        `<tr><td colspan="${headers.length}" style="height:10px;border:none;background-color:#ffffff;padding:0;"></td></tr>`
+      );
+    }
+
+    const prizeInfo = formatPrizeAnnotation(g, lang, divisions, formatType);
+    const rowBg = prizeInfo.isGrand
+      ? COLOR_GRAND_BG
+      : prizeInfo.hasPrize
+        ? COLOR_PRIZE_BG
+        : idx % 2 === 1
+          ? COLOR_STRIPE_BG
+          : "#ffffff";
+
+    const grossText = g.played > 0 && g.rawGrossTotal !== null ? String(g.rawGrossTotal) : "-";
+    const hcpIdxText = formatHandicapIndexText(g);
+    const courseHcpText = formatCourseHcpText(g);
+    const allowText = formatType === "stroke_sys36" && g.played === 0 ? "-" : "100";
+    const netHcpText = courseHcpText;
+    const netVal = useRawNet ? (g.rawNet ?? g.officialNet) : g.officialNet;
+    const netOrPtsText =
+      g.played > 0
+        ? isStableford
+          ? String(g.stablefordTotal)
+          : netVal !== null && netVal !== undefined
+            ? String(netVal)
+            : "-"
+        : "-";
+
+    const rankDisp = g.played > 0 ? String(g.rankLabel || "-") : "-";
+    const tdBase = `padding:4px 8px;border-bottom:1px solid ${COLOR_BORDER};font-size:12.5px;background-color:${rowBg};color:#111827;`;
+    const awardColor = prizeInfo.isGrand ? COLOR_GRAND_FG : prizeInfo.hasPrize ? COLOR_PRIZE_FG : "#475569";
+    const awardWeight = prizeInfo.hasPrize ? "font-weight:700;" : "font-weight:400;";
+
+    tsvLines.push(
+      [
+        rankDisp,
+        g.name,
+        ...(showClub ? [g.club || ""] : []),
+        ...(showDivisionCol ? [g.divisionName || ""] : []),
+        grossText,
+        hcpIdxText,
+        courseHcpText,
+        allowText,
+        netHcpText,
+        netOrPtsText,
+        prizeInfo.text
+      ].join("\t")
+    );
+
+    bodyRowsHtml.push(`
+      <tr>
+        <td style="${tdBase}text-align:right;font-weight:700;width:48px;">${escapeHtml(rankDisp)}</td>
+        <td style="${tdBase}text-align:left;font-weight:${prizeInfo.hasPrize ? "700" : "500"};white-space:nowrap;">${escapeHtml(g.name)}</td>
+        ${showClub ? `<td style="${tdBase}text-align:left;">${escapeHtml(g.club || "")}</td>` : ""}
+        ${showDivisionCol ? `<td style="${tdBase}text-align:center;">${escapeHtml(g.divisionName || "")}</td>` : ""}
+        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(grossText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(hcpIdxText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(courseHcpText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(allowText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(netHcpText)}</td>
+        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netOrPtsText)}</td>
+        <td style="${tdBase}text-align:left;color:${awardColor};${awardWeight}">${escapeHtml(prizeInfo.text)}</td>
+      </tr>
+    `);
+  });
+
+  return `
+    <div style="margin:14px 0 20px 0;">
+      <h2 style="text-align:center;color:${COLOR_TITLE_TEXT};font-size:18px;font-weight:700;margin:0 0 10px 0;">${escapeHtml(sectionTitle)}</h2>
+      <table style="width:100%;border-collapse:collapse;margin:0 auto;font-family:'Times New Roman',Georgia,serif;">
+        <thead>
+          <tr>
+            ${headers
+              .map((h, i) => {
+                const align = i === 1 || i === headers.length - 1 ? "left" : i === 0 ? "center" : "right";
+                return `<th style="${thStyle}text-align:${align};">${escapeHtml(h)}</th>`;
+              })
+              .join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${bodyRowsHtml.join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderTeamCompetitionHtml(ev, options, tsvLines) {
+  const { lang } = options;
+  const t = I18N[lang] || I18N.vi;
+  const tc = ev?.teamCompetition;
+  if (!tc || !tc.enabled) return "";
+
+  const teams = Array.isArray(tc.teams) ? tc.teams : [];
+  const divs = Array.isArray(tc.divisions) ? tc.divisions : [];
+  const title = t.criteriaTitle.team_competition;
+
+  const headers = [
+    t.teamCols.rank,
+    t.teamCols.club,
+    ...divs.map((d) => `${d.name} (Top ${tc.countBestPerDiv})`),
+    t.teamCols.totalNet,
+    t.teamCols.totalHdc,
+    t.teamCols.award
+  ];
+  tsvLines.push(title);
+  tsvLines.push(headers.join("\t"));
+
+  const thStyle =
+    `background-color:${COLOR_HEADER_BG};color:${COLOR_HEADER_FG};font-weight:700;` +
+    `padding:6px 8px;border:1px solid #004225;text-align:center;font-size:12px;`;
+
+  const rowsHtml = teams
+    .map((team, idx) => {
+      const hasAward = Boolean(team.award?.shortLabel);
+      const rowBg = idx === 0 && hasAward ? COLOR_GRAND_BG : hasAward ? COLOR_PRIZE_BG : idx % 2 === 1 ? COLOR_STRIPE_BG : "#ffffff";
+      const tdBase = `padding:5px 8px;border-bottom:1px solid ${COLOR_BORDER};font-size:12.5px;background-color:${rowBg};color:#111827;`;
+      const netText =
+        team.countedTotal > 0
+          ? team.isAllCountedFinished
+            ? String(team.totalOfficialNet)
+            : `${team.totalNetToParText} (${team.totalProjectedNet})`
+          : "-";
+      const hdcText = team.totalTeamHdc !== null && team.totalTeamHdc !== undefined ? String(team.totalTeamHdc) : "-";
+      const awardText =
+        team.award?.shortLabel ||
+        (idx < 3 && team.countedTotal > 0 ? t.awards.teamSlots[idx] : "") ||
+        team.tieBreakNote ||
+        "";
+
+      const divCells = divs.map((d) => {
+        const dr = (team.divisions || []).find((x) => x.code === d.code);
+        if (!dr || dr.countedCount <= 0) return "-";
+        return dr.isAllCountedFinished ? String(dr.totalOfficialNet) : `${dr.totalNetToParText}`;
+      });
+
+      tsvLines.push([team.rankLabel || "-", team.clubName, ...divCells, netText, hdcText, awardText].join("\t"));
+
+      return `
+        <tr>
+          <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtml(String(team.rankLabel || "-"))}</td>
+          <td style="${tdBase}text-align:left;font-weight:700;">${escapeHtml(team.clubName || "")}</td>
+          ${divCells.map((val) => `<td style="${tdBase}text-align:center;">${escapeHtml(val)}</td>`).join("")}
+          <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netText)}</td>
+          <td style="${tdBase}text-align:right;">${escapeHtml(hdcText)}</td>
+          <td style="${tdBase}text-align:left;font-weight:${hasAward ? "700" : "400"};color:${hasAward ? COLOR_PRIZE_FG : "#475569"};">${escapeHtml(awardText)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <div style="margin:14px 0 20px 0;">
+      <h2 style="text-align:center;color:${COLOR_TITLE_TEXT};font-size:18px;font-weight:700;margin:0 0 10px 0;">${escapeHtml(title)}</h2>
+      <table style="width:100%;border-collapse:collapse;margin:0 auto;font-family:'Times New Roman',Georgia,serif;">
+        <thead>
+          <tr>${headers.map((h) => `<th style="${thStyle}">${escapeHtml(h)}</th>`).join("")}</tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderMatchPlayHtml(ev, settings, options, tsvLines) {
+  const { lang, criteria } = options;
+  const t = I18N[lang] || I18N.vi;
+  const teamAName = String(settings.teamAName || "ĐỘI A").trim();
+  const teamBName = String(settings.teamBName || "ĐỘI B").trim();
+  const matches = [...(ev.evaluatedMatches || [])].sort((a, b) => {
+    const dayDiff = normalizeMatchDay(a.day) - normalizeMatchDay(b.day);
+    if (dayDiff !== 0) return dayDiff;
+    return (Number(a.matchNumber) || 0) - (Number(b.matchNumber) || 0);
+  });
+
+  const dayFilterMatch = /^match_day_(\d+)$/.exec(criteria);
+  const filterDayNum = dayFilterMatch ? Number(dayFilterMatch[1]) : null;
+  const daysPresent = Array.from(new Set(matches.map((m) => normalizeMatchDay(m.day)))).sort((a, b) => a - b);
+  const daysToShow = filterDayNum ? [filterDayNum] : daysPresent.length > 0 ? daysPresent : [1];
+
+  const champStatus =
+    ev.champion === "A"
+      ? t.matchChampion.A(teamAName)
+      : ev.champion === "B"
+        ? t.matchChampion.B(teamBName)
+        : ev.champion === "TIE"
+          ? t.matchChampion.TIE
+          : t.matchChampion.LIVE;
+
+  const summaryBanner = `
+    <div style="text-align:center;background-color:#f0fdf4;border:1px solid #86efac;padding:8px 12px;margin:10px auto 14px auto;font-size:13.5px;font-weight:700;color:#14532d;">
+      ${escapeHtml(t.matchSummary(teamAName, ev.confirmedA ?? 0, teamBName, ev.confirmedB ?? 0, champStatus))}
+    </div>
+  `;
+
+  const thStyle =
+    `background-color:${COLOR_HEADER_BG};color:${COLOR_HEADER_FG};font-weight:700;` +
+    `padding:6px 8px;border:1px solid #004225;text-align:center;font-size:12px;`;
+
+  const dayBlocks = daysToShow
+    .map((dayNum) => {
+      const course = MatchPlayEngine.getCourseForDay(dayNum, settings);
+      const dayMatches = matches.filter((m) => normalizeMatchDay(m.day) === dayNum);
+      const heading = t.matchDayHeading(dayNum, course.name);
+      const headers = [
+        t.matchCols.match,
+        t.matchCols.format,
+        teamAName,
+        teamBName,
+        t.matchCols.handicap,
+        t.matchCols.thru,
+        t.matchCols.result,
+        t.matchCols.points
+      ];
+      tsvLines.push(heading);
+      tsvLines.push(headers.join("\t"));
+
+      const rowsHtml = dayMatches
+        .map((m, idx) => {
+          const s = m.stats || {};
+          const teamAText = (m.teamAPlayers || []).map((p) => `${p.name} (${p.hdc})`).join(" / ");
+          const teamBText = (m.teamBPlayers || []).map((p) => `${p.name} (${p.hdc})`).join(" / ");
+          const upLabel = MatchPlayEngine.getStartingUpLabel(s.startingUp || 0, teamAName, teamBName);
+          const resultText = String(s.fullStatus || s.shortStatus || "-");
+          const ptsText = `${s.confirmedA ?? 0} - ${s.confirmedB ?? 0}`;
+
+          let rowBg = idx % 2 === 1 ? COLOR_STRIPE_BG : "#ffffff";
+          let resColor = "#111827";
+          if (s.winner === "A") {
+            rowBg = COLOR_TEAM_A_BG;
+            resColor = COLOR_TEAM_A_FG;
+          } else if (s.winner === "B") {
+            rowBg = COLOR_TEAM_B_BG;
+            resColor = COLOR_TEAM_B_FG;
+          } else if (s.winner === "TIE") {
+            rowBg = COLOR_TIE_BG;
+            resColor = COLOR_TIE_FG;
+          }
+
+          const tdBase = `padding:5px 8px;border-bottom:1px solid ${COLOR_BORDER};font-size:12.5px;background-color:${rowBg};color:#111827;`;
+          tsvLines.push(
+            [
+              m.matchCode || `#${m.matchNumber}`,
+              m.format || "SM",
+              teamAText,
+              teamBText,
+              upLabel,
+              s.thruLabel || "-",
+              resultText,
+              ptsText
+            ].join("\t")
+          );
+
+          return `
+            <tr>
+              <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtml(m.matchCode || `#${m.matchNumber}`)}</td>
+              <td style="${tdBase}text-align:center;">${escapeHtml(m.format || "SM")}</td>
+              <td style="${tdBase}text-align:left;">${escapeHtml(teamAText)}</td>
+              <td style="${tdBase}text-align:left;">${escapeHtml(teamBText)}</td>
+              <td style="${tdBase}text-align:center;">${escapeHtml(upLabel)}</td>
+              <td style="${tdBase}text-align:center;">${escapeHtml(s.thruLabel || "-")}</td>
+              <td style="${tdBase}text-align:left;font-weight:700;color:${resColor};">${escapeHtml(resultText)}</td>
+              <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtml(ptsText)}</td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      return `
+        <div style="margin:12px 0 20px 0;">
+          <h2 style="text-align:center;color:${COLOR_TITLE_TEXT};font-size:18px;font-weight:700;margin:0 0 10px 0;">${escapeHtml(heading)}</h2>
+          <table style="width:100%;border-collapse:collapse;margin:0 auto;font-family:'Times New Roman',Georgia,serif;">
+            <thead>
+              <tr>${headers.map((h) => `<th style="${thStyle}">${escapeHtml(h)}</th>`).join("")}</tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `${summaryBanner}${dayBlocks}`;
+}
+
+export function buildHtmlResultReport(tournament, evaluation = null, rawOverrides = {}) {
+  const safeTournament = tournament && typeof tournament === "object" ? tournament : {};
+  const settings = safeTournament.settings && typeof safeTournament.settings === "object" ? safeTournament.settings : {};
+  const formatType = settings.formatType || "stroke_net";
+  const options = resolveHtmlReportOptions(safeTournament, evaluation, rawOverrides);
+  const { lang, criteria, onlyScored } = options;
+  const t = I18N[lang] || I18N.vi;
+  const { items: criteriaList, ev, isStroke } = buildCriteriaList(safeTournament, evaluation, lang);
+
+  const usedCombos = Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
+    ? ev.usedCourseCombos
+    : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
+  const coursesText = usedCombos.map((cid) => getCourseData(cid).fullLabel).join(" • ");
+  const dateText = formatDateLine(settings, lang);
+  const criteriaMeta = criteriaList.find((it) => it.id === criteria);
+  const metaLine = `${dateText} - ${coursesText}${criteriaMeta ? ` - ${criteriaMeta.label}` : ""}`;
+
+  const tsvLines = [String(settings.name || "Dragon Golf Links"), metaLine, ""];
+  const bodyBlocks = [];
+
+  if (isStroke) {
+    const divisions = ev.divisions || [];
+    const isStableford = formatType === "stroke_stableford";
+    const filterScored = (arr) => (onlyScored ? (arr || []).filter((g) => (Number(g.played) || 0) > 0) : arr || []);
+
+    if (criteria === "best_gross") {
+      const rows = filterScored(ev.grossLeaderboard);
+      bodyBlocks.push(
+        renderStrokeSectionHtml(t.criteriaTitle.best_gross, rows, options, {
+          formatType,
+          divisions,
+          useRawNet: false,
+          showDivisionCol: true,
+          tsvLines
+        })
+      );
+    } else if (criteria === "best_net") {
+      const rows = filterScored(ev.netLeaderboard);
+      const heading = isStableford ? t.criteriaTitle.best_points : t.criteriaTitle.best_net;
+      bodyBlocks.push(
+        renderStrokeSectionHtml(heading, rows, options, {
+          formatType,
+          divisions,
+          useRawNet: !isStableford,
+          showDivisionCol: true,
+          tsvLines
+        })
+      );
+    } else if (criteria.startsWith("div:")) {
+      const divId = criteria.slice(4);
+      const divObj = divisions.find((d) => d.id === divId);
+      const rows = filterScored(ev.divisionLeaderboards?.[divId] || []);
+      const divName = formatDivisionLabel(divObj, lang);
+      const hasRange =
+        Boolean(divObj) &&
+        Number.isFinite(divObj.minHdc) &&
+        Number.isFinite(divObj.maxHdc) &&
+        !/LADY|NỮ|WOMAN|LADIES/i.test(String(divObj.name || ""));
+      const heading = isStableford
+        ? t.divisionStablefordHeading(divName, divObj?.minHdc, divObj?.maxHdc, hasRange)
+        : t.divisionHeading(divName, divObj?.minHdc, divObj?.maxHdc, hasRange);
+      bodyBlocks.push(
+        renderStrokeSectionHtml(heading, rows, options, {
+          formatType,
+          divisions,
+          useRawNet: false,
+          showDivisionCol: false,
+          tsvLines
+        })
+      );
+    } else if (criteria === "prizes_only") {
+      const awardedMap = new Map();
+      [...(ev.grossLeaderboard || []), ...(ev.netLeaderboard || [])].forEach((g) => {
+        if (g?.prizeBadge?.code && !awardedMap.has(g.id)) {
+          awardedMap.set(g.id, g);
+        }
+      });
+      divisions.forEach((d) => {
+        (ev.divisionLeaderboards?.[d.id] || []).forEach((g) => {
+          if (g?.prizeBadge?.code && !awardedMap.has(g.id)) {
+            awardedMap.set(g.id, g);
+          }
+        });
+      });
+      const prizeOrder = (g) => {
+        const code = String(g?.prizeBadge?.code || "");
+        if (code === "BEST_GROSS") return 1;
+        if (code === "BEST_NET") return 2;
+        const m = /^DIV_(.+)_(\d+)$/.exec(code);
+        if (m) {
+          const dIdx = divisions.findIndex((d) => d.id === m[1]);
+          return 10 + Math.max(0, dIdx) * 10 + Number(m[2]);
+        }
+        return 999;
+      };
+      const prizeRows = Array.from(awardedMap.values()).sort((a, b) => prizeOrder(a) - prizeOrder(b));
+      bodyBlocks.push(
+        renderStrokeSectionHtml(t.criteriaTitle.prizes_only, prizeRows, options, {
+          formatType,
+          divisions,
+          useRawNet: false,
+          showDivisionCol: true,
+          tsvLines
+        })
+      );
+    } else if (criteria === "team_competition") {
+      bodyBlocks.push(renderTeamCompetitionHtml(ev, options, tsvLines));
+    } else {
+      // all_combined
+      if (ev.prizeConfig?.enableBestGross !== false) {
+        bodyBlocks.push(
+          renderStrokeSectionHtml(t.criteriaTitle.best_gross, filterScored(ev.grossLeaderboard), options, {
+            formatType,
+            divisions,
+            useRawNet: false,
+            showDivisionCol: true,
+            tsvLines
+          })
+        );
+      }
+      if (ev.prizeConfig?.enableBestNet) {
+        bodyBlocks.push(
+          renderStrokeSectionHtml(
+            isStableford ? t.criteriaTitle.best_points : t.criteriaTitle.best_net,
+            filterScored(ev.netLeaderboard),
+            options,
+            {
+              formatType,
+              divisions,
+              useRawNet: !isStableford,
+              showDivisionCol: true,
+              tsvLines
+            }
+          )
+        );
+      }
+      divisions.forEach((divObj) => {
+        const divName = formatDivisionLabel(divObj, lang);
+        const hasRange =
+          Number.isFinite(divObj.minHdc) &&
+          Number.isFinite(divObj.maxHdc) &&
+          !/LADY|NỮ|WOMAN|LADIES/i.test(String(divObj.name || ""));
+        const heading = isStableford
+          ? t.divisionStablefordHeading(divName, divObj.minHdc, divObj.maxHdc, hasRange)
+          : t.divisionHeading(divName, divObj.minHdc, divObj.maxHdc, hasRange);
+        bodyBlocks.push(
+          renderStrokeSectionHtml(heading, filterScored(ev.divisionLeaderboards?.[divObj.id] || []), options, {
+            formatType,
+            divisions,
+            useRawNet: false,
+            showDivisionCol: false,
+            tsvLines
+          })
+        );
+      });
+      if (ev.teamCompetition?.enabled) {
+        bodyBlocks.push(renderTeamCompetitionHtml(ev, options, tsvLines));
+      }
+    }
+
+    const excludedAll = Array.isArray(ev.excludedGolfers) ? ev.excludedGolfers : [];
+    const excludedFiltered = criteria.startsWith("div:")
+      ? excludedAll.filter((g) => g.divisionId === criteria.slice(4))
+      : excludedAll;
+    if (excludedFiltered.length > 0 && criteria !== "prizes_only" && criteria !== "team_competition") {
+      bodyBlocks.push(`
+        <div style="text-align:center;margin:18px auto 12px auto;font-size:12.5px;color:#1e293b;font-family:'Times New Roman',Georgia,serif;">
+          <div style="margin-bottom:4px;">${escapeHtml(t.excludedHeader)}</div>
+          ${excludedFiltered.map((g) => `<div style="font-weight:700;">${escapeHtml(g.name)}</div>`).join("")}
+        </div>
+      `);
+    }
+
+    let tieExplain = "";
+    if (criteria === "best_gross") tieExplain = t.tieNoteGross;
+    else if (settings.countbackRule === "18_to_1") tieExplain = t.tieNote18to1;
+    else tieExplain = t.tieNote9631;
+
+    bodyBlocks.push(`
+      <div style="text-align:center;margin:14px auto 4px auto;max-width:680px;font-size:12px;line-height:1.45;color:#1e293b;font-family:'Times New Roman',Georgia,serif;">
+        ${escapeHtml(tieExplain)}
+      </div>
+    `);
+  } else {
+    bodyBlocks.push(renderMatchPlayHtml(ev, settings, options, tsvLines));
+  }
+
+  const fragment = `
+    <div class="dgl-html-report" style="background-color:#ffffff;color:#111827;font-family:'Times New Roman',Georgia,serif;max-width:960px;margin:0 auto;padding:24px 28px;border:1px solid #cbd5e1;">
+      <div style="text-align:center;margin-bottom:10px;">
+        <div style="color:${COLOR_TITLE_TEXT};font-size:20px;font-weight:700;margin-bottom:6px;">${escapeHtml(t.systemTitle)}</div>
+        <div style="color:${COLOR_META_TEXT};font-size:13.5px;font-weight:700;text-transform:uppercase;">${escapeHtml(String(settings.name || "GIẢI GOLF DRAGON GOLF LINKS"))}</div>
+        <div style="color:${COLOR_META_TEXT};font-size:12.5px;margin-top:2px;">${escapeHtml(metaLine)}</div>
+        <div style="color:#475569;font-size:11px;margin-top:3px;">${escapeHtml(t.formatPrefix)}: ${escapeHtml(getFormatDisplayName(formatType, lang))} • ${escapeHtml(t.coursePrefix)}: ${escapeHtml(coursesText)}</div>
+        <div style="border-bottom:2px solid ${COLOR_HEADER_BG};margin:10px auto 0 auto;width:88%;"></div>
+      </div>
+      ${bodyBlocks.join("")}
+    </div>
+  `;
+
+  const fileName = buildHtmlResultFilename(
+    safeTournament,
+    options,
+    Date.now(),
+    rawOverrides?.slug || ""
+  );
+
+  return {
+    fragment,
+    tsv: tsvLines.join("\n"),
+    fileName,
+    options,
+    criteriaList
+  };
+}
+
+export function buildHtmlResultFragment(tournament, evaluation = null, rawOverrides = {}) {
+  return buildHtmlResultReport(tournament, evaluation, rawOverrides).fragment;
+}
+
+export function buildHtmlResultDocument(tournament, evaluation = null, rawOverrides = {}) {
+  const built = buildHtmlResultReport(tournament, evaluation, rawOverrides);
+  const title = escapeHtml(tournament?.settings?.name || "Dragon Golf Links Results");
+  const htmlLang = built.options.lang === "en" ? "en" : "vi";
+  return `<!DOCTYPE html>
+<html lang="${htmlLang}" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+  <style>
+    body { margin: 0; padding: 18px; background: #f8fafc; font-family: "Times New Roman", Georgia, serif; }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .dgl-html-report { border: none !important; max-width: none !important; padding: 8px 12px !important; }
+    }
+  </style>
+</head>
+<body>
+  ${built.fragment}
+</body>
+</html>`;
+}
+
+export function downloadHtmlResultReport(tournament, evaluation = null, rawOverrides = {}) {
+  const built = buildHtmlResultReport(tournament, evaluation, rawOverrides);
+  const htmlDoc = buildHtmlResultDocument(tournament, evaluation, rawOverrides);
+  if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof Blob !== "undefined") {
+    const blob = new Blob([`\uFEFF${htmlDoc}`], { type: "text/html;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = built.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+  return {
+    ok: true,
+    fileName: built.fileName,
+    filename: built.fileName,
+    options: built.options
+  };
+}

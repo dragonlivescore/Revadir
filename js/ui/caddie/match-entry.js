@@ -278,7 +278,7 @@ export const caddieMatchEntryMixin = {
               </div>
 
               <div class="caddie-btn-grid grid gap-2 ${isSoftLocked ? "hole-body-soft-locked opacity-[0.65] grayscale-[20%] pointer-events-none select-none" : ""}">
-                <button type="button" ${isControlsDisabled ? "disabled" : ""} onclick="App.scoreHole(${h}, 'TIGER')" class="caddie-btn rounded-2xl px-1.5 py-2 flex flex-col items-center justify-center text-center leading-tight ${btnAClass}">
+                <button type="button" ${isControlsDisabled ? "disabled" : ""} onclick="App.scoreHole(${h}, 'A')" class="caddie-btn rounded-2xl px-1.5 py-2 flex flex-col items-center justify-center text-center leading-tight ${btnAClass}">
                   <span class="text-sm sm:text-base font-black tracking-tight uppercase truncate max-w-full ${val === "TIGER" ? "text-white" : "text-orange-800"}">${escapeHtml(shortA)}</span>
                   <span class="text-xs font-extrabold mt-0.5">THẮNG</span>
                 </button>
@@ -288,7 +288,7 @@ export const caddieMatchEntryMixin = {
                   <span class="text-xs font-extrabold opacity-90 mt-0.5">TIED</span>
                 </button>
 
-                <button type="button" ${isControlsDisabled ? "disabled" : ""} onclick="App.scoreHole(${h}, 'LION')" class="caddie-btn rounded-2xl px-1.5 py-2 flex flex-col items-center justify-center text-center leading-tight ${btnBClass}">
+                <button type="button" ${isControlsDisabled ? "disabled" : ""} onclick="App.scoreHole(${h}, 'B')" class="caddie-btn rounded-2xl px-1.5 py-2 flex flex-col items-center justify-center text-center leading-tight ${btnBClass}">
                   <span class="text-sm sm:text-base font-black tracking-tight uppercase truncate max-w-full ${val === "LION" ? "text-amber-200" : "text-blue-950"}">${escapeHtml(shortB)}</span>
                   <span class="text-xs font-extrabold mt-0.5">THẮNG</span>
                 </button>

@@ -1040,6 +1040,9 @@ export const navigationMixin = {
       if (this.state.officialExportModalOpen) {
         this._safeRenderOfficialExportModal?.();
       }
+      if (this.state.htmlExportModalOpen) {
+        this._safeRenderHtmlExportModal?.();
+      }
     } else if (this.state.view === "score-entry") {
       this.refreshScoreEntryIfOpen?.();
       if (this.state.auditModalOpen) {
@@ -1051,6 +1054,8 @@ export const navigationMixin = {
       this._safeRenderAuditModal?.();
     } else if (this.state.officialExportModalOpen) {
       this._safeRenderOfficialExportModal?.();
+    } else if (this.state.htmlExportModalOpen) {
+      this._safeRenderHtmlExportModal?.();
     }
 
     if (this.state.openScorecardId) {
@@ -1111,6 +1116,9 @@ export const navigationMixin = {
     }
     if (viewName !== "admin" && this.state.officialExportModalOpen) {
       this.closeOfficialExportModal?.();
+    }
+    if (viewName !== "admin" && this.state.htmlExportModalOpen) {
+      this.closeHtmlExportModal?.();
     }
     if (viewName !== "admin" && this.state.preflightModalOpen) {
       this.closePreflightModal?.();

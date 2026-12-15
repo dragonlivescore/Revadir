@@ -50,7 +50,7 @@ export const HERO_MATCHPLAY_INNER_HTML = `
             <div class="col-span-5 flex flex-col items-start sm:items-end text-left sm:text-right">
               <div class="flex items-center gap-2 sm:gap-2.5 max-w-full">
                 <span class="w-4 h-4 rounded-full bg-team-a ring-2 ring-slate-900 outline outline-1 outline-orange-300/70 shrink-0 sm:order-2"></span>
-                <h2 id="lb-team-a-name" class="text-sm sm:text-2xl lg:text-3xl font-black tracking-tight text-orange-400 truncate">ICT TIGER TEAM</h2>
+                <h2 id="lb-team-a-name" class="text-sm sm:text-2xl lg:text-3xl font-black tracking-tight text-orange-400 truncate">ĐỘI A</h2>
               </div>
               <p id="lb-captain-a" class="text-[10px] sm:text-xs text-slate-300/85 font-medium mt-0.5 mb-1.5 sm:mb-2 truncate max-w-full"></p>
               <div class="flex items-baseline gap-2">
@@ -73,7 +73,7 @@ export const HERO_MATCHPLAY_INNER_HTML = `
             <div class="col-span-5 flex flex-col items-end sm:items-start text-right sm:text-left">
               <div class="flex items-center gap-2 sm:gap-2.5 max-w-full">
                 <span class="w-4 h-4 rounded-full bg-team-b ring-2 ring-amber-400 shrink-0"></span>
-                <h2 id="lb-team-b-name" class="text-sm sm:text-2xl lg:text-3xl font-black tracking-tight text-amber-300 truncate">ICT LION TEAM</h2>
+                <h2 id="lb-team-b-name" class="text-sm sm:text-2xl lg:text-3xl font-black tracking-tight text-amber-300 truncate">ĐỘI B</h2>
               </div>
               <p id="lb-captain-b" class="text-[10px] sm:text-xs text-slate-300/85 font-medium mt-0.5 mb-1.5 sm:mb-2 truncate max-w-full"></p>
               <div class="flex items-baseline gap-2">

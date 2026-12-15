@@ -263,7 +263,7 @@ export function parseMatchSidePlayers(rawNames, rawHdcs, format) {
   return players;
 }
 
-export function parseExplicitUpValue(rawUpCell, teamAName = "Tiger", teamBName = "Lion") {
+export function parseExplicitUpValue(rawUpCell, teamAName = "Đội A", teamBName = "Đội B") {
   const raw = String(rawUpCell == null ? "" : rawUpCell).trim();
   if (!raw) return { isAuto: true, value: null };
   const norm = normalizeHeaderText(raw);
@@ -287,19 +287,23 @@ export function parseExplicitUpValue(rawUpCell, teamAName = "Tiger", teamBName =
   const normTeamA = normalizeHeaderText(teamAName);
   const normTeamB = normalizeHeaderText(teamBName);
   if (
-    norm.includes("lion") ||
+    (normTeamB && norm.includes(normTeamB)) ||
     norm.includes("doi b") ||
-    norm.includes("team b") ||
-    (normTeamB && norm.includes(normTeamB))
+    norm.includes("team b")
   ) {
     return { isAuto: false, value: -MatchPlayEngine.roundHalf(mag) };
   }
   if (
-    norm.includes("tiger") ||
+    (normTeamA && norm.includes(normTeamA)) ||
     norm.includes("doi a") ||
-    norm.includes("team a") ||
-    (normTeamA && norm.includes(normTeamA))
+    norm.includes("team a")
   ) {
+    return { isAuto: false, value: MatchPlayEngine.roundHalf(mag) };
+  }
+  if (norm.includes("lion")) {
+    return { isAuto: false, value: -MatchPlayEngine.roundHalf(mag) };
+  }
+  if (norm.includes("tiger")) {
     return { isAuto: false, value: MatchPlayEngine.roundHalf(mag) };
   }
 

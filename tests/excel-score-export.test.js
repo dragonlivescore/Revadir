@@ -253,9 +253,14 @@ describe("Xuất Excel Kết Quả Điểm Tổng Hợp (Sheet Data & Sheet Dong
     expect(appendedSheets[0].ws["!autofilter"]).toEqual({ ref: "A1:L6" });
   });
 
-  it("5. Admin action & template HTML chứa nút 'Xuất excel kết quả điểm'", () => {
+  it("5. Admin action & template HTML chứa mục 'Import / Export Excel' và nút 'Xuất excel kết quả điểm' bên trong", () => {
     expect(typeof adminActionsMixin.downloadScoreResultsExcel).toBe("function");
+    expect(ADMIN_VIEW_INNER_HTML).toContain("Import / Export Excel");
     expect(ADMIN_VIEW_INNER_HTML).toContain("Xuất excel kết quả điểm");
     expect(ADMIN_VIEW_INNER_HTML).toContain("App.downloadScoreResultsExcel()");
+    const excelPanelStart = ADMIN_VIEW_INNER_HTML.indexOf('id="acc-panel-excel"');
+    const excelBtnIdx = ADMIN_VIEW_INNER_HTML.indexOf('id="btn-admin-excel-results"');
+    expect(excelPanelStart).toBeGreaterThan(-1);
+    expect(excelBtnIdx).toBeGreaterThan(excelPanelStart);
   });
 });

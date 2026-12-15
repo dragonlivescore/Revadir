@@ -4,7 +4,11 @@
  */
 
 import { clampHoleForCombo, normalizeCourseComboId, normalizeActiveCourseCombos } from "../../config/courses.js";
-import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
+import {
+  MatchPlayEngine,
+  normalizeMatchDay,
+  normalizeMatchHandicapConfig
+} from "../../engines/match-play-engine.js";
 import {
   StrokePlayEngine,
   getDefaultPrizeConfig,
@@ -124,6 +128,7 @@ export const mutationsCommonMixin = {
         formatType === "match_scratch"
           ? "scratch"
           : rawSettings.matchHandicapRule || "up_headstart",
+      matchHandicapConfig: normalizeMatchHandicapConfig(rawSettings.matchHandicapConfig),
       maxScoreCap: rawSettings.maxScoreCap || "double_par",
       preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(rawSettings, "division"),
       preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(rawSettings, "division"),
@@ -185,7 +190,13 @@ export const mutationsCommonMixin = {
       const teamBPlayers = m.hiddenByPrivacy
         ? [{ name: "Đang ẩn danh sách", hdc: 0 }, ...(format === "4B" ? [{ name: "Đang ẩn danh sách", hdc: 0 }] : [])]
         : this.normalizeMatchPlayers(m.teamBPlayers, m.golferB, format);
-      const calc = MatchPlayEngine.calculateStartingUp(format, teamAPlayers, teamBPlayers, strategyId);
+      const calc = MatchPlayEngine.calculateStartingUp(
+        format,
+        teamAPlayers,
+        teamBPlayers,
+        strategyId,
+        settings.matchHandicapConfig
+      );
       const startingUp =
         typeof m.startingUp === "number" && Number.isFinite(m.startingUp)
           ? MatchPlayEngine.roundHalf(m.startingUp)

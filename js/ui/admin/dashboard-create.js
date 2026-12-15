@@ -9,6 +9,7 @@ import {
 } from "../../config/courses.js";
 import {
   listMatchHandicapStrategies,
+  normalizeMatchHandicapConfig,
   DEFAULT_AUTO_LOCK_DELAY_SECONDS
 } from "../../engines/match-play-engine.js";
 import {
@@ -31,7 +32,8 @@ import {
   TEAM_COLOR_PRESETS,
   getFormatShortLabel,
   getTodayIsoDate,
-  formatCourseHoleRange
+  formatCourseHoleRange,
+  renderMatchHandicapFormulaToolHTML
 } from "./helpers.js";
 
 export const adminDashboardCreateMixin = {
@@ -222,6 +224,7 @@ export const adminDashboardCreateMixin = {
         divisionPrizesCount: 3
       },
       matchHandicapRule: "up_headstart",
+      matchHandicapConfig: normalizeMatchHandicapConfig(null),
       multiDayMatchPlay: false,
       matchDaysCount: 1,
       teamAName: "ĐỘI A",
@@ -531,6 +534,16 @@ export const adminDashboardCreateMixin = {
               </select>
             </div>
           </div>
+
+          ${
+            activeStrat !== "scratch"
+              ? renderMatchHandicapFormulaToolHTML({
+                  draftKey: "createTournamentDraft",
+                  config: d.matchHandicapConfig,
+                  isExistingTournament: false
+                })
+              : ""
+          }
 
           ${
             daysCount >= 2

@@ -172,7 +172,13 @@ export const adminMatchRosterMixin = {
     ];
 
     const stratId = MatchPlayEngine.resolveHandicapStrategyId(this.state.tournament?.settings);
-    const calc = MatchPlayEngine.calculateStartingUp(format, teamAPlayers, teamBPlayers, stratId);
+    const calc = MatchPlayEngine.calculateStartingUp(
+      format,
+      teamAPlayers,
+      teamBPlayers,
+      stratId,
+      this.state.tournament?.settings?.matchHandicapConfig
+    );
 
     setElText("preview-hdc-a", `Tổng HDC: ${calc.totalHdcA}`);
     setElText("preview-hdc-b", `Tổng HDC: ${calc.totalHdcB}`);

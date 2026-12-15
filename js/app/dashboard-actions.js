@@ -8,7 +8,11 @@ import {
   normalizeCourseComboId,
   normalizeActiveCourseCombos
 } from "../config/courses.js";
-import { DEFAULT_AUTO_LOCK_DELAY_SECONDS } from "../engines/match-play-engine.js";
+import {
+  MATCH_UP_PRESETS,
+  normalizeMatchHandicapConfig,
+  DEFAULT_AUTO_LOCK_DELAY_SECONDS
+} from "../engines/match-play-engine.js";
 import {
   StrokePlayEngine,
   isStrokePlayFormat,
@@ -479,13 +483,16 @@ export const dashboardActionsMixin = {
           ? JSON.parse(JSON.stringify(s.teamCompetition))
           : undefined,
       matchHandicapRule: ov.matchHandicapRule || s.matchHandicapRule || "up_headstart",
+      matchHandicapConfig: normalizeMatchHandicapConfig(ov.matchHandicapConfig || s.matchHandicapConfig),
       multiDayMatchPlay: Boolean(ov.multiDayMatchPlay ?? s.multiDayMatchPlay),
       matchDaysCount: Number(ov.matchDaysCount ?? s.matchDaysCount) || 1,
       teamAName: String(ov.teamAName ?? s.teamAName ?? "ĐỘI A").trim() || "ĐỘI A",
+      teamAShort: "",
       captainA: String(ov.captainA ?? s.captainA ?? "").trim(),
       teamAColor: ov.teamAColor || s.teamAColor || "#ea580c",
       teamALogoUrl: ov.teamALogoUrl ?? s.teamALogoUrl ?? "",
       teamBName: String(ov.teamBName ?? s.teamBName ?? "ĐỘI B").trim() || "ĐỘI B",
+      teamBShort: "",
       captainB: String(ov.captainB ?? s.captainB ?? "").trim(),
       teamBColor: ov.teamBColor || s.teamBColor || "#1e3a8a",
       teamBLogoUrl: ov.teamBLogoUrl ?? s.teamBLogoUrl ?? "",
@@ -611,6 +618,34 @@ export const dashboardActionsMixin = {
     const d = this.state.createTournamentDraft;
     d.matchHandicapRule = strategyId;
     d.formatType = strategyId === "scratch" ? "match_scratch" : "match_up_cap";
+    getAdminUI()?.renderCreateTournamentModal(this);
+  },
+
+  updateCreateMatchHandicapField(field, value, rerender = false) {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    const d = this.state.createTournamentDraft;
+    const raw = { ...normalizeMatchHandicapConfig(d.matchHandicapConfig) };
+    if (field === "roundingMode") {
+      raw.roundingMode = String(value || "btc_half_first");
+    } else if (field === "maxUpCap") {
+      const trimmed = String(value == null ? "" : value).trim();
+      raw.maxUpCap = trimmed === "" ? null : Number(trimmed);
+    } else {
+      raw[field] = Number(value);
+    }
+    d.matchHandicapConfig = normalizeMatchHandicapConfig(raw);
+    if (rerender) {
+      getAdminUI()?.renderCreateTournamentModal(this);
+    } else {
+      getAdminUI()?.updateMatchFormulaPreviewDOM?.("ct", d.matchHandicapConfig);
+    }
+  },
+
+  applyCreateMatchHandicapPreset(presetId) {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    const preset = MATCH_UP_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    this.state.createTournamentDraft.matchHandicapConfig = normalizeMatchHandicapConfig(preset.config);
     getAdminUI()?.renderCreateTournamentModal(this);
   },
 
@@ -814,12 +849,15 @@ export const dashboardActionsMixin = {
         guestConfig: normalizedGuestCfg,
         ...(d.teamCompetition ? { teamCompetition: JSON.parse(JSON.stringify(d.teamCompetition)) } : {}),
         matchHandicapRule: d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule,
+        matchHandicapConfig: normalizeMatchHandicapConfig(d.matchHandicapConfig),
         multiDayMatchPlay: Boolean(d.multiDayMatchPlay),
         matchDaysCount: Number(d.matchDaysCount) || 1,
         teamAName: String(d.teamAName || "").trim() || "ĐỘI A",
+        teamAShort: "",
         captainA: String(d.captainA || "").trim(),
         teamAColor: d.teamAColor || "#ea580c",
         teamBName: String(d.teamBName || "").trim() || "ĐỘI B",
+        teamBShort: "",
         captainB: String(d.captainB || "").trim(),
         teamBColor: d.teamBColor || "#1e3a8a",
         bannerUrl: String(d.bannerUrl || "").trim(),

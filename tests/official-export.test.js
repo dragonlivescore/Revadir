@@ -8,6 +8,7 @@ import {
   buildOfficialExportFilename,
   buildOfficialExportModel,
   buildOfficialDocxBytes,
+  downloadOfficialDocx,
   renderOfficialExportPreviewHtml,
   readZipTextEntries,
   readZipEntries
@@ -538,5 +539,48 @@ describe("Task P1.5 — Export kết quả chính thức (Preview HTML & Word .d
       vi.stubGlobal("document", origDoc);
       vi.stubGlobal("Image", origImg);
     }
+  });
+
+  it("9. Fix XML heading không bị escape thô, bỏ dấu 3 chấm ở Giải kỹ thuật & Watermark luôn lấy logo sân", async () => {
+    const t = makeRich27HoleStrokeTournament();
+    const clubLogo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    t.settings.tournamentLogoUrl = clubLogo;
+    t.settings.tournamentLogoUrls = [clubLogo];
+
+    const model = buildOfficialExportModel(t, null, {
+      includeTechnicalPrizes: true,
+      includeMainPrizes: true,
+      includeWatermark: true
+    });
+    expect(model.header.venueLogoUrl).toBe("/logo-dragon.jpg");
+    expect(model.header.logoUrl).toBe(clubLogo);
+
+    const previewHtml = renderOfficialExportPreviewHtml(model, model.options);
+    expect(previewHtml).not.toContain("....");
+    expect(previewHtml).not.toContain("#...");
+    expect(previewHtml).toContain('<div class="official-doc-watermark" aria-hidden="true">\n        <img src="/logo-dragon.jpg"');
+
+    const docXml = readZipTextEntries(buildOfficialDocxBytes(model, model.options)).get("word/document.xml");
+    expect(docXml).not.toContain("&lt;w:r&gt;");
+    expect(docXml).not.toContain("&lt;w:t");
+    expect(docXml).not.toContain("....");
+    expect(docXml).not.toContain("#...");
+    expect(docXml).toContain('<w:t xml:space="preserve">I. GIẢI KỸ THUẬT:</w:t>');
+    expect(docXml).toContain('<w:t xml:space="preserve">II. GIẢI THƯỞNG CHÍNH</w:t>');
+
+    const fetchedUrls = [];
+    const fakeVenueJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      fetchedUrls.push(url);
+      return {
+        ok: true,
+        headers: { get: () => "image/jpeg" },
+        arrayBuffer: async () => fakeVenueJpg.buffer
+      };
+    }));
+
+    const res = await downloadOfficialDocx(t, null, { includeWatermark: true });
+    expect(fetchedUrls).toEqual(["/logo-dragon.jpg"]);
+    expect(res.byteLength).toBeGreaterThan(0);
   });
 });

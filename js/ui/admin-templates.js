@@ -109,8 +109,8 @@ export const ADMIN_VIEW_INNER_HTML = `
         <button type="button" id="btn-admin-official-export" onclick="App.openOfficialExportModal()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition active:scale-95 whitespace-nowrap shrink-0">
           <span>📄 Xuất Kết Quả Word</span>
         </button>
-        <button type="button" id="btn-admin-excel-results" onclick="App.downloadScoreResultsExcel()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition active:scale-95 whitespace-nowrap shrink-0">
-          <span>📊 Xuất excel kết quả điểm</span>
+        <button type="button" id="btn-admin-html-export" onclick="App.openHtmlExportModal()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition active:scale-95 whitespace-nowrap shrink-0">
+          <span>🌐 Xuất Kết Quả HTML</span>
         </button>
 
         <span class="hidden sm:inline-block w-px h-6 bg-slate-200 mx-0.5 shrink-0" aria-hidden="true"></span>
@@ -159,12 +159,12 @@ export const ADMIN_VIEW_INNER_HTML = `
           </div>
         </div>
 
-        <!-- 2. EXCEL & NẠP DANH SÁCH -->
+        <!-- 2. IMPORT / EXPORT EXCEL -->
         <div data-acc-card="excel" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="excel" onclick="App.toggleAdminAccordion('excel')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
             <div class="flex items-center gap-2.5 min-w-0">
               <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">📊</span>
-              <span class="text-sm font-extrabold text-slate-900 truncate">Excel &amp; nạp danh sách</span>
+              <span class="text-sm font-extrabold text-slate-900 truncate">Import / Export Excel</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 whitespace-nowrap shrink-0">.xlsx / .csv</span>
@@ -210,6 +210,16 @@ export const ADMIN_VIEW_INNER_HTML = `
                 <span>Ẩn mã PIN (chỉ để in/gửi, KHÔNG dùng để nạp lại)</span>
               </label>
             </div>
+
+            <button type="button" id="btn-admin-excel-results" onclick="App.downloadScoreResultsExcel()" class="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-extrabold shadow-xs transition text-left">
+              <div>
+                <div>📊 Xuất excel kết quả điểm (.xlsx)</div>
+                <div class="text-[11px] font-normal text-teal-100">Xuất bảng tổng hợp Gross, Net, Hạng, Giải thưởng &amp; Đồng đội</div>
+              </div>
+              <svg class="w-5 h-5 text-white shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+            </button>
 
             <button type="button" onclick="App.randomizeAllPins()" class="w-full flex items-center justify-between px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition text-left">
               <div>
@@ -690,6 +700,32 @@ export const ADMIN_MODALS_HTML = `
         </div>
       </div>
       <div id="modal-official-export-body" class="p-4 sm:p-6 overflow-y-auto bg-slate-50/70 space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: XUẤT KẾT QUẢ HTML CÓ MÀU (COPY EXCEL / IN / TẢI FILE HTML SONG NGỮ) -->
+  <div id="modal-html-export" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeHtmlExportModal()">
+    <div class="modal-panel w-full max-w-5xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[94vh] flex flex-col">
+      <div class="bg-[#051814] px-5 sm:px-6 py-4 text-white flex flex-wrap items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
+        <div class="min-w-0">
+          <span class="text-[10px] font-black uppercase tracking-wider text-emerald-300">DRAGON GOLF LINKS • BÁO CÁO KẾT QUẢ HTML / EXCEL</span>
+          <h3 class="text-base sm:text-lg font-black mt-0.5 truncate">Xuất Kết Quả HTML (Song Ngữ VI / EN &amp; Copy Excel)</h3>
+          <p id="html-export-subtitle" class="text-[11px] text-slate-300 truncate mt-0.5">Đang chuẩn bị bảng kết quả...</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0 flex-wrap">
+          <button type="button" onclick="App.copyHtmlResultForExcel()" class="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-xs transition active:scale-95">
+            📋 Copy sang Excel
+          </button>
+          <button type="button" onclick="App.printHtmlResultReport()" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold text-white border border-white/15 transition">
+            🖨 In / PDF
+          </button>
+          <button type="button" onclick="App.downloadHtmlResultReport()" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black shadow-sm transition active:scale-95">
+            📥 Tải File HTML (.html)
+          </button>
+          <button type="button" onclick="App.closeHtmlExportModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition">✕</button>
+        </div>
+      </div>
+      <div id="modal-html-export-body" class="p-4 sm:p-6 overflow-y-auto bg-slate-50/70 space-y-4"></div>
     </div>
   </div>
 

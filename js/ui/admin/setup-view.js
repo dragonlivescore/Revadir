@@ -9,6 +9,7 @@ import {
 } from "../../config/courses.js";
 import {
   listMatchHandicapStrategies,
+  normalizeMatchHandicapConfig,
   DEFAULT_AUTO_LOCK_DELAY_SECONDS
 } from "../../engines/match-play-engine.js";
 import {
@@ -34,7 +35,12 @@ import {
   normalizeTournamentLogoUrls
 } from "../../services/data-service.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
-import { TEAM_COLOR_PRESETS, formatCourseHoleRange, formatDivShortLabel } from "./helpers.js";
+import {
+  TEAM_COLOR_PRESETS,
+  formatCourseHoleRange,
+  formatDivShortLabel,
+  renderMatchHandicapFormulaToolHTML
+} from "./helpers.js";
 
 export const adminSetupMixin = {
   initSetupDraftFromCurrent(app) {
@@ -89,6 +95,7 @@ export const adminSetupMixin = {
           divisionPrizesCount: Number(s.prizeConfig?.divisionPrizesCount) === 2 ? 2 : 3
         },
         matchHandicapRule: s.matchHandicapRule || "up_headstart",
+        matchHandicapConfig: normalizeMatchHandicapConfig(s.matchHandicapConfig),
         multiDayMatchPlay: matchDaysCount >= 2,
         matchDaysCount,
         teamAName: s.teamAName || "ĐỘI A",
@@ -397,6 +404,18 @@ export const adminSetupMixin = {
               ${stratOptions}
             </select>
           </div>
+
+          ${
+            activeStrat !== "scratch"
+              ? renderMatchHandicapFormulaToolHTML({
+                  draftKey: "setupDraft",
+                  config: d.matchHandicapConfig,
+                  isExistingTournament: true,
+                  matchesCount: Array.isArray(app.state.tournament?.matches) ? app.state.tournament.matches.length : 0,
+                  confirmPending: Boolean(app.state.confirmRecalcUpPending)
+                })
+              : ""
+          }
 
           <div class="space-y-2">
             <label class="block text-xs font-bold text-slate-700">Số ngày / vòng thi đấu cộng dồn</label>
