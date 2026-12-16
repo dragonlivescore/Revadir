@@ -99,6 +99,122 @@ function getToolsFailoverMeta(status) {
 }
 
 export const adminToolsMixin = {
+  renderMarqueeCard(app, { skipBodyIfFocused = false } = {}) {
+    if (!app?.state?.tournament) return;
+    const s = app.state.tournament.settings || {};
+    const enabled = Boolean(s.marqueeEnabled === true);
+    const text = String(s.marqueeText || "").trim();
+    const holeInOne = Boolean(s.marqueeHoleInOne === true);
+    const isActive = enabled && text.length > 0;
+
+    const badge = document.getElementById("acc-badge-marquee");
+    if (badge) {
+      if (isActive && holeInOne) {
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-slate-950 whitespace-nowrap shrink-0";
+        badge.textContent = "✨ HIO Đang chạy";
+      } else if (isActive) {
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-600 text-white whitespace-nowrap shrink-0";
+        badge.textContent = "Đang chạy";
+      } else {
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 whitespace-nowrap shrink-0";
+        badge.textContent = "Đang tắt";
+      }
+    }
+
+    const body = document.getElementById("admin-marquee-body");
+    if (!body) return;
+    if (skipBodyIfFocused && isActiveInputInside("admin-marquee-body")) return;
+
+    body.innerHTML = `
+      <div class="space-y-3">
+        <p class="text-xs text-slate-600 leading-relaxed">
+          Hiển thị dòng chữ chạy ngang nổi bật ở đầu trang <strong>Live Score</strong> và <strong>TV Mode</strong> để mọi khán giả và golfer đều thấy ngay lập tức.
+        </p>
+
+        <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer select-none">
+          <input id="admin-marquee-enabled" type="checkbox" ${enabled ? "checked" : ""} onchange="App.previewMarqueeDraft()"
+            class="w-4 h-4 accent-emerald-600 rounded shrink-0" />
+          <span class="text-xs font-extrabold text-slate-800">Bật hiển thị dòng thông báo chạy ngang</span>
+        </label>
+
+        <div>
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <label for="admin-marquee-text" class="text-xs font-bold text-slate-700">Nội dung thông báo</label>
+            <button type="button" onclick="App.applyMarqueeHioTemplate()"
+              class="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[10px] font-extrabold transition">
+              ⛳ Điền mẫu Hole-in-One
+            </button>
+          </div>
+          <textarea id="admin-marquee-text" rows="2" maxlength="300" oninput="App.previewMarqueeDraft()"
+            placeholder="VD: Chúc mừng Golfer Nguyễn Văn A xuất sắc ghi HOLE IN ONE tại Hố 12 Par 3!"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none text-xs sm:text-sm font-medium text-slate-900 resize-none">${escapeHtml(text)}</textarea>
+          <div class="mt-0.5 text-[10px] text-slate-400 text-right">Tối đa 300 ký tự • Tự đồng bộ tức thì tới mọi thiết bị</div>
+        </div>
+
+        <label class="flex items-start gap-2.5 p-3 rounded-xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-pink-50 to-sky-50 cursor-pointer select-none">
+          <input id="admin-marquee-hio" type="checkbox" ${holeInOne ? "checked" : ""} onchange="App.previewMarqueeDraft()"
+            class="w-4 h-4 mt-0.5 accent-amber-500 rounded shrink-0" />
+          <div class="min-w-0">
+            <div class="text-xs font-black text-slate-900">⛳ Thông báo Hole-in-One (Lấp lánh nhiều màu ✨)</div>
+            <div class="text-[11px] text-slate-600 mt-0.5">Tích vào để bật hiệu ứng chữ và viền lấp lánh đa sắc ăn mừng cú đánh Hole-in-One.</div>
+          </div>
+        </label>
+
+        <div>
+          <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Xem trước trực tiếp</div>
+          <div id="admin-marquee-preview" class="rounded-xl overflow-hidden border border-slate-200"></div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <button type="button" onclick="App.saveMarqueeSettings()"
+            class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition active:scale-[0.99]">
+            📢 Lưu &amp; Áp dụng ngay
+          </button>
+          ${
+            isActive
+              ? `<button type="button" onclick="App.disableMarqueeSettings()"
+                  class="py-2.5 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-extrabold transition active:scale-[0.99]">
+                  Tắt nhanh
+                </button>`
+              : ""
+          }
+        </div>
+      </div>
+    `;
+
+    this.renderMarqueePreview(text, holeInOne, enabled);
+  },
+
+  renderMarqueePreview(rawText, holeInOne, enabled = true) {
+    const previewEl = document.getElementById("admin-marquee-preview");
+    if (!previewEl) return;
+    const cleanText = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleanText) {
+      previewEl.innerHTML = `<div class="px-3 py-2.5 bg-slate-50 text-[11px] text-slate-400 italic text-center">Nhập nội dung thông báo ở trên để xem trước...</div>`;
+      return;
+    }
+    const safeText = escapeHtml(cleanText);
+    const badgeHtml = holeInOne
+      ? `<span class="dgl-marquee-badge">⛳ HOLE IN ONE ✨</span>`
+      : `<span class="dgl-marquee-badge">📢 THÔNG BÁO</span>`;
+    const itemInner = holeInOne
+      ? `<span class="dgl-marquee-sparkle" aria-hidden="true">✦</span><span class="dgl-marquee-text--hio">${safeText}</span><span class="dgl-marquee-sparkle" aria-hidden="true">✨ ⛳ ✨</span>`
+      : `<span>${safeText}</span><span class="dgl-marquee-sep" aria-hidden="true">•</span>`;
+    const halfTrack = `<span class="dgl-marquee-item">${itemInner}</span><span class="dgl-marquee-item">${itemInner}</span>`;
+    const dimCls = enabled ? "" : " opacity-50";
+    previewEl.innerHTML = `
+      <div class="dgl-marquee-bar${holeInOne ? " dgl-marquee-bar--hio" : ""}${dimCls}" style="--marquee-duration: 18s;">
+        ${badgeHtml}
+        <div class="dgl-marquee-viewport">
+          <div class="dgl-marquee-track">
+            ${halfTrack}
+            ${halfTrack}
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
   renderScoringLockCard(app, { skipBodyIfFocused = false } = {}) {
     if (!app.state.tournament || !app.state.evaluation) return;
     const isGlobalLocked = Boolean(app.state.tournament.settings.scoringLocked);

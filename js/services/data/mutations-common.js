@@ -160,7 +160,14 @@ export const mutationsCommonMixin = {
       resultStatus: normalizeResultStatus(rawSettings.resultStatus, "LIVE"),
       resultStatusUpdatedAt: Number(rawSettings.resultStatusUpdatedAt) || 0,
       resultStatusUpdatedBy: String(rawSettings.resultStatusUpdatedBy || "").trim(),
-      resultStatusReason: String(rawSettings.resultStatusReason || "").trim()
+      resultStatusReason: String(rawSettings.resultStatusReason || "").trim(),
+      marqueeEnabled: Boolean(rawSettings.marqueeEnabled === true),
+      marqueeText: String(rawSettings.marqueeText || "")
+        .replace(/[\u0000-\u001f\u007f]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 300),
+      marqueeHoleInOne: Boolean(rawSettings.marqueeHoleInOne === true)
     };
 
     let matchesArr = [];

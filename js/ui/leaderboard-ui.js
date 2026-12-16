@@ -12,6 +12,7 @@
 import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
 import { DataService } from "../services/data-service.js";
 import { computeFreshnessStatus } from "../services/engine-telemetry.js";
+import { escapeHtml } from "../utils/dom.js";
 import { setElText, toggleElHidden } from "./leaderboard/helpers.js";
 import { resetElementCache, patchTextIfChanged, patchClassIfChanged } from "./leaderboard/keyed-patcher.js";
 import { strokeViewMixin } from "./leaderboard/stroke-view.js";
@@ -40,11 +41,39 @@ const FRESHNESS_DOT_CLASSES = Object.freeze({
   syncing: "w-2 h-2 rounded-full bg-slate-400 animate-pulse shrink-0"
 });
 
+export function buildLiveMarqueeInnerHTML({ text = "", holeInOne = false } = {}) {
+  const cleanText = String(text || "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+  if (!cleanText) return "";
+  const safeText = escapeHtml(cleanText);
+  const badgeHtml = holeInOne
+    ? `<span class="dgl-marquee-badge">⛳ HOLE IN ONE ✨</span>`
+    : `<span class="dgl-marquee-badge">📢 THÔNG BÁO</span>`;
+  const itemInner = holeInOne
+    ? `<span class="dgl-marquee-sparkle" aria-hidden="true">✦</span><span class="dgl-marquee-text--hio">${safeText}</span><span class="dgl-marquee-sparkle" aria-hidden="true">✨ ⛳ ✨</span>`
+    : `<span>${safeText}</span><span class="dgl-marquee-sep" aria-hidden="true">•</span>`;
+  // Lặp 4 bản (2 nửa giống hệt nhau, mỗi nửa 2 lần) để dòng chữ ngắn cũng lấp kín màn hình rộng và cuộn mượt không đứt quãng
+  const halfTrack = `<span class="dgl-marquee-item">${itemInner}</span><span class="dgl-marquee-item">${itemInner}</span>`;
+  return `
+    ${badgeHtml}
+    <div class="dgl-marquee-viewport">
+      <div class="dgl-marquee-track">
+        ${halfTrack}
+        ${halfTrack}
+      </div>
+    </div>
+  `;
+}
+
 export const LeaderboardUI = {
   _renderCount: 0,
   _fullRenderCount: 0,
   _incrementalRenderCount: 0,
   _lastPatchStats: null,
+  _lastMarqueeSig: "",
   _pendingRender: {
     app: null,
     changedIds: new Set(),
@@ -73,6 +102,7 @@ export const LeaderboardUI = {
   resetRenderCache() {
     this.cancelScheduledRender();
     this._lastPatchStats = null;
+    this._lastMarqueeSig = "";
     this._resetStrokeViewMemoCache?.();
     this._resetMatchViewMemoCache?.();
     if (typeof document !== "undefined") {
@@ -202,6 +232,8 @@ export const LeaderboardUI = {
     toggleElHidden("leaderboard-matchplay-section", isStroke);
     toggleElHidden("leaderboard-strokeplay-section", !isStroke);
 
+    this.renderMarqueeBar(app);
+
     setElText("nav-title", settings.name || "GOLF LIVE SCORE");
     setElText("nav-subtitle", settings.subtitle || "Dragon Golf Links");
 
@@ -225,6 +257,36 @@ export const LeaderboardUI = {
       app._renderTvChrome?.();
       app._scheduleTvPagingRecalc?.(false);
     }
+  },
+
+  renderMarqueeBar(app) {
+    if (typeof document === "undefined") return;
+    const barEl = document.getElementById("live-marquee-bar");
+    if (!barEl) return;
+
+    const settings = app?.state?.tournament?.settings || {};
+    const enabled = Boolean(settings.marqueeEnabled === true);
+    const text = String(settings.marqueeText || "").trim();
+    const holeInOne = Boolean(settings.marqueeHoleInOne === true);
+    const shouldShow = enabled && text.length > 0;
+    const sig = shouldShow ? `1|${holeInOne ? "1" : "0"}|${text}` : "0";
+
+    if (sig === this._lastMarqueeSig) return;
+    this._lastMarqueeSig = sig;
+
+    barEl.classList.toggle("hidden", !shouldShow);
+    barEl.classList.toggle("dgl-marquee-bar--hio", shouldShow && holeInOne);
+
+    if (!shouldShow) {
+      barEl.innerHTML = "";
+      return;
+    }
+
+    const durationSec = Math.max(16, Math.min(46, Math.round(text.length * 0.28 + 10)));
+    if (barEl.style && typeof barEl.style.setProperty === "function") {
+      barEl.style.setProperty("--marquee-duration", `${durationSec}s`);
+    }
+    barEl.innerHTML = buildLiveMarqueeInnerHTML({ text, holeInOne });
   },
 
   renderFreshnessBar(app) {

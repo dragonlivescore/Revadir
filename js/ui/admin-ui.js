@@ -112,6 +112,7 @@ export const AdminUI = {
     if (!fromBg || !isActiveInputInside("admin-setup-wizard-body")) {
       this.renderTournamentSetupPanel(app);
     }
+    this.renderMarqueeCard(app, { skipBodyIfFocused: fromBg });
     this.renderScoringLockCard(app, { skipBodyIfFocused: fromBg });
     this.renderEngineControlUI(app);
     try {
@@ -154,7 +155,7 @@ export const AdminUI = {
   },
 
   renderAccordionsState(app) {
-    const keys = ["setup", "excel", "lock", "day2", "backup", "tools"];
+    const keys = ["setup", "excel", "marquee", "lock", "day2", "backup", "tools"];
     keys.forEach((k) => {
       const panel = document.getElementById(`acc-panel-${k}`);
       const chevron = document.getElementById(`acc-chevron-${k}`);

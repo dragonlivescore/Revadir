@@ -2,8 +2,11 @@
  * ============================================================================
  * CLOUDFLARE PAGES EDGE WORKER — LEADERBOARD & PORTAL CACHE
  * ============================================================================
- * - Chỉ kích hoạt cho đường dẫn `/api/*` (nhờ `_routes.json`), 100% file tĩnh
- *   (`/`, `/<slug>`, `/assets/*`) vẫn đi thẳng qua CDN miễn phí không tốn request Worker.
+ * - Xử lý `/api/*` (cache bảng xếp hạng, scorecard, portal-index, manifest, og-image)
+ *   và bơm thẻ Open Graph động cho các đường dẫn giải đấu (`/<slug>`, `/?t=<slug>`)
+ *   để link chia sẻ trên Zalo/Messenger/Telegram hiển thị đúng tên, ngày, thể thức và ảnh giải.
+ *   Toàn bộ file tĩnh (`/assets/*`, logo, CSS, `sw.js`, ...) vẫn được loại trừ trong `_routes.json`
+ *   để đi thẳng qua CDN miễn phí không tốn request Worker.
  * - Lưu cache tại Cloudflare Edge (`caches.default`) 15 giây (`s-maxage=15`,
  *   `stale-while-revalidate=30`): dù có 500–2.000 người xem cùng lúc, PocketBase VPS
  *   / Firebase RTDB chỉ tốn ~4 lượt đọc/phút (~1.000 lượt đọc cho cả giải đấu 4 tiếng).
@@ -989,6 +992,444 @@ function handleManifestRequest(request, url) {
   });
 }
 
+const OG_UPSTREAM_TIMEOUT_MS = 2000;
+const OG_META_EDGE_TTL_SECONDS = 60;
+const OG_META_EDGE_SWR_SECONDS = 300;
+const OG_IMAGE_EDGE_TTL_SECONDS = 600;
+const OG_IMAGE_EDGE_SWR_SECONDS = 3600;
+
+function escapeHtmlAttr(raw) {
+  return String(raw == null ? "" : raw)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function formatIsoDateVN(raw) {
+  const s = String(raw || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (!m) return "";
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function formatDateRangeForOg(settings) {
+  const direct = sanitizeManifestLabel(settings?.dateRangeText || "", 60);
+  if (direct) return direct;
+  const start = formatIsoDateVN(settings?.startDate);
+  const end = formatIsoDateVN(settings?.endDate);
+  if (start && end && start !== end) {
+    return `${start} – ${end}`;
+  }
+  return start || end || "";
+}
+
+function formatCourseComboForOg(settings) {
+  const combos = [];
+  if (Array.isArray(settings?.activeCourseCombos)) {
+    for (const c of settings.activeCourseCombos) {
+      const clean = String(c || "").trim().toUpperCase();
+      if (/^(AB|BC|CA)$/.test(clean) && !combos.includes(clean)) {
+        combos.push(clean);
+      }
+    }
+  }
+  if (combos.length === 0) {
+    const primary = String(settings?.courseCombo || "").trim().toUpperCase();
+    if (/^(AB|BC|CA)$/.test(primary)) combos.push(primary);
+  }
+  return combos.length > 0 ? `Sân ${combos.join(" • ")}` : "";
+}
+
+function formatFormatTypeForOg(formatType) {
+  const fmt = String(formatType || "").trim().toLowerCase();
+  if (!fmt) return "";
+  if (fmt === "match_play" || fmt === "match") return "Đối kháng (Match Play)";
+  if (fmt === "stroke_gross") return "Đấu gậy (Best Gross)";
+  if (fmt === "stroke_system36") return "Đấu gậy (System 36)";
+  if (fmt === "stroke_stableford") return "Đấu gậy (Stableford)";
+  if (fmt.startsWith("stroke_")) return "Đấu gậy (Stroke Play • Net HDC)";
+  return "";
+}
+
+function pickRawTournamentImage(settings) {
+  if (!settings || typeof settings !== "object") return "";
+  const candidates = [
+    settings.bannerUrl,
+    settings.bannerThumbUrl,
+    Array.isArray(settings.tournamentLogoUrls) ? settings.tournamentLogoUrls[0] : "",
+    settings.tournamentLogoUrl
+  ];
+  for (const raw of candidates) {
+    const val = String(raw || "").trim();
+    if (!val) continue;
+    if (/^https?:\/\/[^\s"'<>]+$/i.test(val)) return val;
+    if (/^\/[^\s"'<>]+$/.test(val)) return val;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(val)) {
+      return val.replace(/\s+/g, "");
+    }
+  }
+  return "";
+}
+
+function decodeDataImageUri(dataUri) {
+  const m = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUri || "").trim());
+  if (!m) return null;
+  let mimeType = m[1].toLowerCase();
+  if (mimeType === "image/jpg") mimeType = "image/jpeg";
+  try {
+    const binary = atob(m[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return { mimeType, bytes };
+  } catch {
+    return null;
+  }
+}
+
+export function isStaticAssetPathname(pathname) {
+  const clean = String(pathname || "").trim();
+  if (!clean || clean === "/") return false;
+  if (clean.startsWith("/assets/")) return true;
+  const lastSeg = clean.replace(/\/+$/, "").split("/").pop() || "";
+  if (!lastSeg) return false;
+  if (lastSeg.toLowerCase() === "index.html") return false;
+  return /\.[a-z0-9]{1,10}$/i.test(lastSeg);
+}
+
+export function extractSlugFromPageUrl(url) {
+  if (!url) return "";
+  const querySlug = sanitizeSlug(url.searchParams?.get("t") || "");
+  if (querySlug) return querySlug;
+  const pathname = String(url.pathname || "");
+  if (isStaticAssetPathname(pathname)) return "";
+  const trimmed = pathname.replace(/^\/+|\/+$/g, "");
+  if (!trimmed || trimmed.toLowerCase() === "index.html") return "";
+  const firstSeg = trimmed.split("/")[0] || "";
+  if (!firstSeg || firstSeg.toLowerCase() === "api") return "";
+  let decoded = firstSeg;
+  try {
+    decoded = decodeURIComponent(firstSeg);
+  } catch {
+    decoded = firstSeg;
+  }
+  return sanitizeSlug(decoded);
+}
+
+export function buildTournamentMetaTags(slug, settings, origin = "https://dragonlivescore.com", revision = 0) {
+  const cleanOrigin = String(origin || "https://dragonlivescore.com").trim().replace(/\/+$/, "");
+  const cleanSlug = sanitizeSlug(slug);
+  const name = sanitizeManifestLabel(settings?.name || "", 100);
+  const title = name
+    ? `${name} • Dragon Golf Links`
+    : "Dragon Golf Links • Hệ Thống Live Score";
+  const ogTitle = name || "Dragon Golf Links • Hệ Thống Live Score";
+
+  const parts = [];
+  const dateText = formatDateRangeForOg(settings);
+  if (dateText) parts.push(dateText);
+  const courseText = formatCourseComboForOg(settings);
+  if (courseText) parts.push(courseText);
+  const formatText = formatFormatTypeForOg(settings?.formatType);
+  if (formatText) parts.push(formatText);
+  parts.push("Theo dõi bảng xếp hạng trực tuyến tại Dragon Golf Links");
+  const description = sanitizeManifestLabel(parts.join(" • "), 220);
+
+  const rawImg = pickRawTournamentImage(settings);
+  let image = `${cleanOrigin}/logo-livescore-light.png`;
+  if (rawImg) {
+    if (/^https?:\/\//i.test(rawImg)) {
+      image = rawImg;
+    } else if (rawImg.startsWith("/")) {
+      image = `${cleanOrigin}${rawImg}`;
+    } else if (/^data:image\//i.test(rawImg) && cleanSlug) {
+      const revNum = Number(revision) || 0;
+      const revQs = revNum > 0 ? `&v=${revNum}` : "";
+      image = `${cleanOrigin}/api/og-image?slug=${encodeURIComponent(cleanSlug)}${revQs}`;
+    }
+  }
+
+  const canonicalUrl = cleanSlug
+    ? `${cleanOrigin}/${encodeURIComponent(cleanSlug)}`
+    : `${cleanOrigin}/`;
+
+  return {
+    title,
+    ogTitle,
+    description,
+    image,
+    url: canonicalUrl
+  };
+}
+
+function upsertMetaTag(html, attrName, attrValue, content) {
+  const safeContent = escapeHtmlAttr(content);
+  const escapedAttrVal = attrValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `<meta\\s+[^>]*${attrName}=["']${escapedAttrVal}["'][^>]*>`,
+    "i"
+  );
+  const tag = `<meta ${attrName}="${attrValue}" content="${safeContent}" />`;
+  if (pattern.test(html)) {
+    return html.replace(pattern, tag);
+  }
+  return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
+}
+
+export function rewriteHtmlWithTournamentMeta(html, meta) {
+  if (typeof html !== "string" || !html || !meta) return html;
+  let out = html;
+  const safeTitle = escapeHtmlAttr(meta.title || "Dragon Golf Links • Hệ Thống Live Score");
+  if (/<title>[\s\S]*?<\/title>/i.test(out)) {
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
+  } else {
+    out = out.replace(/<\/head>/i, `  <title>${safeTitle}</title>\n</head>`);
+  }
+
+  out = upsertMetaTag(out, "name", "description", meta.description);
+  out = upsertMetaTag(out, "property", "og:title", meta.ogTitle || meta.title);
+  out = upsertMetaTag(out, "property", "og:description", meta.description);
+  out = upsertMetaTag(out, "property", "og:image", meta.image);
+  out = upsertMetaTag(out, "property", "og:url", meta.url);
+  out = upsertMetaTag(out, "name", "twitter:title", meta.ogTitle || meta.title);
+  out = upsertMetaTag(out, "name", "twitter:description", meta.description);
+  out = upsertMetaTag(out, "name", "twitter:image", meta.image);
+  return out;
+}
+
+function withTimeout(promise, ms) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("OG_UPSTREAM_TIMEOUT")), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+async function loadPublicSettingsForOg(slug, env, ctx, origin) {
+  const cleanSlug = sanitizeSlug(slug);
+  if (!cleanSlug) return null;
+
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+
+  // 1. Reuse warm Edge cache from /api/leaderboard (zero extra upstream calls)
+  if (cache) {
+    try {
+      const lbKeyUrl = new URL(`${origin}/api/leaderboard`);
+      lbKeyUrl.searchParams.set("slug", cleanSlug);
+      lbKeyUrl.searchParams.set("engine", "pocketbase");
+      lbKeyUrl.searchParams.set("projection", "leaderboard");
+      const lbHit = await cache.match(new Request(lbKeyUrl.toString(), { method: "GET" }));
+      if (lbHit && lbHit.ok) {
+        const lbJson = await lbHit.json();
+        if (lbJson?.ok && lbJson?.tournament?.settings) {
+          return {
+            settings: lbJson.tournament.settings,
+            revision: Number(lbJson.revision || lbJson.tournament.revision) || 0
+          };
+        }
+      }
+    } catch {
+      // ignore cache read failure
+    }
+  }
+
+  // 2. Check dedicated lightweight OG metadata Edge cache
+  const ogCacheKeyUrl = new URL(`${origin}/api/__og-meta`);
+  ogCacheKeyUrl.searchParams.set("slug", cleanSlug);
+  const ogCacheKey = new Request(ogCacheKeyUrl.toString(), { method: "GET" });
+  if (cache) {
+    try {
+      const ogHit = await cache.match(ogCacheKey);
+      if (ogHit && ogHit.ok) {
+        const ogJson = await ogHit.json();
+        if (ogJson?.notFound) return null;
+        if (ogJson?.settings) {
+          return {
+            settings: ogJson.settings,
+            revision: Number(ogJson.revision) || 0
+          };
+        }
+      }
+    } catch {
+      // ignore cache read failure
+    }
+  }
+
+  // 3. Upstream fetch (PocketBase primary -> RTDB fallback) with strict timeout
+  const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL).trim();
+  const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || DEFAULT_RTDB_PATH).trim();
+  const pbUrl = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL).trim();
+
+  let upstreamResult = null;
+  try {
+    upstreamResult = await withTimeout(
+      (async () => {
+        let res = null;
+        try {
+          res = await loadTournamentFromPocketBase(pbUrl, cleanSlug, { projection: "leaderboard" });
+        } catch {
+          res = null;
+        }
+        if (!res) {
+          res = await loadTournamentFromRtdb(rtdbUrl, rtdbPath, cleanSlug).catch(() => null);
+        }
+        return res;
+      })(),
+      OG_UPSTREAM_TIMEOUT_MS
+    );
+  } catch {
+    return null;
+  }
+
+  const rawTournament = upstreamResult?.data || null;
+  if (!rawTournament || typeof rawTournament !== "object") {
+    if (cache && ctx && typeof ctx.waitUntil === "function") {
+      const missResp = jsonResponse({ notFound: true }, 200, {
+        "Cache-Control": "public, max-age=15, s-maxage=15"
+      });
+      ctx.waitUntil(cache.put(ogCacheKey, missResp));
+    }
+    return null;
+  }
+
+  const sanitized = sanitizePublicTournamentPayload(rawTournament, "leaderboard");
+  const revision = Number(sanitized.revision || upstreamResult?.revision) || 0;
+  const rawSettings = sanitized.settings && typeof sanitized.settings === "object" ? sanitized.settings : {};
+  const minimalSettings = {
+    name: rawSettings.name || "",
+    subtitle: rawSettings.subtitle || "",
+    startDate: rawSettings.startDate || "",
+    endDate: rawSettings.endDate || "",
+    dateRangeText: rawSettings.dateRangeText || "",
+    courseCombo: rawSettings.courseCombo || "",
+    activeCourseCombos: Array.isArray(rawSettings.activeCourseCombos) ? rawSettings.activeCourseCombos : [],
+    formatType: rawSettings.formatType || "",
+    bannerUrl: rawSettings.bannerUrl || "",
+    bannerThumbUrl: rawSettings.bannerThumbUrl || "",
+    tournamentLogoUrls: Array.isArray(rawSettings.tournamentLogoUrls) ? rawSettings.tournamentLogoUrls : [],
+    tournamentLogoUrl: rawSettings.tournamentLogoUrl || ""
+  };
+
+  if (cache && ctx && typeof ctx.waitUntil === "function") {
+    const cacheResp = jsonResponse({ settings: minimalSettings, revision }, 200, {
+      "Cache-Control": `public, max-age=${OG_META_EDGE_TTL_SECONDS}, s-maxage=${OG_META_EDGE_TTL_SECONDS}, stale-while-revalidate=${OG_META_EDGE_SWR_SECONDS}`
+    });
+    ctx.waitUntil(cache.put(ogCacheKey, cacheResp));
+  }
+
+  return { settings: minimalSettings, revision };
+}
+
+async function handleOgImageRequest(request, env, ctx, url) {
+  const slug = sanitizeSlug(url.searchParams.get("slug") || url.searchParams.get("t"));
+  const fallbackLogoUrl = `${url.origin}/logo-livescore-light.png`;
+  if (!slug) {
+    return Response.redirect(fallbackLogoUrl, 302);
+  }
+
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const imgCacheKeyUrl = new URL(`${url.origin}/api/og-image`);
+  imgCacheKeyUrl.searchParams.set("slug", slug);
+  const versionParam = String(url.searchParams.get("v") || "").trim();
+  if (versionParam) imgCacheKeyUrl.searchParams.set("v", versionParam);
+  const imgCacheKey = new Request(imgCacheKeyUrl.toString(), { method: "GET" });
+
+  if (cache) {
+    const hit = await cache.match(imgCacheKey);
+    if (hit) {
+      if (request.method === "HEAD") {
+        return new Response(null, { status: hit.status, headers: hit.headers });
+      }
+      return hit;
+    }
+  }
+
+  const metaData = await loadPublicSettingsForOg(slug, env, ctx, url.origin);
+  const rawImg = pickRawTournamentImage(metaData?.settings);
+  if (!rawImg) {
+    return Response.redirect(fallbackLogoUrl, 302);
+  }
+
+  if (/^https?:\/\//i.test(rawImg)) {
+    return Response.redirect(rawImg, 302);
+  }
+  if (rawImg.startsWith("/")) {
+    return Response.redirect(`${url.origin}${rawImg}`, 302);
+  }
+
+  const decoded = decodeDataImageUri(rawImg);
+  if (!decoded) {
+    return Response.redirect(fallbackLogoUrl, 302);
+  }
+
+  const imgHeaders = {
+    "Content-Type": decoded.mimeType,
+    "Cache-Control": `public, max-age=300, s-maxage=${OG_IMAGE_EDGE_TTL_SECONDS}, stale-while-revalidate=${OG_IMAGE_EDGE_SWR_SECONDS}`,
+    "X-Content-Type-Options": "nosniff"
+  };
+
+  if (cache && ctx && typeof ctx.waitUntil === "function") {
+    const cacheableImg = new Response(decoded.bytes, { status: 200, headers: imgHeaders });
+    ctx.waitUntil(cache.put(imgCacheKey, cacheableImg));
+  }
+
+  return new Response(request.method === "HEAD" ? null : decoded.bytes, {
+    status: 200,
+    headers: imgHeaders
+  });
+}
+
+async function handlePageRequest(request, env, ctx, url) {
+  if (!env?.ASSETS || typeof env.ASSETS.fetch !== "function") {
+    return jsonResponse({ ok: false, error: "NOT_FOUND" }, 404, { "Cache-Control": "no-store" });
+  }
+
+  // Static files not listed in _routes.json exclude pass straight through
+  if (isStaticAssetPathname(url.pathname)) {
+    return env.ASSETS.fetch(request);
+  }
+
+  const slug = extractSlugFromPageUrl(url);
+  if (!slug) {
+    return env.ASSETS.fetch(request);
+  }
+
+  // Always fetch index.html from Pages ASSETS for SPA routes (/<slug>)
+  const indexUrl = new URL("/index.html", url.origin);
+  const assetResp = await env.ASSETS.fetch(new Request(indexUrl.toString(), { method: "GET" }));
+  if (!assetResp || !assetResp.ok) {
+    return env.ASSETS.fetch(request);
+  }
+
+  const metaData = await loadPublicSettingsForOg(slug, env, ctx, url.origin);
+  if (!metaData?.settings) {
+    if (request.method === "HEAD") {
+      return new Response(null, { status: assetResp.status, headers: assetResp.headers });
+    }
+    return assetResp;
+  }
+
+  const html = await assetResp.text();
+  const meta = buildTournamentMetaTags(slug, metaData.settings, url.origin, metaData.revision);
+  const rewrittenHtml = rewriteHtmlWithTournamentMeta(html, meta);
+
+  const headers = new Headers(assetResp.headers);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-cache");
+  headers.delete("Content-Length");
+  headers.delete("ETag");
+
+  return new Response(request.method === "HEAD" ? null : rewrittenHtml, {
+    status: 200,
+    headers
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -998,6 +1439,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/api/manifest") {
       return handleManifestRequest(request, url);
+    }
+    if (url.pathname === "/api/og-image") {
+      return handleOgImageRequest(request, env, ctx, url);
     }
     if (url.pathname === "/api/leaderboard") {
       return handleLeaderboardRequest(request, env, ctx, url);
@@ -1013,7 +1457,10 @@ export default {
         "Cache-Control": "no-store"
       });
     }
+    if (url.pathname.startsWith("/api/")) {
+      return jsonResponse({ ok: false, error: "NOT_FOUND" }, 404, { "Cache-Control": "no-store" });
+    }
 
-    return jsonResponse({ ok: false, error: "NOT_FOUND" }, 404, { "Cache-Control": "no-store" });
+    return handlePageRequest(request, env, ctx, url);
   }
 };

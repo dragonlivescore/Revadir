@@ -36,6 +36,87 @@ export const adminTournamentSetupMixin = {
     getAdminUI()?.renderAccordionsState(this);
   },
 
+  previewMarqueeDraft() {
+    const enabled = Boolean(document.getElementById("admin-marquee-enabled")?.checked);
+    const text = String(document.getElementById("admin-marquee-text")?.value || "");
+    const holeInOne = Boolean(document.getElementById("admin-marquee-hio")?.checked);
+    getAdminUI()?.renderMarqueePreview?.(text, holeInOne, enabled);
+  },
+
+  applyMarqueeHioTemplate() {
+    const enabledEl = document.getElementById("admin-marquee-enabled");
+    const textEl = document.getElementById("admin-marquee-text");
+    const hioEl = document.getElementById("admin-marquee-hio");
+    if (enabledEl) enabledEl.checked = true;
+    if (hioEl) hioEl.checked = true;
+    if (textEl) {
+      textEl.value = "CHÚC MỪNG GOLFER [TÊN GOLFER] XUẤT SẮC GHI HOLE IN ONE TẠI HỐ [SỐ HỐ] PAR 3!";
+      textEl.focus();
+    }
+    this.previewMarqueeDraft();
+  },
+
+  async saveMarqueeSettings() {
+    if (!this.state.tournament) return;
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.showToast?.("⚠️ Vui lòng đăng nhập Quản trị (Admin) trước khi lưu!");
+      return;
+    }
+    const enabledEl = document.getElementById("admin-marquee-enabled");
+    const textEl = document.getElementById("admin-marquee-text");
+    const hioEl = document.getElementById("admin-marquee-hio");
+    const text = String(textEl?.value || "")
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 300);
+    const holeInOne = Boolean(hioEl?.checked);
+    const enabled = Boolean(enabledEl?.checked);
+
+    if (enabled && !text) {
+      this.showToast?.("⚠️ Vui lòng nhập nội dung thông báo trước khi bật!");
+      textEl?.focus();
+      return;
+    }
+
+    try {
+      await DataService.updateSettings({
+        marqueeEnabled: enabled,
+        marqueeText: text,
+        marqueeHoleInOne: holeInOne
+      });
+      getAdminUI()?.renderMarqueeCard?.(this, { skipBodyIfFocused: false });
+      if (enabled) {
+        this.showToast?.(
+          holeInOne
+            ? "✨ Đã phát thông báo Hole-in-One lấp lánh trên Live Score!"
+            : "📢 Đã phát dòng thông báo chạy ngang trên Live Score!"
+        );
+      } else {
+        this.showToast?.("Đã lưu và tắt dòng thông báo chạy ngang.");
+      }
+    } catch (err) {
+      log.logError(err, { details: { action: "saveMarqueeSettings" } });
+      this.showToast?.(`⚠️ ${err?.message || "Không thể lưu dòng thông báo. Vui lòng thử lại!"}`);
+    }
+  },
+
+  async disableMarqueeSettings() {
+    if (!this.state.tournament) return;
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.showToast?.("⚠️ Vui lòng đăng nhập Quản trị (Admin) trước khi thao tác!");
+      return;
+    }
+    try {
+      await DataService.updateSettings({ marqueeEnabled: false });
+      getAdminUI()?.renderMarqueeCard?.(this, { skipBodyIfFocused: false });
+      this.showToast?.("Đã tắt dòng thông báo chạy ngang.");
+    } catch (err) {
+      log.logError(err, { details: { action: "disableMarqueeSettings" } });
+      this.showToast?.(`⚠️ ${err?.message || "Không thể tắt dòng thông báo. Vui lòng thử lại!"}`);
+    }
+  },
+
   toggleAdminFlightForm(forceState) {
     this.state.adminFlightFormOpen =
       typeof forceState === "boolean" ? forceState : !this.state.adminFlightFormOpen;

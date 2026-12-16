@@ -1,7 +1,20 @@
 {
   "version": 1,
   "include": [
-    "/api/*"
+    "/*"
   ],
-  "exclude": []
+  "exclude": [
+    "/assets/*",
+    "/style.css",
+    "/sw.js",
+    "/firebase-config.js",
+    "/manifest.webmanifest",
+    "/logo-dragon.jpg",
+    "/logo-livescore-dark.png",
+    "/logo-livescore-light.png",
+    "/logo-livescore-mark.png",
+    "/logo-livescore-on-dark.png",
+    "/favicon.ico",
+    "/robots.txt"
+  ]
 }

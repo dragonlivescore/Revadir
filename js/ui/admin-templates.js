@@ -234,6 +234,25 @@ export const ADMIN_VIEW_INNER_HTML = `
 
         <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 px-1 pt-2">Vận hành</div>
 
+        <!-- 2B. DÒNG THÔNG BÁO CHẠY NGANG (LIVE MARQUEE / HOLE-IN-ONE) -->
+        <div id="admin-marquee-card" data-acc-card="marquee" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
+          <button type="button" data-acc-header="marquee" onclick="App.toggleAdminAccordion('marquee')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-7 h-7 inline-flex items-center justify-center text-[24px] leading-none shrink-0" aria-hidden="true">📢</span>
+              <span class="text-sm font-extrabold text-slate-900 truncate">Thông báo chạy ngang</span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span id="acc-badge-marquee" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 whitespace-nowrap shrink-0">Đang tắt</span>
+              <svg id="acc-chevron-marquee" class="w-4 h-4 text-slate-500 transition-transform duration-200 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+              </svg>
+            </div>
+          </button>
+          <div id="acc-panel-marquee" class="hidden px-4 pb-4 pt-3 border-t border-slate-100">
+            <div id="admin-marquee-body"></div>
+          </div>
+        </div>
+
         <!-- 3. KHÓA SỬA ĐIỂM -->
         <div id="admin-scoring-lock-card" data-acc-card="lock" class="bg-white rounded-2xl border-2 border-slate-200 shadow-xs overflow-hidden transition">
           <button type="button" data-acc-header="lock" onclick="App.toggleAdminAccordion('lock')" class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition">
