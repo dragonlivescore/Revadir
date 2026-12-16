@@ -529,7 +529,7 @@ export const strokeViewMixin = {
         <div class="hero-stroke-stats-bar mt-2 sm:mt-3.5 px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-slate-200">
           <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap font-semibold">
             <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-white/10 text-white font-bold">👥 ${ev.totalGolfers} Golfer (${ev.totalFlights} Flight)</span>
-            <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang đánh: ${ev.golfersLive}</span>
+            <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang chơi: ${ev.golfersLive}</span>
             <span class="px-2 sm:px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/25">Hoàn thành 18 hố: ${ev.golfersFinished}/${ev.totalGolfers}</span>
           </div>
         </div>
@@ -628,23 +628,31 @@ export const strokeViewMixin = {
       return;
     }
 
-    // 2. Division Tabs (Best Gross mặc định; hiển thị thêm Best Net nếu giải bật giải Best Net toàn giải)
+    // 2. Division Tabs:
+    // - Bật Best Gross -> hiện tab Best Gross
+    // - Bật Best Net -> hiện tab Best Net
+    // - Tắt cả Best Gross lẫn Best Net (giải chỉ trao thưởng các bảng) -> hiển thị tab "Bảng Tổng" gộp chung các bảng
+    const showBestGrossTab = settings.prizeConfig?.enableBestGross !== false;
     const showBestNetTab = Boolean(settings.prizeConfig?.enableBestNet);
+    const showOverallTab = !showBestGrossTab && !showBestNetTab;
+    const defaultTabId = showBestGrossTab ? "gross" : showBestNetTab ? "net_all" : "overall";
     const validTabIds = new Set([
-      "gross",
+      ...(showBestGrossTab ? ["gross"] : []),
       ...(showBestNetTab ? ["net_all"] : []),
+      ...(showOverallTab ? ["overall"] : []),
       ...ev.divisions.map((d) => d.id)
     ]);
     if (!validTabIds.has(app.state.strokeDivisionTab)) {
-      app.state.strokeDivisionTab = "gross";
+      app.state.strokeDivisionTab = defaultTabId;
     }
     const activeTab = app.state.strokeDivisionTab;
 
     const divTabsEl = document.getElementById("stroke-division-tabs");
     if (divTabsEl) {
       const tabs = [
-        { id: "gross", label: `🏆 Best Gross (${ev.totalGolfers})` },
+        ...(showBestGrossTab ? [{ id: "gross", label: `🏆 Best Gross (${ev.totalGolfers})` }] : []),
         ...(showBestNetTab ? [{ id: "net_all", label: `👑 Best Net (${ev.totalGolfers})` }] : []),
+        ...(showOverallTab ? [{ id: "overall", label: `📋 Bảng Tổng (${ev.totalGolfers})` }] : []),
         ...ev.divisions.map((d) => ({
           id: d.id,
           label: `${formatDivisionDisplay(d.name)} (${(ev.divisionLeaderboards[d.id] || []).length})`
@@ -849,6 +857,18 @@ export const strokeViewMixin = {
         settings.formatType === "stroke_stableford"
           ? "Tổng điểm Stableford cao nhất xếp trên"
           : "Điểm Net thực tế (không cắt âm) so với Par thấp nhất xếp trên";
+    } else if (activeTab === "overall") {
+      sourceList = ev.netLeaderboard;
+      sectionTitle =
+        settings.formatType === "stroke_stableford"
+          ? "Bảng Tổng Hợp Toàn Giải (Stableford)"
+          : settings.formatType === "stroke_sys36"
+            ? "Bảng Tổng Hợp Toàn Giải (System 36)"
+            : "Bảng Tổng Hợp Toàn Giải";
+      subRuleHint =
+        settings.formatType === "stroke_stableford"
+          ? "Gộp chung toàn bộ các bảng theo điểm Stableford (chỉ tổng hợp tra cứu, giải thưởng xét riêng từng bảng)"
+          : "Gộp chung toàn bộ các bảng theo điểm Net thực tế không cắt âm (chỉ tổng hợp tra cứu, giải thưởng xét riêng từng bảng)";
     } else {
       const divObj = ev.divisions.find((d) => d.id === activeTab);
       sourceList = ev.divisionLeaderboards[activeTab] || [];
@@ -961,10 +981,11 @@ export const strokeViewMixin = {
     patchTextIfChanged(findSlotElement(bodyEl, "net-col-header"), netColHeader);
 
     // Ẩn cột "Bảng" khi đang xem riêng 1 bảng đấu; tô nổi cột đang dùng để xếp hạng
-    const isDivisionTab = activeTab !== "gross" && activeTab !== "net_all";
+    const isOverallScopeTab = activeTab === "gross" || activeTab === "net_all" || activeTab === "overall";
+    const isDivisionTab = !isOverallScopeTab;
     const sortCol = activeTab === "gross" ? "gross" : "net";
-    // Cắt âm chỉ áp dụng và hiển thị ở tab bảng cá nhân; Best Gross & Best Net hiển thị Net thực tế không cắt âm
-    const useRawNet = !isDivisionTab && settings.formatType !== "stroke_stableford";
+    // Cắt âm chỉ áp dụng và hiển thị ở tab bảng cá nhân; Best Gross, Best Net & Bảng Tổng hiển thị Net thực tế không cắt âm
+    const useRawNet = isOverallScopeTab && settings.formatType !== "stroke_stableford";
     const rowViewOpts = { hideDivision: isDivisionTab, sortCol, useRawNet, expandedSet };
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
@@ -1347,7 +1368,9 @@ export const strokeViewMixin = {
     const exFilterKey = `ex|${activeTab}|${courseFilter}|${statusFilter}|${searchQ}`;
     const list = strokeExcludedFilterMemo.getOrCompute(evalRevToken || "ex", exFilterKey, () =>
       rawExcluded.filter((g) => {
-        if (activeTab !== "gross" && activeTab !== "net_all" && g.divisionId !== activeTab) return false;
+        if (activeTab !== "gross" && activeTab !== "net_all" && activeTab !== "overall" && g.divisionId !== activeTab) {
+          return false;
+        }
         if (courseFilter !== "all" && g.courseCombo !== courseFilter) return false;
         if (statusFilter !== "all" && g.state !== statusFilter) return false;
         if (!searchQ) return true;

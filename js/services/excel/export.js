@@ -799,7 +799,7 @@ export const excelExportMixin = {
         : g.isFinished
           ? "Hoàn thành"
           : played > 0
-            ? "Đang đánh"
+            ? "Đang chơi"
             : "Chưa xuất phát";
 
       return [
@@ -984,7 +984,7 @@ export const excelExportMixin = {
             : m.isFinished
               ? "Hoàn thành"
               : m.played > 0
-                ? `Đang đánh (${m.played} hố)`
+                ? `Đang chơi (${m.played} hố)`
                 : "Chưa xuất phát";
           const roleLabel =
             m.role === "counted"

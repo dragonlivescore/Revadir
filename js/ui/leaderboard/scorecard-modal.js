@@ -314,13 +314,16 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
   const isBestNetWinner = golfer.prizeBadge?.code === "BEST_NET" && fmtType !== "stroke_stableford";
   const useRawNet = typeof options.useRawNet === "boolean" ? options.useRawNet : isBestNetWinner;
 
+  const hasBestNetPrize = Boolean(safeSettings.prizeConfig?.enableBestNet) || isBestNetWinner;
   const netCardTitle =
     fmtType === "stroke_stableford"
       ? "ĐIỂM STABLEFORD"
       : fmtType === "stroke_sys36"
         ? "NET SYSTEM 36"
         : useRawNet
-          ? "NET BEST NET"
+          ? hasBestNetPrize
+            ? "NET BEST NET"
+            : "NET THỰC TẾ"
           : "NET XÉT GIẢI";
   const netShortLabel =
     fmtType === "stroke_stableford"
@@ -328,7 +331,9 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
       : fmtType === "stroke_sys36"
         ? "NET S36"
         : useRawNet
-          ? "BEST NET"
+          ? hasBestNetPrize
+            ? "BEST NET"
+            : "NET"
           : "NET";
 
   const netCardMain =
@@ -512,7 +517,9 @@ export const scorecardModalMixin = {
     const isIndividualTable = app?.state?.strokeCompetitionTab !== "team" && app?.state?.strokeDisplayMode !== "flights";
     const modalUseRawNet =
       hasTabState && isIndividualTable
-        ? (app.state.strokeDivisionTab === "gross" || app.state.strokeDivisionTab === "net_all") &&
+        ? (app.state.strokeDivisionTab === "gross" ||
+            app.state.strokeDivisionTab === "net_all" ||
+            app.state.strokeDivisionTab === "overall") &&
           settings.formatType !== "stroke_stableford"
         : undefined;
 

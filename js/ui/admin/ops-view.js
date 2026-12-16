@@ -489,7 +489,7 @@ export const adminOpsMixin = {
           <div class="rounded-2xl bg-white border border-slate-200 p-3">
             <div class="text-[10px] font-black uppercase text-slate-500">Chưa Đủ Hố</div>
             <div class="text-xl font-black text-slate-900 tabular-nums mt-1">${progress.incompleteCount}/${progress.totalEntities}</div>
-            <div class="text-[11px] text-slate-500 mt-0.5">Đang đánh: <strong>${progress.inProgressCount}</strong> • Chưa đấu: <strong>${progress.notStartedCount}</strong></div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Đang chơi: <strong>${progress.inProgressCount}</strong> • Chưa đấu: <strong>${progress.notStartedCount}</strong></div>
           </div>
 
           <div class="rounded-2xl bg-white border ${(queue.totalPendingCount || 0) > 0 ? "border-amber-300 bg-amber-50/40" : "border-slate-200"} p-3">

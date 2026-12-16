@@ -412,7 +412,7 @@ export const matchViewMixin = {
     setElHtml(
       "lb-match-counts",
       `
-      <span class="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang đánh: ${pub.countLive}</span>
+      <span class="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/25">Đang chơi: ${pub.countLive}</span>
       <span class="px-2 py-0.5 rounded-md bg-white/10 text-white/90 border border-white/15">Đã xong: ${pub.countFinished}/${pub.totalMatches}</span>
       ${pub.countUpcoming > 0 ? `<span class="px-2 py-0.5 rounded-md bg-white/5 text-slate-300 border border-white/10">Chưa đấu: ${pub.countUpcoming}</span>` : ""}
     `

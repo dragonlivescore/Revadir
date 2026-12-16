@@ -105,7 +105,7 @@ const I18N = {
       netCutTag: (cutVal) => `Cắt âm ${cutVal}`,
       obTag: "OB (Loại)",
       notStarted: "Chưa xuất phát",
-      playing: (thru) => `Đang đánh (${thru})`
+      playing: (thru) => `Đang chơi (${thru})`
     },
     excludedHeader: "Các golfer sau bị loại (OB) và không đưa vào bảng xếp hạng:",
     tieNote9631:

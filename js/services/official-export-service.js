@@ -113,7 +113,7 @@ export function buildOfficialCsvFallback(tournament, evaluation = null, rawOptio
       const statusText = g.isFinished
         ? "Hoàn thành"
         : (Number(g.played) || 0) > 0
-          ? "Đang đánh"
+          ? "Đang chơi"
           : "Chưa xuất phát";
       rows.push([
         g.rankLabel,

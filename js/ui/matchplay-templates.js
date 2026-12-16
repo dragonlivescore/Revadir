@@ -96,7 +96,7 @@ export const HERO_MATCHPLAY_INNER_HTML = `
               <div class="flex items-center gap-2.5 flex-wrap">
                 <span><strong class="text-white">Điểm lớn:</strong> Đã kết thúc (Confirmed)</span>
                 <span class="text-white/25 hidden sm:inline">•</span>
-                <span><strong class="text-amber-300">Tạm tính (Projected):</strong> Đã xong + Đang đánh</span>
+                <span><strong class="text-amber-300">Tạm tính (Projected):</strong> Đã xong + Đang chơi</span>
               </div>
               <div id="lb-match-counts" class="flex items-center gap-1.5 sm:gap-2 font-semibold flex-wrap"></div>
             </div>
@@ -130,7 +130,7 @@ export const LEADERBOARD_MATCHPLAY_INNER_HTML = `
           <button onclick="App.setLeaderboardFilter('all')" data-filter="all" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Tất cả</button>
           <button onclick="App.setLeaderboardFilter('4B')" data-filter="4B" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Fourball (4B)</button>
           <button onclick="App.setLeaderboardFilter('SM')" data-filter="SM" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Single Match (SM)</button>
-          <button onclick="App.setLeaderboardFilter('live')" data-filter="live" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Đang đánh</button>
+          <button onclick="App.setLeaderboardFilter('live')" data-filter="live" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Đang chơi</button>
           <button onclick="App.setLeaderboardFilter('finished')" data-filter="finished" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Đã xong</button>
           <button onclick="App.setLeaderboardFilter('upcoming')" data-filter="upcoming" class="filter-tab px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap">Chưa đấu</button>
         </div>

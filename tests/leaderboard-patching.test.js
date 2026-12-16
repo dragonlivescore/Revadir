@@ -4,6 +4,7 @@ import { StrokePlayEngine } from "../js/engines/stroke-play-engine.js";
 import { MatchPlayEngine } from "../js/engines/match-play-engine.js";
 import { LeaderboardUI } from "../js/ui/leaderboard-ui.js";
 import { navigationMixin } from "../js/app/navigation.js";
+import { buildTvRotationSequence } from "../js/app/tv-mode.js";
 
 function createDomEnvironment() {
   const metrics = {
@@ -728,5 +729,104 @@ describe("Task P1.2 — Keyed Patching & Render Batching cho Leaderboard", () =>
     expect(netCellDivTabHtml).toContain("Cắt âm");
     expect(mobileNetDivTabHtml).toContain("70");
     expect(mobileNetDivTabHtml).toContain("Cắt âm");
+  });
+
+  it("8. Khi tắt cả Best Gross và Best Net: hiển thị tab Bảng Tổng gộp chung các bảng, không hiện Best Gross, TV xoay theo Bảng Tổng và dùng nhãn Đang chơi", () => {
+    const scoresLive = { 1: 4, 2: 4, 3: 3 }; // Par AB holes 1-3 -> E (3 hố đang chơi)
+    const scoresBetter = { 1: 3, 2: 4, 3: 3 }; // -1
+    const tournament = DataService.normalizeTournament({
+      schemaVersion: 6,
+      storageLayout: "sharded_v2",
+      settings: {
+        name: "Giải Chỉ Có Giải Bảng",
+        formatType: "stroke_sys36",
+        courseCombo: "AB",
+        prizeConfig: { enableBestGross: false, enableBestNet: false, divisionPrizesCount: 3 },
+        divisions: [
+          { id: "A", name: "Bảng A", minHdc: 0, maxHdc: 15, negCutLimit: null },
+          { id: "B", name: "Bảng B", minHdc: 16, maxHdc: 25, negCutLimit: null },
+          { id: "C", name: "Bảng C", minHdc: 26, maxHdc: 36, negCutLimit: null }
+        ]
+      },
+      flights: [
+        {
+          id: "fl_1",
+          name: "Flight 01",
+          courseCombo: "AB",
+          startHole: 1,
+          players: [
+            { id: "p_a", name: "Golfer A", hdc: 10, divisionId: "A" },
+            { id: "p_b", name: "Golfer B", hdc: 20, divisionId: "B" },
+            { id: "p_c", name: "Golfer C", hdc: 30, divisionId: "C" }
+          ],
+          scores: {
+            p_a: scoresLive,
+            p_b: scoresBetter,
+            p_c: scoresLive
+          }
+        }
+      ],
+      matches: []
+    });
+    const evaluation = StrokePlayEngine.evaluateTournament(tournament);
+    const app = {
+      state: {
+        tournament,
+        evaluation,
+        view: "leaderboard",
+        strokeDivisionTab: "gross",
+        strokeDisplayMode: "table",
+        strokeStatusFilter: "all",
+        strokeCourseFilter: "all",
+        strokeSearchQuery: ""
+      },
+      openGolferScorecard: vi.fn()
+    };
+
+    LeaderboardUI.render(app);
+
+    // Tự chuyển tab mặc định sang "overall" (Bảng Tổng)
+    expect(app.state.strokeDivisionTab).toBe("overall");
+
+    // Hero hiển thị "Đang chơi" thay vì "Đang đánh"
+    const heroHtml = dom.idMap.get("hero-strokeplay-inner").innerHTML;
+    expect(heroHtml).toContain("Đang chơi: 3");
+    expect(heroHtml).not.toContain("Đang đánh:");
+
+    // Thanh tabs hiển thị Bảng Tổng (3) thay vì Best Gross / Best Net
+    const tabsHtml = dom.idMap.get("stroke-division-tabs").innerHTML;
+    expect(tabsHtml).toContain("Bảng Tổng (3)");
+    expect(tabsHtml).not.toContain("Best Gross");
+    expect(tabsHtml).not.toContain("Best Net");
+
+    // Tiêu đề bảng và số dòng gộp đủ 3 golfer các bảng, cột Bảng không bị ẩn
+    const bodyEl = dom.idMap.get("stroke-leaderboard-body");
+    expect(bodyEl.querySelector('[data-slot-key="section-title"]').textContent).toContain("Bảng Tổng Hợp Toàn Giải");
+    expect(bodyEl.querySelector('[data-slot-key="desktop-tbody"]').children.length).toBe(3);
+    expect(bodyEl.querySelector('[data-slot-key="div-col-header"]').className).not.toContain("hidden");
+
+    // TV Mode rotation dùng "overall" / "Bảng Tổng" thay vì "Best Gross"
+    const tvSeq = buildTvRotationSequence(tournament, evaluation);
+    expect(tvSeq[0]).toMatchObject({ divisionTab: "overall", label: "Bảng Tổng" });
+    expect(tvSeq.some((s) => s.divisionTab === "gross" || s.divisionTab === "net_all")).toBe(false);
+
+    // Nếu tắt Best Gross nhưng bật Best Net: ẩn Best Gross, mặc định vào Best Net
+    const tOnlyBestNet = DataService.normalizeTournament({
+      ...tournament,
+      settings: {
+        ...tournament.settings,
+        prizeConfig: { enableBestGross: false, enableBestNet: true, divisionPrizesCount: 3 }
+      }
+    });
+    const evOnlyBestNet = StrokePlayEngine.evaluateTournament(tOnlyBestNet);
+    app.state.tournament = tOnlyBestNet;
+    app.state.evaluation = evOnlyBestNet;
+    app.state.strokeDivisionTab = "gross";
+    LeaderboardUI.render(app);
+    expect(app.state.strokeDivisionTab).toBe("net_all");
+    const tabsBestNetHtml = dom.idMap.get("stroke-division-tabs").innerHTML;
+    expect(tabsBestNetHtml).toContain("Best Net (3)");
+    expect(tabsBestNetHtml).not.toContain("Best Gross");
+    expect(tabsBestNetHtml).not.toContain("Bảng Tổng");
   });
 });

@@ -1448,17 +1448,20 @@ export const navigationMixin = {
     if (isStroke) {
       if (dl.division) {
         const divLower = dl.division.toLowerCase();
+        const enableBestGross = tournament?.settings?.prizeConfig?.enableBestGross !== false;
+        const enableBestNet = Boolean(tournament?.settings?.prizeConfig?.enableBestNet);
+        const showOverallTab = !enableBestGross && !enableBestNet;
         if (divLower === "team" && evaluation?.teamCompetition?.enabled) {
           this.state.strokeCompetitionTab = "team";
-        } else if (divLower === "best_gross" || divLower === "gross") {
+        } else if ((divLower === "best_gross" || divLower === "gross") && enableBestGross) {
           this.state.strokeCompetitionTab = "individual";
           this.state.strokeDivisionTab = "gross";
-        } else if (
-          (divLower === "best_net" || divLower === "net_all") &&
-          tournament?.settings?.prizeConfig?.enableBestNet
-        ) {
+        } else if ((divLower === "best_net" || divLower === "net_all") && enableBestNet) {
           this.state.strokeCompetitionTab = "individual";
           this.state.strokeDivisionTab = "net_all";
+        } else if ((divLower === "overall" || divLower === "all") && showOverallTab) {
+          this.state.strokeCompetitionTab = "individual";
+          this.state.strokeDivisionTab = "overall";
         } else {
           const matchedDiv = (evaluation?.divisions || []).find(
             (d) => String(d.id || "").toLowerCase() === divLower
@@ -1542,12 +1545,17 @@ export const navigationMixin = {
     const isStroke = isStrokePlayFormat(this.state.tournament?.settings?.formatType);
 
     if (isStroke) {
+      const enableBestGross = this.state.tournament?.settings?.prizeConfig?.enableBestGross !== false;
+      const enableBestNet = Boolean(this.state.tournament?.settings?.prizeConfig?.enableBestNet);
+      const defaultDivTab = enableBestGross ? "gross" : enableBestNet ? "net_all" : "overall";
       if (this.state.strokeCompetitionTab === "team") {
         params.set("division", "team");
-      } else if (this.state.strokeDivisionTab === "net_all") {
-        params.set("division", "best_net");
-      } else if (this.state.strokeDivisionTab && this.state.strokeDivisionTab !== "gross") {
-        params.set("division", String(this.state.strokeDivisionTab));
+      } else if (this.state.strokeDivisionTab && this.state.strokeDivisionTab !== defaultDivTab) {
+        if (this.state.strokeDivisionTab === "net_all") {
+          params.set("division", "best_net");
+        } else {
+          params.set("division", String(this.state.strokeDivisionTab));
+        }
       }
       if (this.state.strokeStatusFilter && this.state.strokeStatusFilter !== "all") {
         params.set("status", String(this.state.strokeStatusFilter));

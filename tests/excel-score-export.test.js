@@ -120,7 +120,7 @@ describe("Xuất Excel Kết Quả Điểm Tổng Hợp (Sheet Data & Sheet Dong
     expect(row[9]).toBe(18);
   });
 
-  it("3. Xử lý đúng 4 trạng thái Hoàn thành, Đang đánh, Chưa xuất phát và OB", () => {
+  it("3. Xử lý đúng 4 trạng thái Hoàn thành, Đang chơi, Chưa xuất phát và OB", () => {
     const tournament = DataService.normalizeTournament({
       settings: {
         name: "Test Statuses",
@@ -154,7 +154,7 @@ describe("Xuất Excel Kết Quả Điểm Tổng Hợp (Sheet Data & Sheet Dong
     const { rows } = ExcelService.buildStrokeScoreSummaryRows(tournament);
     const byName = new Map(rows.map((r) => [r[2], r]));
     expect(byName.get("Golfer Xong")[10]).toBe("Hoàn thành");
-    expect(byName.get("Golfer Đang Đánh")[10]).toBe("Đang đánh");
+    expect(byName.get("Golfer Đang Đánh")[10]).toBe("Đang chơi");
     expect(byName.get("Golfer Chưa Đánh")[10]).toBe("Chưa xuất phát");
     expect(byName.get("Golfer Chưa Đánh")[6]).toBe("");
     expect(byName.get("Golfer Chưa Đánh")[7]).toBe("");

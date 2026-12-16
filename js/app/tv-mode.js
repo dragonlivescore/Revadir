@@ -93,9 +93,14 @@ export function buildTvRotationSequence(tournament, evaluation) {
   const isStroke = isStrokePlayFormat(settings.formatType);
 
   if (isStroke) {
+    const showBestGrossTab = settings.prizeConfig?.enableBestGross !== false;
+    const showBestNetTab = Boolean(settings.prizeConfig?.enableBestNet);
+    const showOverallTab = !showBestGrossTab && !showBestNetTab;
     const seq = [];
     const grossList = Array.isArray(evaluation.grossLeaderboard) ? evaluation.grossLeaderboard : [];
-    if (grossList.length > 0) {
+    const netList = Array.isArray(evaluation.netLeaderboard) ? evaluation.netLeaderboard : [];
+
+    if (showBestGrossTab && grossList.length > 0) {
       seq.push({
         type: "stroke_division",
         competitionTab: "individual",
@@ -104,16 +109,22 @@ export function buildTvRotationSequence(tournament, evaluation) {
       });
     }
 
-    if (settings.prizeConfig?.enableBestNet) {
-      const netList = Array.isArray(evaluation.netLeaderboard) ? evaluation.netLeaderboard : [];
-      if (netList.length > 0) {
-        seq.push({
-          type: "stroke_division",
-          competitionTab: "individual",
-          divisionTab: "net_all",
-          label: "Best Net"
-        });
-      }
+    if (showBestNetTab && netList.length > 0) {
+      seq.push({
+        type: "stroke_division",
+        competitionTab: "individual",
+        divisionTab: "net_all",
+        label: "Best Net"
+      });
+    }
+
+    if (showOverallTab && netList.length > 0) {
+      seq.push({
+        type: "stroke_division",
+        competitionTab: "individual",
+        divisionTab: "overall",
+        label: "Bảng Tổng"
+      });
     }
 
     const divisions = Array.isArray(evaluation.divisions) ? evaluation.divisions : [];
@@ -145,11 +156,13 @@ export function buildTvRotationSequence(tournament, evaluation) {
     }
 
     if (seq.length === 0) {
+      const fallbackTab = showBestGrossTab ? "gross" : showBestNetTab ? "net_all" : "overall";
+      const fallbackLabel = showBestGrossTab ? "Best Gross" : showBestNetTab ? "Best Net" : "Bảng Tổng";
       seq.push({
         type: "stroke_division",
         competitionTab: "individual",
-        divisionTab: "gross",
-        label: "Best Gross"
+        divisionTab: fallbackTab,
+        label: fallbackLabel
       });
     }
     return seq;
@@ -763,9 +776,13 @@ export const tvModeMixin = {
     if (this.state.strokeCompetitionTab === "team" && ev.teamCompetition?.enabled) {
       return ev.teamCompetition.config?.title || "Giải Đồng Đội";
     }
-    const tab = this.state.strokeDivisionTab || "gross";
+    const showBestGrossTab = t.settings?.prizeConfig?.enableBestGross !== false;
+    const showBestNetTab = Boolean(t.settings?.prizeConfig?.enableBestNet);
+    const defaultTab = showBestGrossTab ? "gross" : showBestNetTab ? "net_all" : "overall";
+    const tab = this.state.strokeDivisionTab || defaultTab;
     if (tab === "gross") return "Best Gross";
     if (tab === "net_all") return "Best Net";
+    if (tab === "overall") return "Bảng Tổng";
     const divObj = (ev.divisions || []).find((d) => d.id === tab);
     return divObj?.name || "Bảng Đấu";
   },
