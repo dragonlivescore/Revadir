@@ -22,6 +22,20 @@ function isCacheableResponse(resp) {
   return Boolean(resp && resp.ok && resp.type !== "opaque" && resp.status >= 200 && resp.status < 300);
 }
 
+function isValidImmutableAssetResponse(url, resp) {
+  if (!isCacheableResponse(resp)) return false;
+  const ct = String(resp.headers?.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html")) return false;
+  const p = String(url?.pathname || "").toLowerCase();
+  if (p.endsWith(".js") || p.endsWith(".mjs")) {
+    return ct.includes("javascript") || ct.includes("ecmascript");
+  }
+  if (p.endsWith(".css")) {
+    return ct.includes("text/css");
+  }
+  return true;
+}
+
 self.addEventListener("install", (event) => {
   // Không tự động skipWaiting() để tránh làm lệch HTML/JS giữa chừng khi Caddie đang mở app.
   // Phiên bản mới sẽ chờ người dùng xác nhận qua message { type: "SKIP_WAITING" }.
@@ -97,14 +111,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 2. Các bundle có hash của Vite & thư viện tĩnh có version: Cache-First (không cache lỗi / opaque)
+  // 2. Các bundle có hash của Vite & thư viện tĩnh có version: Cache-First (không cache lỗi / opaque / HTML fallback)
   if (isImmutableAsset(url)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(req);
-        if (hit && isCacheableResponse(hit)) return hit;
+        if (hit) {
+          if (isValidImmutableAssetResponse(url, hit)) return hit;
+          cache.delete(req).catch(() => {});
+        }
         const resp = await fetch(req);
-        if (isCacheableResponse(resp)) {
+        if (isValidImmutableAssetResponse(url, resp)) {
           cache.put(req, resp.clone()).catch(() => {});
         }
         return resp;

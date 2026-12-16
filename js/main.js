@@ -522,7 +522,10 @@ bindLazyMethodStubs(
     "exitCaddieMode",
     "engageCaddiePocketGuard",
     "setCaddieHoleFilter",
-    "scrollToNextHole"
+    "scrollToNextHole",
+    "toggleAdminEntityLock",
+    "requestAdminUnlockEntity",
+    "lockEntityFromCaddie"
   ],
   loadCaddieModule
 );

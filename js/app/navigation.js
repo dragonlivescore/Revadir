@@ -1287,7 +1287,7 @@ export const navigationMixin = {
           })
           .catch((err) => {
             log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "dashboard" } });
-            this.showToast("⚠️ Không tải được giao diện Quản lý giải đấu!");
+            this._handleViewChunkLoadError("view-dashboard", "Quản lý giải đấu", err);
           });
       }
     } else if (viewName === "leaderboard") {
@@ -1310,7 +1310,7 @@ export const navigationMixin = {
           })
           .catch((err) => {
             log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "caddie" } });
-            this.showToast("⚠️ Không tải được giao diện Caddie. Kiểm tra mạng!");
+            this._handleViewChunkLoadError("view-caddie", "Caddie", err);
           });
       }
     } else if (viewName === "admin") {
@@ -1331,7 +1331,7 @@ export const navigationMixin = {
           })
           .catch((err) => {
             log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { view: "admin" } });
-            this.showToast("⚠️ Không tải được giao diện Quản trị. Kiểm tra mạng!");
+            this._handleViewChunkLoadError("view-admin", "Quản trị", err);
           })
           .finally(() => {
             this._adminViewLoading = false;
@@ -1340,6 +1340,41 @@ export const navigationMixin = {
     }
 
     window.scrollTo({ top: 0, behavior: "instant" });
+  },
+
+  _handleViewChunkLoadError(containerId, viewLabel, err) {
+    const msg = String(err?.message || err || "");
+    const isStaleChunk =
+      /dynamically imported module|importing a module script failed|mime type|loading chunk/i.test(msg);
+
+    if (isStaleChunk && typeof window !== "undefined") {
+      try {
+        const key = "dgl_chunk_reload_at";
+        const lastReload = Number(sessionStorage.getItem(key) || 0);
+        const now = Date.now();
+        if (!lastReload || now - lastReload > 30000) {
+          sessionStorage.setItem(key, String(now));
+          this.showToast("🔄 Đang cập nhật phiên bản mới…");
+          const cleanup =
+            typeof caches !== "undefined"
+              ? caches
+                  .keys()
+                  .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+                  .catch(() => {})
+              : Promise.resolve();
+          Promise.resolve(cleanup).finally(() => {
+            window.location.reload();
+          });
+          return;
+        }
+      } catch (_) {}
+    }
+
+    this.showToast(`⚠️ Không tải được giao diện ${viewLabel}. Vui lòng tải lại trang!`);
+    const container = document.getElementById(containerId);
+    if (container && container.dataset.mounted !== "1") {
+      container.innerHTML = `<div class="min-h-[60vh] flex flex-col items-center justify-center gap-4 p-6 text-center"><div class="text-sm font-bold text-slate-700">Không tải được giao diện ${viewLabel} (phiên bản mới vừa được cập nhật hoặc mạng chập chờn).</div><button type="button" onclick="window.location.reload()" class="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold shadow-sm transition-colors">🔄 Tải lại trang</button></div>`;
+    }
   },
 
   _renderAdminViewOnEnter(ui) {
