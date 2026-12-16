@@ -78,8 +78,12 @@ export const syncRtdbMixin = {
     const incomingAt = Number(val.updatedAt) || 0;
     let engineChanged = false;
 
-    if (!incomingAt || incomingAt >= this._lastControlUpdatedAt) {
-      this._lastControlUpdatedAt = incomingAt || this.nowServer();
+    const shouldApplyEngine =
+      incomingAt > 0 ? incomingAt >= this._lastControlUpdatedAt : this._lastControlUpdatedAt === 0;
+    if (shouldApplyEngine) {
+      if (incomingAt > 0) {
+        this._lastControlUpdatedAt = incomingAt;
+      }
       if ((val.activeEngine === "pocketbase" || val.activeEngine === "rtdb") && val.activeEngine !== this.globalEngine) {
         this.globalEngine = val.activeEngine;
         engineChanged = true;
@@ -612,12 +616,59 @@ export const syncRtdbMixin = {
       this._rtdbSettingsHandler = null;
     }
     this._rtdbSettingsRef = null;
+    if (this._rtdbPrivateMatchesRef && this._rtdbPrivateMatchesHandler) {
+      this._rtdbPrivateMatchesRef.off?.("value", this._rtdbPrivateMatchesHandler);
+      this._rtdbPrivateMatchesHandler = null;
+    }
+    this._rtdbPrivateMatchesRef = null;
+    this._rtdbPrivateMatchesCache = null;
+    this._rtdbPrivateMatchesLoaded = false;
+    this._lastRtdbPublicRaw = null;
     if (this.rtdbConnectedRef && this._rtdbConnHandler) {
       this.rtdbConnectedRef.off?.("value", this._rtdbConnHandler);
       this._rtdbConnHandler = null;
     }
     this._rtdbTransportMode = "";
     this._rtdbNarrowTargetKey = "";
+  },
+
+  _attachRtdbPrivateMatchesWatch() {
+    if (
+      !this.rtdb ||
+      !this.tournamentSlug ||
+      (!this.clientContext.adminUnlocked && !this.authStatus.isSystemAdmin)
+    ) {
+      return;
+    }
+    if (this._rtdbPrivateMatchesRef && this._rtdbPrivateMatchesHandler) {
+      return;
+    }
+    const privRef = this.rtdb.ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}`);
+    this._rtdbPrivateMatchesRef = privRef;
+    this._rtdbPrivateMatchesHandler = (snap) => {
+      const val = snap && typeof snap.val === "function" ? snap.val() : null;
+      this._rtdbPrivateMatchesCache = val && typeof val === "object" ? val : null;
+      this._rtdbPrivateMatchesLoaded = true;
+      if (this._lastRtdbPublicRaw && this._shouldHideMatchPlayLaterDays?.(this._lastRtdbPublicRaw.settings)) {
+        const merged =
+          this._mergePrivateMatchesIntoRaw?.(this._lastRtdbPublicRaw, this._rtdbPrivateMatchesCache) ||
+          this._lastRtdbPublicRaw;
+        const normalized = this._guardAgainstStaleSnapshot(this.normalizeTournament(merged), {
+          forceAccept: false
+        });
+        this._serverConfirmedData = normalized;
+        const withQueue = this._applyOfflineQueueOverlay(
+          this._cloneForOfflineOverlay ? this._cloneForOfflineOverlay(normalized) : normalized
+        );
+        const delivered = this._deliverData(withQueue);
+        if (delivered) {
+          this.writeLocalDebounced(withQueue, { alreadyNormalized: true, reason: "rtdb_private_matches" });
+        }
+      }
+    };
+    privRef.on?.("value", this._rtdbPrivateMatchesHandler, () => {
+      this._rtdbPrivateMatchesLoaded = true;
+    });
   },
 
 
@@ -923,20 +974,44 @@ export const syncRtdbMixin = {
     this._rtdbTransportMode = "full_realtime";
     this._rtdbNarrowTargetKey = "";
     this._attachRtdbConnectionIndicator();
+    if (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) {
+      this._attachRtdbPrivateMatchesWatch();
+    }
 
-    this._rtdbValueHandler = (snap) => {
+    const genAtAttach = this._connectionGen || 0;
+    this._rtdbValueHandler = async (snap) => {
       this.stats.rtdbEvents++;
       this.stats.lastSyncAt = Date.now();
       this.lastRtdbError = "";
       this._bumpStats();
 
-      const raw = snap.val();
+      let raw = snap.val();
       if (!hasValidTournamentPayload(raw)) {
         this._emitConnection({ connected: navigator.onLine !== false, error: "" });
         if (!this._hasDeliveredOnce) {
-          this._handleMissingRemoteTournament("rtdb");
+          this._handleMissingRemoteTournament("rtdb", genAtAttach);
         }
         return;
+      }
+
+      if (
+        (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) &&
+        this._shouldHideMatchPlayLaterDays?.(raw.settings)
+      ) {
+        this._lastRtdbPublicRaw = raw;
+        if (!this._rtdbPrivateMatchesRef) {
+          this._attachRtdbPrivateMatchesWatch();
+        }
+        if (!this._rtdbPrivateMatchesLoaded && this._rtdbPrivateMatchesRef?.get) {
+          try {
+            const privSnap = await this._rtdbPrivateMatchesRef.get();
+            if ((this._connectionGen || 0) !== genAtAttach) return;
+            const privVal = privSnap && typeof privSnap.val === "function" ? privSnap.val() : null;
+            this._rtdbPrivateMatchesCache = privVal && typeof privVal === "object" ? privVal : null;
+            this._rtdbPrivateMatchesLoaded = true;
+          } catch (_) {}
+        }
+        raw = this._mergePrivateMatchesIntoRaw?.(raw, this._rtdbPrivateMatchesCache) || raw;
       }
 
       this.storageLayout = raw.storageLayout || "legacy_v1";
@@ -1056,30 +1131,40 @@ export const syncRtdbMixin = {
     if (!this.tournamentSlug) return false;
     if (this._fetchingRtdbRestPromise) return this._fetchingRtdbRestPromise;
 
+    const scheduler = this._scheduler || appScheduler;
+    const abortCtrl = scheduler.createAbortController("rtdb:rest-fetch", { group: "sync" });
     this._fetchingRtdbRestPromise = (async () => {
       const slugAtFetch = this.tournamentSlug;
+      const genAtFetch = this._connectionGen || 0;
       const t0 = _perfNow();
       try {
         // 1. Ưu tiên Cloudflare Edge Cache (0 kết nối RTDB, 0 băng thông Firebase khi HIT!)
         if (this._isPublicRtdbViewer() && !isManual && this._edgeApiSupported !== false) {
           const edgeRes = await this.fetchEdgeLeaderboardOnce(isManual);
+          if ((this._connectionGen || 0) !== genAtFetch) return false;
           if (edgeRes.handled) return edgeRes.ok;
         }
 
         // 2. Fallback HTTP REST API trực tiếp tới RTDB (0 kết nối WebSocket đồng thời!)
         const baseUrl = this.getRtdbDatabaseUrl();
         if (!baseUrl) {
-          if (!this._hasDeliveredOnce) {
-            await this._handleMissingRemoteTournament("rtdb");
+          if (!this._hasDeliveredOnce && (this._connectionGen || 0) === genAtFetch) {
+            await this._handleMissingRemoteTournament("rtdb", genAtFetch);
           }
           return false;
         }
 
         const restUrl = `${baseUrl}/${encodeURIComponent(this.rtdbPath)}/tournaments/${encodeURIComponent(slugAtFetch)}.json`;
-        const resp = await fetch(restUrl, { headers: { Accept: "application/json" } });
+        const fetchOpts = { headers: { Accept: "application/json" } };
+        if (abortCtrl?.signal) {
+          fetchOpts.signal = abortCtrl.signal;
+        }
+        const resp = await fetch(restUrl, fetchOpts);
         const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         this._updateServerOffsetFromHttpDate(resp.headers);
-        if (this.tournamentSlug !== slugAtFetch) return false;
+        if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch) {
+          return false;
+        }
 
         const now = Date.now();
         this.stats.rtdbRestHits = (this.stats.rtdbRestHits || 0) + 1;
@@ -1099,16 +1184,19 @@ export const syncRtdbMixin = {
           });
           if (this._isRtdbFailoverError?.(code)) {
             const failRes = await this._reportEngineFailure?.("rtdb", new Error(code), code);
-            if (failRes?.failedOver) return false;
+            if ((this._connectionGen || 0) !== genAtFetch || failRes?.failedOver) return false;
           }
           this._emitConnection({ connected: false, error: code });
-          if (!this._hasDeliveredOnce) {
-            await this._handleMissingRemoteTournament("rtdb");
+          if (!this._hasDeliveredOnce && (this._connectionGen || 0) === genAtFetch) {
+            await this._handleMissingRemoteTournament("rtdb", genAtFetch);
           }
           return false;
         }
 
         const raw = await resp.json();
+        if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch) {
+          return false;
+        }
         this.lastRtdbError = "";
         this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(raw);
         this.recordFetchTelemetry?.({
@@ -1122,8 +1210,8 @@ export const syncRtdbMixin = {
 
         if (!hasValidTournamentPayload(raw)) {
           this._emitConnection({ connected: navigator.onLine !== false, error: "" });
-          if (!this._hasDeliveredOnce) {
-            await this._handleMissingRemoteTournament("rtdb");
+          if (!this._hasDeliveredOnce && (this._connectionGen || 0) === genAtFetch) {
+            await this._handleMissingRemoteTournament("rtdb", genAtFetch);
           }
           return true;
         }
@@ -1152,6 +1240,9 @@ export const syncRtdbMixin = {
         this._recordEngineSuccess?.("rtdb");
         return true;
       } catch (err) {
+        if (err?.name === "AbortError" || (this._connectionGen || 0) !== genAtFetch) {
+          return false;
+        }
         const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         const code = err?.code || err?.message || "RTDB_REST_ERROR";
         this.lastRtdbError = code;
@@ -1163,11 +1254,12 @@ export const syncRtdbMixin = {
         });
         if (this._isRtdbFailoverError?.(err || code)) {
           const failRes = await this._reportEngineFailure?.("rtdb", err, String(code));
-          if (failRes?.failedOver) return false;
+          if ((this._connectionGen || 0) !== genAtFetch || failRes?.failedOver) return false;
         }
         this._emitConnection({ connected: false, error: code });
         return false;
       } finally {
+        scheduler.releaseAbortController("rtdb:rest-fetch", abortCtrl);
         this._fetchingRtdbRestPromise = null;
       }
     })();

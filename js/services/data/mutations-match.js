@@ -86,17 +86,31 @@ export const mutationsMatchMixin = {
       }
       const now = this.nowServer();
       const isSharded = this.storageLayout === "sharded_v2";
+      const isHiddenDay =
+        day >= 2 && Boolean(this._shouldHideMatchPlayLaterDays?.(current.settings));
+      const fullSerialized = this._serializeMatch(existing, current.settings, {
+        includePin: isSharded ? false : true,
+        updatedAt: now
+      });
       const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
+      const publicPatch = isHiddenDay
+        ? {
+            ...patchBase,
+            teamAPlayers: [],
+            teamBPlayers: [],
+            holes: {},
+            startingUp: 0,
+            hiddenByPrivacy: true
+          }
+        : patchBase;
       if (isSharded && this._shardedEntitiesCache.matches[matchId]) {
-        Object.assign(this._shardedEntitiesCache.matches[matchId], patchBase);
+        Object.assign(this._shardedEntitiesCache.matches[matchId], publicPatch);
       }
 
       const rtdbUpdates = { updatedAt: now };
-      Object.entries(patchBase).forEach(([k, v]) => {
+      Object.entries(publicPatch).forEach(([k, v]) => {
         rtdbUpdates[`matches/${matchId}/${k}`] = v;
       });
-
-      await this._writeEntityPatchRemote({ rtdbUpdates });
 
       if (isSharded && (pinChanged || nextPin)) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
@@ -106,6 +120,19 @@ export const mutationsMatchMixin = {
           { requiredEngine: "rtdb" }
         );
       }
+
+      if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+        await this.rtdb
+          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+          .set(fullSerialized);
+      } else if (!isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+        await this.rtdb
+          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+          .remove()
+          .catch(() => {});
+      }
+
+      await this._writeEntityPatchRemote({ rtdbUpdates });
     }
   },
 
@@ -136,13 +163,12 @@ export const mutationsMatchMixin = {
       }
       const isSharded = this.storageLayout === "sharded_v2";
       const entityPayload = isSharded ? publicMatch : withPin;
+      const isHiddenDay =
+        Number(entityPayload.day) >= 2 && Boolean(this._shouldHideMatchPlayLaterDays?.(current.settings));
+      const publicEntityPayload = isHiddenDay ? this._redactMatchForPublicRtdb(entityPayload) : entityPayload;
       if (isSharded) {
-        this._shardedEntitiesCache.matches[publicMatch.id] = publicMatch;
+        this._shardedEntitiesCache.matches[publicMatch.id] = publicEntityPayload;
       }
-
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`matches/${entityPayload.id}`]: entityPayload, updatedAt: now }
-      });
 
       if (isSharded) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
@@ -152,6 +178,16 @@ export const mutationsMatchMixin = {
           { requiredEngine: "rtdb" }
         );
       }
+
+      if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+        await this.rtdb
+          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${entityPayload.id}`)
+          .set(entityPayload);
+      }
+
+      await this._writeEntityPatchRemote({
+        rtdbUpdates: { [`matches/${entityPayload.id}`]: publicEntityPayload, updatedAt: now }
+      });
     }
   },
 
@@ -176,10 +212,6 @@ export const mutationsMatchMixin = {
         delete this._shardedEntitiesCache.matches[matchId];
       }
 
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`matches/${matchId}`]: null, updatedAt: now }
-      });
-
       if (isSharded) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
         await this._syncPinVaultAndClaims(
@@ -188,6 +220,17 @@ export const mutationsMatchMixin = {
           { requiredEngine: "rtdb" }
         );
       }
+
+      if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+        await this.rtdb
+          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+          .remove()
+          .catch(() => {});
+      }
+
+      await this._writeEntityPatchRemote({
+        rtdbUpdates: { [`matches/${matchId}`]: null, updatedAt: now }
+      });
     }
   },
 
@@ -266,6 +309,17 @@ export const mutationsMatchMixin = {
       [`matches/${matchId}/startHoleExplicit`]: true,
       [`matches/${matchId}/updatedAt`]: now
     };
+
+    if (this._isHiddenDayMatchInCurrent?.(matchId) && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+      await this.rtdb
+        .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+        .update({
+          startHole: cleanHole,
+          startHoleExplicit: true,
+          updatedAt: now
+        })
+        .catch(() => {});
+    }
 
     await this._writeEntityPatchRemote({
       rtdbUpdates,
@@ -394,16 +448,31 @@ export const mutationsMatchMixin = {
 
     // Chỉ ghi đúng nhánh con `matches/{matchId}/*` để khớp quyền Caddie trong `database.rules.json`
     const nextStart = autoStartHole !== null ? autoStartHole : resetStartHole !== null ? resetStartHole : null;
+    const isHiddenDay = Boolean(this._isHiddenDayMatchInCurrent?.(matchId));
     const rtdbUpdates = {
-      [`matches/${matchId}/holes/${holeKey}`]: cleanVal !== null ? cleanVal : null,
       [`matches/${matchId}/updatedAt`]: now
     };
+    if (!isHiddenDay) {
+      rtdbUpdates[`matches/${matchId}/holes/${holeKey}`] = cleanVal !== null ? cleanVal : null;
+    }
 
     if (nextStart !== null) {
       rtdbUpdates[`matches/${matchId}/startHole`] = nextStart;
     }
     if (nextFinishedAt !== undefined) {
       rtdbUpdates[`matches/${matchId}/finishedAt`] = nextFinishedAt;
+    }
+
+    if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+      const privUpdates = {
+        [`holes/${holeKey}`]: cleanVal !== null ? cleanVal : null,
+        updatedAt: now
+      };
+      if (nextStart !== null) privUpdates.startHole = nextStart;
+      if (nextFinishedAt !== undefined) privUpdates.finishedAt = nextFinishedAt;
+      await this._runRemoteWriteWithOfflineGuard(() =>
+        this.rtdb.ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`).update(privUpdates)
+      );
     }
 
     await this._writeEntityPatchRemote({
@@ -551,6 +620,7 @@ export const mutationsMatchMixin = {
         );
         this._clearOfflineQueueEntry(holeDedupKey);
       } catch (err) {
+        let activeErr = err;
         if (this.engine === "pocketbase" && this._isPocketBaseFailoverError?.(err) && this.isRtdbConfigured()) {
           const failRes = await this._reportEngineFailure?.(
             "pocketbase",
@@ -558,54 +628,62 @@ export const mutationsMatchMixin = {
             err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE"
           );
           if (failRes?.failedOver) {
-            await this._writeMatchHoleRemote(
-              matchId,
-              holeKey,
-              cleanVal,
-              autoStartHole,
-              resetStartHole,
-              nextFinishedAt,
-              now
-            );
-            this._clearOfflineQueueEntry(holeDedupKey);
-            const auditRes = hasScoreValueChanged(prevHoleVal, cleanVal)
-              ? await this.recordAuditEvent(auditPayload)
-              : null;
-            return {
-              queuedOffline: false,
-              auditOk: auditRes ? auditRes.ok : true,
-              auditWarning: auditRes ? !auditRes.ok : false,
-              auditError: auditRes?.errorCode || "",
-              auditEventId
-            };
+            try {
+              await this._writeMatchHoleRemote(
+                matchId,
+                holeKey,
+                cleanVal,
+                autoStartHole,
+                resetStartHole,
+                nextFinishedAt,
+                now
+              );
+              this._clearOfflineQueueEntry(holeDedupKey);
+              const auditRes = hasScoreValueChanged(prevHoleVal, cleanVal)
+                ? await this.recordAuditEvent(auditPayload)
+                : null;
+              return {
+                queuedOffline: false,
+                auditOk: auditRes ? auditRes.ok : true,
+                auditWarning: auditRes ? !auditRes.ok : false,
+                auditError: auditRes?.errorCode || "",
+                auditEventId
+              };
+            } catch (retryErr) {
+              activeErr = retryErr;
+            }
           }
         } else if (this.engine === "rtdb" && this._isRtdbFailoverError?.(err) && this.isPocketBaseConfigured()) {
           const failRes = await this._reportEngineFailure?.("rtdb", err, err?.code || "RTDB_ERROR");
           if (failRes?.failedOver) {
-            await this._writeMatchHoleRemote(
-              matchId,
-              holeKey,
-              cleanVal,
-              autoStartHole,
-              resetStartHole,
-              nextFinishedAt,
-              now
-            );
-            this._clearOfflineQueueEntry(holeDedupKey);
-            const auditRes = hasScoreValueChanged(prevHoleVal, cleanVal)
-              ? await this.recordAuditEvent(auditPayload)
-              : null;
-            return {
-              queuedOffline: false,
-              auditOk: auditRes ? auditRes.ok : true,
-              auditWarning: auditRes ? !auditRes.ok : false,
-              auditError: auditRes?.errorCode || "",
-              auditEventId
-            };
+            try {
+              await this._writeMatchHoleRemote(
+                matchId,
+                holeKey,
+                cleanVal,
+                autoStartHole,
+                resetStartHole,
+                nextFinishedAt,
+                now
+              );
+              this._clearOfflineQueueEntry(holeDedupKey);
+              const auditRes = hasScoreValueChanged(prevHoleVal, cleanVal)
+                ? await this.recordAuditEvent(auditPayload)
+                : null;
+              return {
+                queuedOffline: false,
+                auditOk: auditRes ? auditRes.ok : true,
+                auditWarning: auditRes ? !auditRes.ok : false,
+                auditError: auditRes?.errorCode || "",
+                auditEventId
+              };
+            } catch (retryErr) {
+              activeErr = retryErr;
+            }
           }
         }
 
-        if (isTransientNetworkError(err)) {
+        if (isTransientNetworkError(activeErr)) {
           this._enqueueOfflineMutation({
             kind: "match_hole",
             dedupKey: holeDedupKey,
@@ -643,7 +721,7 @@ export const mutationsMatchMixin = {
           const reverted = this.writeLocal(latestNow);
           this._deliverData(reverted, true);
         }
-        throw err;
+        throw activeErr;
       }
     }
 

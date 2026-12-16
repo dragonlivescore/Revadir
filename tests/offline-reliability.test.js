@@ -81,6 +81,15 @@ describe("Offline Queue & Caddie Reliability Fixes (#1 - #8)", () => {
     memStorage = createMemoryStorage();
     vi.stubGlobal("localStorage", memStorage);
     vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 404,
+        headers: { get: () => "" },
+        json: async () => null
+      }))
+    );
     vi.stubGlobal("window", {
       FIREBASE_CONFIG: {
         apiKey: "AIzaSyTestKey123456",
@@ -832,5 +841,121 @@ describe("Offline Queue & Caddie Reliability Fixes (#1 - #8)", () => {
     outOfOrderOld.flights[0].updatedAt = 25000;
     const blockedOutOfOrder = DataService._guardAgainstStaleSnapshot(outOfOrderOld, { forceAccept: false });
     expect(blockedOutOfOrder.flights[0].scores.p1["1"]).toBe(3);
+  });
+
+  it("#17: Stale in-flight fetchRtdbRestOnce sau disconnect/reconnect cùng slug KHÔNG xóa sạch _currentData", async () => {
+    let resolveStaleFetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleFetch = () =>
+              resolve({
+                ok: true,
+                status: 200,
+                headers: { get: () => "" },
+                json: async () => null
+              });
+          })
+      )
+    );
+
+    const onNotFound = vi.fn();
+    DataService.onNotFound = onNotFound;
+    DataService._edgeApiSupported = false;
+    DataService._hasDeliveredOnce = false;
+    DataService._notFoundEmitted = false;
+    DataService.tournamentSlug = "test-reliability";
+
+    const stalePromise = DataService.fetchRtdbRestOnce(true);
+
+    // Ngắt và kết nối lại cùng slug với dữ liệu mới đã nạp
+    DataService.disconnectTournament();
+    DataService.tournamentSlug = "test-reliability";
+    DataService._currentData = makeMockTournament();
+    DataService.onNotFound = onNotFound;
+
+    resolveStaleFetch();
+    const ok = await stalePromise;
+    expect(ok).toBe(false);
+    expect(DataService._currentData).not.toBeNull();
+    expect(onNotFound).not.toHaveBeenCalled();
+  });
+
+  it("#18: Admin bấm Hủy nhập lý do sửa điểm trong flushFlightHoleDraft KHÔNG làm treo trạng thái 'Đang lưu...'", async () => {
+    DataService._currentData.flights[0].scores = { p1: { "1": 4 } };
+    vi.stubGlobal("window", {
+      ...window,
+      prompt: vi.fn(() => null)
+    });
+    const toasts = [];
+    const mockApp = {
+      ...caddieActionsMixin,
+      state: {
+        currentSlug: "test-reliability",
+        view: "caddie",
+        adminUnlocked: true,
+        connection: { mode: "firebase", engine: "rtdb", connected: true },
+        tournament: DataService._currentData,
+        evaluation: { mode: "stroke", evaluatedFlights: [{ id: "fl_01", startHoleExplicit: true, stats: { anyPlayedCount: 1 } }] },
+        caddiePendingDrafts: { fl_01: { "1": { p1: 5 } } },
+        caddieSoftUnlockedHoles: {}
+      },
+      _caddieBatchTimers: {},
+      _savingHoleKeys: new Set(),
+      handleConnectionUpdate: vi.fn(),
+      showToast: (m) => toasts.push(m)
+    };
+
+    const ok = await mockApp.flushFlightHoleDraft("fl_01", 1, false);
+    expect(ok).toBe(false);
+    expect(mockApp._savingHoleKeys.size).toBe(0);
+    expect(toasts.some((t) => t.includes("tối thiểu 2 ký tự"))).toBe(true);
+  });
+
+  it("#19: openTournamentSlug & navigateToPortal chờ flushAllPendingCaddieDrafts trước khi chuyển/ngắt giải", async () => {
+    const order = [];
+    vi.spyOn(DataService, "connectTournament").mockImplementation(() => order.push("connect"));
+    vi.spyOn(DataService, "disconnectTournament").mockImplementation(() => order.push("disconnect"));
+
+    const mockApp = {
+      ...navigationMixin,
+      ...caddieActionsMixin,
+      state: {
+        currentSlug: "test-reliability",
+        view: "caddie",
+        connection: { mode: "firebase", engine: "rtdb", connected: true },
+        tournament: DataService._currentData,
+        evaluation: { mode: "stroke", evaluatedFlights: [] },
+        caddiePendingDrafts: { fl_01: { "1": { p1: 4 } } },
+        caddieSoftUnlockedHoles: {},
+        scoreEntry: { open: false, dirty: false },
+        expandedGolferIds: new Set(["p1"])
+      },
+      _caddieBatchTimers: {},
+      _savingHoleKeys: new Set(),
+      flushAllPendingCaddieDrafts: vi.fn(async () => {
+        await Promise.resolve();
+        order.push("flush");
+        mockApp.state.caddiePendingDrafts = {};
+      }),
+      clearCaddieLockTimer: vi.fn(),
+      _clearPeriodicBackupTimer: vi.fn(),
+      _stopLeaderboardFreshnessTimer: vi.fn(),
+      _loadPersistedCaddieDrafts: vi.fn(),
+      closeScorecardModal: vi.fn(),
+      navigate: vi.fn(),
+      handleConnectionUpdate: vi.fn(),
+      loadPortalTournaments: vi.fn()
+    };
+
+    await mockApp.openTournamentSlug("giai-moi", { pushHistory: false });
+    expect(order.slice(0, 2)).toEqual(["flush", "connect"]);
+
+    order.length = 0;
+    mockApp.state.caddiePendingDrafts = { fl_01: { "2": { p1: 5 } } };
+    await mockApp.navigateToPortal();
+    expect(order.slice(0, 2)).toEqual(["flush", "disconnect"]);
   });
 });

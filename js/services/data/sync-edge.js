@@ -205,9 +205,6 @@ export const syncEdgeMixin = {
       if (err?.name === "AbortError") {
         return { handled: true, ok: false, aborted: true };
       }
-      if (this._edgeApiSupported === null) {
-        this._edgeApiSupported = false;
-      }
       return { handled: false, ok: false };
     }
   }

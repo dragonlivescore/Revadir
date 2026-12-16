@@ -118,7 +118,7 @@ function buildGolferDetailVersion(g, settings, clubMap, rowViewOpts) {
     }
   }
   return (
-    `${g.id}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.adjustedGrossTotal ?? ""}|` +
+    `${g.id}|${g.name ?? ""}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.adjustedGrossTotal ?? ""}|` +
     `${g.cappedHolesCount ?? ""}|${g.rawNet ?? ""}|${g.officialNet ?? ""}|${g.stablefordTotal ?? ""}|` +
     `${g.inputHdc ?? ""}|${g.useSystem36 ? 1 : 0}|${g.isGuest ? 1 : 0}|` +
     `${g.sys36Hdc ?? ""}|${g.sys36PointsTotal ?? ""}|${g.divisionNegCutLimit ?? ""}|` +
@@ -128,6 +128,7 @@ function buildGolferDetailVersion(g, settings, clubMap, rowViewOpts) {
     `${g.startHole ?? ""}|${g.teeTime ?? ""}|${g.thruLabel ?? ""}|${g.courseCombo ?? ""}|` +
     `${g.flightName ?? ""}|${g.divisionName ?? ""}|` +
     `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|` +
+    `${settings?.prizeConfig?.enableBestNet ? 1 : 0}|` +
     `${rowViewOpts?.useRawNet ? 1 : 0}|${rowViewOpts?.hideDivision ? 1 : 0}|` +
     `${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|H:${holesSig}`
   );

@@ -39,9 +39,13 @@ export class EngineFailoverController {
     return { ...(this.host?.failoverState || { status: "healthy" }) };
   }
 
-  switchEngine(targetEngine, opts = {}) {
+  switchEngine(targetEngine, scopeOrOpts = "global", opts = {}) {
     if (typeof this.host?.switchDatabaseEngine === "function") {
-      return this.host.switchDatabaseEngine(targetEngine, opts);
+      if (scopeOrOpts && typeof scopeOrOpts === "object") {
+        const { scope = "global", ...rest } = scopeOrOpts;
+        return this.host.switchDatabaseEngine(targetEngine, scope, rest);
+      }
+      return this.host.switchDatabaseEngine(targetEngine, scopeOrOpts, opts);
     }
     return Promise.resolve({ ok: false });
   }

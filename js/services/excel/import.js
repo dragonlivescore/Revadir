@@ -236,6 +236,7 @@ export const excelImportMixin = {
         const flightNum = digitsMatch ? parseInt(digitsMatch[0], 10) : flightSeq;
         flightGroups.set(groupKey, {
           key: groupKey,
+          seq: flightSeq,
           flightNumber: flightNum,
           flightName: /^\d+$/.test(rawFlightLabel)
             ? `Flight ${String(flightNum).padStart(2, "0")}`
@@ -348,7 +349,7 @@ export const excelImportMixin = {
           : StrokePlayEngine.resolveDivisionForPlayer(rawDiv, isBlankHdc ? 0 : hdcVal, divisions);
 
       group.players.push({
-        id: `p${group.players.length + 1}_f${flightSeq}_${group.players.length + 1}`,
+        id: `p${group.players.length + 1}_f${group.seq}_${group.players.length + 1}`,
         name: golferName,
         vga: rawVga,
         club: rawClub,

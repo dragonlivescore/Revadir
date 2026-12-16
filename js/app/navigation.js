@@ -161,6 +161,83 @@ export const navigationMixin = {
     }
   },
 
+  _resetTournamentSessionState({ clearUrlPin = false } = {}) {
+    this.clearCaddieLockTimer?.();
+    this._clearPeriodicBackupTimer?.();
+    this._stopLeaderboardFreshnessTimer?.();
+    this.closeScorecardModal?.({ skipHistoryBack: true });
+    this.closeOpsDashboard?.();
+    this.closeAuditModal?.();
+    this.closePreflightModal?.();
+    this.closeOfficialExportModal?.();
+    this.closeHtmlExportModal?.();
+    this.closeSwapGolfersModal?.();
+    this.closeBannerDesignerModal?.();
+
+    if (this.state.scoreEntry) {
+      this.state.scoreEntry.open = false;
+      this.state.scoreEntry.dirty = false;
+    }
+    this._caddieResumeAttemptedForSlug = "";
+    this._tvScoreSnapshot = null;
+    this._tvTickerQueue = [];
+    this._tvActiveTickerEvent = null;
+    this._initializedDefaultDayTab = false;
+    if (clearUrlPin) {
+      this._pendingUrlPin = null;
+    }
+
+    this.state.notFoundSlug = "";
+    this.state.tournament = null;
+    this.state.evaluation = null;
+    this.state.prevItemSignatures = {};
+    this.state.tvRankDeltaMap = {};
+    this.state.activeCaddieMatchId = null;
+    this.state.activeCaddieFlightId = null;
+    this.state.caddieSoftUnlockedHoles = {};
+    this.state.serverBackups = [];
+    this.state.serverBackupsLoadedOnce = false;
+    this.state.pendingExcelImport = null;
+    this.state.pendingBackupRestore = null;
+    this.state.setupDraft = null;
+    this.state.flightFormDraft = null;
+    this.state.auditLogs = [];
+    this.state.adminDayFilter = "all";
+    this.state.adminFlightCourseFilter = "all";
+    this.state.adminFlightSearchQuery = "";
+    this.state.adminMatchSearchQuery = "";
+    this.state.leaderboardDay = "1";
+    this.state.strokeCompetitionTab = "individual";
+    this.state.strokeTeamViewMode = "by_club";
+    this.state.strokeTeamClubFilter = "all";
+    this.state.strokeDivisionTab = "gross";
+    this.state.strokeDisplayMode = "table";
+    this.state.strokeStatusFilter = "all";
+    this.state.strokeCourseFilter = "all";
+    this.state.strokeSearchQuery = "";
+    this.state.expandedGolferIds = new Set();
+    this.state.strokeFiltersOpen = false;
+    this.state.matchSearchQuery = "";
+    this.state.leaderboardFilter = "all";
+    this.state.teamRosterDraft = {};
+    this.state.strokeVisibleRowLimit = 200;
+    this.state.strokeShowAllRows = false;
+    this.state.highlightedGolferId = "";
+    this.state.evaluationRevisionKey = "";
+    this.state.preflightReport = null;
+    this.state.preflightLoading = false;
+    this.state.officialExportOptions = null;
+    this.state.officialExportProgress = null;
+    this.state.htmlExportOptions = null;
+    this.state.lastDryRunParity = null;
+    if (typeof document !== "undefined") {
+      const strokeSearchEl = document.getElementById("stroke-search-input");
+      if (strokeSearchEl) strokeSearchEl.value = "";
+    }
+    resetEvaluationCache();
+    LeaderboardUI.resetRenderCache?.();
+  },
+
   handleRouteChange() {
     syncCaddieUiFlagFromUrl();
     const params = new URLSearchParams(window.location.search || "");
@@ -189,18 +266,10 @@ export const navigationMixin = {
     this._syncPwaManifest(slug, "");
 
     if (!slug) {
-      this._stopLeaderboardFreshnessTimer();
+      this.flushAllPendingCaddieDrafts?.();
+      this._resetTournamentSessionState({ clearUrlPin: true });
       DataService.disconnectTournament();
-      this.closeScorecardModal?.({ skipHistoryBack: true });
-      this._caddieResumeAttemptedForSlug = "";
       this.state.currentSlug = "";
-      this.state.notFoundSlug = "";
-      this.state.tournament = null;
-      this.state.evaluation = null;
-      this.state.expandedGolferIds = new Set();
-      this.state.activeCaddieMatchId = null;
-      this.state.activeCaddieFlightId = null;
-      this.state.caddieSoftUnlockedHoles = {};
 
       if (window.location.hash === "#dashboard" && this.state.systemAdminLoggedIn) {
         this.navigate("dashboard");
@@ -242,8 +311,7 @@ export const navigationMixin = {
   openTournamentSlug(slug, { pushHistory = true, targetView = "leaderboard" } = {}) {
     const cleanSlug = sanitizeTournamentSlug(slug);
     if (!cleanSlug) {
-      this.navigateToPortal();
-      return;
+      return this.navigateToPortal();
     }
 
     if (pushHistory && window.history?.pushState) {
@@ -253,64 +321,19 @@ export const navigationMixin = {
       }
     }
 
-    this.flushAllPendingCaddieDrafts();
-    this.clearCaddieLockTimer();
-    this._clearPeriodicBackupTimer();
-    this._stopLeaderboardFreshnessTimer();
-    this.closeScorecardModal?.({ skipHistoryBack: true });
+    const navSeq = (this._navSeq = (this._navSeq || 0) + 1);
+    const finalizeOpen = () => {
+      if (this._navSeq !== navSeq) return;
+      this._resetTournamentSessionState();
 
-    if (!this.state.systemAdminLoggedIn) {
-      this.state.adminUnlocked = false;
-    }
+      if (!this.state.systemAdminLoggedIn) {
+        this.state.adminUnlocked = false;
+      }
 
-    this._pendingOpenViewAfterLoad =
-      targetView === "admin" || targetView === "score-entry" ? targetView : "leaderboard";
-    if (this.state.scoreEntry) {
-      this.state.scoreEntry.open = false;
-      this.state.scoreEntry.dirty = false;
-    }
-    this._caddieResumeAttemptedForSlug = "";
-    this.state.currentSlug = cleanSlug;
-    this._loadPersistedCaddieDrafts(cleanSlug);
-    this.state.notFoundSlug = "";
-    this.state.tournament = null;
-    this.state.evaluation = null;
-    this.state.prevItemSignatures = {};
-    this.state.activeCaddieMatchId = null;
-    this.state.activeCaddieFlightId = null;
-    this.state.caddieSoftUnlockedHoles = {};
-    this.state.serverBackups = [];
-    this.state.serverBackupsLoadedOnce = false;
-    this.state.strokeCompetitionTab = "individual";
-    this.state.strokeTeamViewMode = "by_club";
-    this.state.strokeTeamClubFilter = "all";
-    this.state.strokeDivisionTab = "gross";
-    this.state.strokeDisplayMode = "table";
-    this.state.strokeStatusFilter = "all";
-    this.state.strokeCourseFilter = "all";
-    this.state.strokeSearchQuery = "";
-    this.state.expandedGolferIds = new Set();
-    this.state.strokeFiltersOpen = false;
-    this.state.matchSearchQuery = "";
-    this.state.leaderboardFilter = "all";
-    this.state.teamRosterDraft = {};
-    this.state.strokeVisibleRowLimit = 200;
-    this.state.strokeShowAllRows = false;
-    this.state.highlightedGolferId = "";
-    this.state.evaluationRevisionKey = "";
-    this.state.preflightReport = null;
-    this.state.preflightLoading = false;
-    this.state.officialExportOptions = null;
-    this.state.officialExportProgress = null;
-    this.state.htmlExportOptions = null;
-    this.state.lastDryRunParity = null;
-    this._initializedDefaultDayTab = false;
-    if (typeof document !== "undefined") {
-      const strokeSearchEl = document.getElementById("stroke-search-input");
-      if (strokeSearchEl) strokeSearchEl.value = "";
-    }
-    resetEvaluationCache();
-    LeaderboardUI.resetRenderCache?.();
+      this._pendingOpenViewAfterLoad =
+        targetView === "admin" || targetView === "score-entry" ? targetView : "leaderboard";
+      this.state.currentSlug = cleanSlug;
+      this._loadPersistedCaddieDrafts(cleanSlug);
 
     setElText("loading-slug-text", `Đang tải giải đấu "/${cleanSlug}"...`);
     this.navigate("loading");
@@ -399,6 +422,16 @@ export const navigationMixin = {
         }
       }
     });
+    };
+
+    if (this._hasPendingOrInflightCaddieDrafts?.()) {
+      return Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000 }))
+        .catch(() => {})
+        .then(finalizeOpen);
+    }
+    this.flushAllPendingCaddieDrafts?.();
+    finalizeOpen();
+    return Promise.resolve();
   },
 
   handleTournamentNotFound(missingSlug) {
@@ -429,63 +462,16 @@ export const navigationMixin = {
       });
       if (!ok) return;
     }
-    if (this.state.scoreEntry) {
-      this.state.scoreEntry.open = false;
-      this.state.scoreEntry.dirty = false;
+    const navSeq = (this._navSeq = (this._navSeq || 0) + 1);
+    if (this._hasPendingOrInflightCaddieDrafts?.()) {
+      await Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000 })).catch(() => {});
+      if (this._navSeq !== navSeq) return;
+    } else {
+      this.flushAllPendingCaddieDrafts?.();
     }
-    this.flushAllPendingCaddieDrafts();
-    this.clearCaddieLockTimer();
-    this._clearPeriodicBackupTimer();
-    this._stopLeaderboardFreshnessTimer();
-    this.closeScorecardModal?.({ skipHistoryBack: true });
-    this.closeOpsDashboard?.();
-    this.closeAuditModal?.();
-    this.closePreflightModal?.();
-    this.closeOfficialExportModal?.();
-    this.closeHtmlExportModal?.();
+    this._resetTournamentSessionState({ clearUrlPin: true });
     DataService.disconnectTournament();
-
     this.state.currentSlug = "";
-    this.state.notFoundSlug = "";
-    this.state.tournament = null;
-    this.state.evaluation = null;
-    this.state.prevItemSignatures = {};
-    this.state.activeCaddieMatchId = null;
-    this.state.activeCaddieFlightId = null;
-    this.state.caddieSoftUnlockedHoles = {};
-    this.state.serverBackups = [];
-    this.state.serverBackupsLoadedOnce = false;
-    this.state.strokeCompetitionTab = "individual";
-    this.state.strokeTeamViewMode = "by_club";
-    this.state.strokeTeamClubFilter = "all";
-    this.state.strokeDivisionTab = "gross";
-    this.state.strokeDisplayMode = "table";
-    this.state.strokeStatusFilter = "all";
-    this.state.strokeCourseFilter = "all";
-    this.state.strokeSearchQuery = "";
-    this.state.expandedGolferIds = new Set();
-    this.state.strokeFiltersOpen = false;
-    this.state.matchSearchQuery = "";
-    this.state.leaderboardFilter = "all";
-    this.state.teamRosterDraft = {};
-    this.state.strokeVisibleRowLimit = 200;
-    this.state.strokeShowAllRows = false;
-    this.state.highlightedGolferId = "";
-    this.state.evaluationRevisionKey = "";
-    this.state.preflightReport = null;
-    this.state.preflightLoading = false;
-    this.state.officialExportOptions = null;
-    this.state.officialExportProgress = null;
-    this.state.htmlExportOptions = null;
-    this.state.lastDryRunParity = null;
-    this._initializedDefaultDayTab = false;
-    this._pendingUrlPin = null;
-    if (typeof document !== "undefined") {
-      const strokeSearchEl = document.getElementById("stroke-search-input");
-      if (strokeSearchEl) strokeSearchEl.value = "";
-    }
-    resetEvaluationCache();
-    LeaderboardUI.resetRenderCache?.();
 
     if (window.history?.pushState && (window.location.pathname !== "/" || window.location.search || window.location.hash)) {
       window.history.pushState({}, "", "/");

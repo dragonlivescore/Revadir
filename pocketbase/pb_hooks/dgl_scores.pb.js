@@ -69,12 +69,14 @@ routerAdd(
 
       // Gộp nguyên tử từng golfer cho holeKey — giữ nguyên các hố & golfer khác
       const scores = lib.readJsonField(flight, "scores", {});
+      let clearedAnyHole = false;
       const keys = Object.keys(patchMap);
       for (let i = 0; i < keys.length; i++) {
         const pid = String(keys[i] || "").trim();
         if (!pid) continue;
         const rawVal = patchMap[pid];
         if (rawVal === null || rawVal === undefined || rawVal === "") {
+          clearedAnyHole = true;
           if (scores[pid] && typeof scores[pid] === "object") {
             delete scores[pid][holeKey];
             if (Object.keys(scores[pid]).length === 0) {
@@ -83,7 +85,7 @@ routerAdd(
           }
         } else {
           const strokes = parseInt(String(rawVal), 10);
-          if (isNaN(strokes) || strokes < 1 || strokes > 20) {
+          if (isNaN(strokes) || strokes < 1 || strokes > 25) {
             throw lib.fail(400, "VALIDATION", `Số gậy không hợp lệ cho ${pid} tại hố ${holeKey}.`);
           }
           if (!scores[pid] || typeof scores[pid] !== "object") {
@@ -104,7 +106,20 @@ routerAdd(
 
       if (Object.prototype.hasOwnProperty.call(body, "nextFinishedAt")) {
         const fin = Number(body.nextFinishedAt);
-        flight.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+        if (actor.isAdmin) {
+          flight.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+        } else {
+          const existingFin = Number(flight.getFloat("finishedAt")) || 0;
+          if (!isNaN(fin) && fin > 0) {
+            // Caddie chỉ được chốt mốc hoàn thành bằng giờ máy chủ khi flight chưa có finishedAt
+            if (existingFin <= 0) {
+              flight.set("finishedAt", nowMs);
+            }
+          } else if (clearedAnyHole) {
+            // Chỉ cho phép xóa finishedAt nếu vừa gỡ điểm ít nhất 1 hố (đang trong thời gian ân hạn)
+            flight.set("finishedAt", 0);
+          }
+        }
       }
 
       const nextRev = (flight.getInt("rev") || 0) + 1;
@@ -224,7 +239,18 @@ routerAdd(
 
       if (Object.prototype.hasOwnProperty.call(body, "nextFinishedAt")) {
         const fin = Number(body.nextFinishedAt);
-        match.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+        if (actor.isAdmin) {
+          match.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+        } else {
+          const existingFin = Number(match.getFloat("finishedAt")) || 0;
+          if (!isNaN(fin) && fin > 0) {
+            if (existingFin <= 0) {
+              match.set("finishedAt", nowMs);
+            }
+          } else if (cleanVal === null) {
+            match.set("finishedAt", 0);
+          }
+        }
       }
 
       const nextRev = (match.getInt("rev") || 0) + 1;

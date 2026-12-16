@@ -42,8 +42,7 @@ export function projectPortalIndexEntry(entry) {
   const endDate = String(entry.endDate || "").trim();
   const formattedRange = formatDateRangeVN(startDate, endDate);
   const dateRangeText = String(formattedRange || entry.dateRangeText || "").trim();
-  const nowFallback = Date.now();
-  const projected = {
+  const projectFields = {
     slug,
     name: String(entry.name || slug).trim(),
     subtitle: String(entry.subtitle || "Dragon Golf Links").trim(),
@@ -56,9 +55,10 @@ export function projectPortalIndexEntry(entry) {
     bannerThumbUrl: sanitizeBannerThumbUrl(entry.bannerThumbUrl, entry.bannerUrl),
     isPublicOnPortal: Boolean(entry.isPublicOnPortal === true),
     status: String(entry.status || "active").trim(),
-    createdAt: Number(entry.createdAt) || nowFallback,
-    updatedAt: Number(entry.updatedAt) || nowFallback
+    createdAt: Number(entry.createdAt) || 0,
+    updatedAt: Number(entry.updatedAt) || 0
   };
+  const projected = projectFields;
   if (entry.pbId) {
     projected.pbId = String(entry.pbId).trim();
   }
@@ -1068,6 +1068,7 @@ export const portalIndexMixin = {
         try {
           await Promise.all([
             this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).remove(),
+            this.rtdb.ref(`${this.rtdbPath}/private_matches/${cleanSlug}`).remove(),
             this.rtdb.ref(`${this.rtdbPath}/control/${cleanSlug}`).remove(),
             this.rtdb.ref(`${this.rtdbPath}/private_pins/${cleanSlug}`).remove(),
             this.rtdb.ref(`${this.rtdbPath}/pin_claims/${cleanSlug}`).remove(),

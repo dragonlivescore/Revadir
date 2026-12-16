@@ -116,14 +116,16 @@ export const dashboardActionsMixin = {
       this.openSystemLoginModal();
       return;
     }
-    this.flushAllPendingCaddieDrafts();
-    this.clearCaddieLockTimer();
-    this.closeOpsDashboard?.();
-    this.closeAuditModal?.();
+    const navSeq = (this._navSeq = (this._navSeq || 0) + 1);
+    if (this._hasPendingOrInflightCaddieDrafts?.()) {
+      await Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000 })).catch(() => {});
+      if (this._navSeq !== navSeq) return;
+    } else {
+      this.flushAllPendingCaddieDrafts?.();
+    }
+    this._resetTournamentSessionState?.({ clearUrlPin: true });
     DataService.disconnectTournament();
     this.state.currentSlug = "";
-    this.state.tournament = null;
-    this.state.evaluation = null;
     this._pendingOpenViewAfterLoad = null;
 
     if (window.history?.pushState) {

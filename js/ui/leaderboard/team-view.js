@@ -603,7 +603,7 @@ export const strokeTeamViewMixin = {
             class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
               viewMode === "by_division" ? "bg-slate-900 text-amber-300 shadow-xs" : "text-slate-600 hover:text-slate-900"
             }">
-            📊 So sánh theo Bảng (${divisions.map((d) => d.code).join("/")})
+            📊 So sánh theo Bảng (${escapeHtml(divisions.map((d) => d.code).join("/"))})
           </button>
         </div>
 

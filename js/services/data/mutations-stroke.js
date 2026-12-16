@@ -48,10 +48,6 @@ export const mutationsStrokeMixin = {
         this._shardedEntitiesCache.flights[publicFlight.id] = publicFlight;
       }
 
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`flights/${entityPayload.id}`]: entityPayload, updatedAt: now }
-      });
-
       if (isSharded) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
         await this._syncPinVaultAndClaims(
@@ -60,6 +56,10 @@ export const mutationsStrokeMixin = {
           { requiredEngine: "rtdb" }
         );
       }
+
+      await this._writeEntityPatchRemote({
+        rtdbUpdates: { [`flights/${entityPayload.id}`]: entityPayload, updatedAt: now }
+      });
     }
   },
 
@@ -138,6 +138,15 @@ export const mutationsStrokeMixin = {
         rtdbUpdates[`flights/${flightId}/finishedAt`] = null;
       }
 
+      if (isSharded && (pinChanged || nextPin)) {
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._syncPinVaultAndClaims(
+          this.tournamentSlug,
+          this._extractVaultFromNormalized(current, this.tournamentSlug),
+          { requiredEngine: "rtdb" }
+        );
+      }
+
       await this._writeEntityPatchRemote({ rtdbUpdates });
 
       if (clearedFinishedAt && this.rtdbControlRef) {
@@ -147,15 +156,6 @@ export const mutationsStrokeMixin = {
             lockUpdatedAt: now
           })
           .catch(() => {});
-      }
-
-      if (isSharded && (pinChanged || nextPin)) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
       }
     }
   },
@@ -483,10 +483,6 @@ export const mutationsStrokeMixin = {
         delete this._shardedEntitiesCache.flights[flightId];
       }
 
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`flights/${flightId}`]: null, updatedAt: now }
-      });
-
       if (isSharded) {
         await this._ensurePrivateVaultLoaded(this.tournamentSlug);
         await this._syncPinVaultAndClaims(
@@ -495,6 +491,10 @@ export const mutationsStrokeMixin = {
           { requiredEngine: "rtdb" }
         );
       }
+
+      await this._writeEntityPatchRemote({
+        rtdbUpdates: { [`flights/${flightId}`]: null, updatedAt: now }
+      });
     }
   },
 
@@ -794,6 +794,7 @@ export const mutationsStrokeMixin = {
         // Xóa bản ghi cũ của đúng các golfer vừa ghi thành công khỏi offlineQueue (ngăn ghi đè ngược sau timeout 8s!)
         this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
       } catch (err) {
+        let activeErr = err;
         if (this.engine === "pocketbase" && this._isPocketBaseFailoverError?.(err) && this.isRtdbConfigured()) {
           const failRes = await this._reportEngineFailure?.(
             "pocketbase",
@@ -801,39 +802,47 @@ export const mutationsStrokeMixin = {
             err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE"
           );
           if (failRes?.failedOver) {
-            await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
-            this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
-            const auditRes = hasScoreValueChanged(prevHoleVals, cleanPatch)
-              ? await this.recordAuditEvent(auditPayload)
-              : null;
-            return {
-              queuedOffline: false,
-              auditOk: auditRes ? auditRes.ok : true,
-              auditWarning: auditRes ? !auditRes.ok : false,
-              auditError: auditRes?.errorCode || "",
-              auditEventId
-            };
+            try {
+              await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
+              this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
+              const auditRes = hasScoreValueChanged(prevHoleVals, cleanPatch)
+                ? await this.recordAuditEvent(auditPayload)
+                : null;
+              return {
+                queuedOffline: false,
+                auditOk: auditRes ? auditRes.ok : true,
+                auditWarning: auditRes ? !auditRes.ok : false,
+                auditError: auditRes?.errorCode || "",
+                auditEventId
+              };
+            } catch (retryErr) {
+              activeErr = retryErr;
+            }
           }
         } else if (this.engine === "rtdb" && this._isRtdbFailoverError?.(err) && this.isPocketBaseConfigured()) {
           const failRes = await this._reportEngineFailure?.("rtdb", err, err?.code || "RTDB_ERROR");
           if (failRes?.failedOver) {
-            await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
-            this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
-            const auditRes = hasScoreValueChanged(prevHoleVals, cleanPatch)
-              ? await this.recordAuditEvent(auditPayload)
-              : null;
-            return {
-              queuedOffline: false,
-              auditOk: auditRes ? auditRes.ok : true,
-              auditWarning: auditRes ? !auditRes.ok : false,
-              auditError: auditRes?.errorCode || "",
-              auditEventId
-            };
+            try {
+              await this._writeFlightHoleRemote(flightId, holeKey, cleanPatch, autoStartHole, nextFinishedAt, now);
+              this._clearOfflineQueueEntry(holeDedupKey, { savedPlayerIds });
+              const auditRes = hasScoreValueChanged(prevHoleVals, cleanPatch)
+                ? await this.recordAuditEvent(auditPayload)
+                : null;
+              return {
+                queuedOffline: false,
+                auditOk: auditRes ? auditRes.ok : true,
+                auditWarning: auditRes ? !auditRes.ok : false,
+                auditError: auditRes?.errorCode || "",
+                auditEventId
+              };
+            } catch (retryErr) {
+              activeErr = retryErr;
+            }
           }
         }
 
         // Mất sóng / mạng chập chờn trên sân -> xếp vào Offline Queue, giữ nguyên điểm trên màn hình Caddie!
-        if (isTransientNetworkError(err)) {
+        if (isTransientNetworkError(activeErr)) {
           this._enqueueOfflineMutation({
             kind: "flight_hole",
             dedupKey: holeDedupKey,
@@ -873,7 +882,7 @@ export const mutationsStrokeMixin = {
           const reverted = this.writeLocal(latestNow);
           this._deliverData(reverted, true);
         }
-        throw err;
+        throw activeErr;
       }
     }
 
@@ -1098,6 +1107,7 @@ export const mutationsStrokeMixin = {
         await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
         clearQueueForAllHoles();
       } catch (err) {
+        let activeErr = err;
         if (this.engine === "pocketbase" && this._isPocketBaseFailoverError?.(err) && this.isRtdbConfigured()) {
           const failRes = await this._reportEngineFailure?.(
             "pocketbase",
@@ -1105,38 +1115,46 @@ export const mutationsStrokeMixin = {
             err?.legacyCode || err?.standardCode || "POCKETBASE_UNAVAILABLE"
           );
           if (failRes?.failedOver) {
-            await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
-            clearQueueForAllHoles();
-            const auditRes = await this.recordAuditEvent(auditPayload);
-            return {
-              changedCells,
-              holeCount: holeKeys.length,
-              queuedOffline: false,
-              auditOk: auditRes ? auditRes.ok : true,
-              auditWarning: auditRes ? !auditRes.ok : false,
-              auditError: auditRes?.errorCode || "",
-              auditEventId
-            };
+            try {
+              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+              clearQueueForAllHoles();
+              const auditRes = await this.recordAuditEvent(auditPayload);
+              return {
+                changedCells,
+                holeCount: holeKeys.length,
+                queuedOffline: false,
+                auditOk: auditRes ? auditRes.ok : true,
+                auditWarning: auditRes ? !auditRes.ok : false,
+                auditError: auditRes?.errorCode || "",
+                auditEventId
+              };
+            } catch (retryErr) {
+              activeErr = retryErr;
+            }
           }
         } else if (this.engine === "rtdb" && this._isRtdbFailoverError?.(err) && this.isPocketBaseConfigured()) {
           const failRes = await this._reportEngineFailure?.("rtdb", err, err?.code || "RTDB_ERROR");
           if (failRes?.failedOver) {
-            await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
-            clearQueueForAllHoles();
-            const auditRes = await this.recordAuditEvent(auditPayload);
-            return {
-              changedCells,
-              holeCount: holeKeys.length,
-              queuedOffline: false,
-              auditOk: auditRes ? auditRes.ok : true,
-              auditWarning: auditRes ? !auditRes.ok : false,
-              auditError: auditRes?.errorCode || "",
-              auditEventId
-            };
+            try {
+              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+              clearQueueForAllHoles();
+              const auditRes = await this.recordAuditEvent(auditPayload);
+              return {
+                changedCells,
+                holeCount: holeKeys.length,
+                queuedOffline: false,
+                auditOk: auditRes ? auditRes.ok : true,
+                auditWarning: auditRes ? !auditRes.ok : false,
+                auditError: auditRes?.errorCode || "",
+                auditEventId
+              };
+            } catch (retryErr) {
+              activeErr = retryErr;
+            }
           }
         }
 
-        if (isTransientNetworkError(err)) {
+        if (isTransientNetworkError(activeErr)) {
           holeKeys.forEach((hk, idx) => {
             const pMap = cleanHoles[hk];
             const prevMap = prevByHole[hk];
@@ -1205,7 +1223,7 @@ export const mutationsStrokeMixin = {
           const reverted = this.writeLocal(latestNow);
           this._deliverData(reverted, true);
         }
-        throw err;
+        throw activeErr;
       }
     }
 

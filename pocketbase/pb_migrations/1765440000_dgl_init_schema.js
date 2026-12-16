@@ -34,6 +34,10 @@ migrate(
     const IS_SYSTEM_ADMIN = '@request.auth.collectionName = "admins"';
     const IS_TOURNAMENT_ADMIN =
       '@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.role = "admin" && @request.auth.slug = slug)';
+    const IS_TOURNAMENT_ADMIN_CHILD =
+      '@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.role = "admin" && @request.auth.slug = slug && tournament.slug = slug)';
+    const MATCHES_PUBLIC_OR_ADMIN_RULE =
+      'day < 2 || tournament.hideLaterDays != true || @request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.role = "admin" && @request.auth.slug = slug && tournament.slug = slug)';
 
     // 1. admins (auth collection — BTC đăng nhập email + password)
     upsertCollection({
@@ -68,6 +72,7 @@ migrate(
         { name: "schemaVersion", type: "number", onlyInt: true },
         { name: "storageLayout", type: "text", max: 40 },
         { name: "isPublicOnPortal", type: "bool" },
+        { name: "hideLaterDays", type: "bool" },
         { name: "settings", type: "json", maxSize: 5242880 },
         { name: "meta", type: "json", maxSize: 2097152 },
         { name: "updatedAt", type: "number" },
@@ -86,9 +91,9 @@ migrate(
       name: "flights",
       listRule: "",
       viewRule: "",
-      createRule: IS_TOURNAMENT_ADMIN,
-      updateRule: IS_TOURNAMENT_ADMIN,
-      deleteRule: IS_TOURNAMENT_ADMIN,
+      createRule: IS_SYSTEM_ADMIN,
+      updateRule: IS_SYSTEM_ADMIN,
+      deleteRule: IS_SYSTEM_ADMIN,
       fields: [
         {
           name: "tournament",
@@ -128,11 +133,11 @@ migrate(
     upsertCollection({
       type: "base",
       name: "matches",
-      listRule: "",
-      viewRule: "",
-      createRule: IS_TOURNAMENT_ADMIN,
-      updateRule: IS_TOURNAMENT_ADMIN,
-      deleteRule: IS_TOURNAMENT_ADMIN,
+      listRule: MATCHES_PUBLIC_OR_ADMIN_RULE,
+      viewRule: MATCHES_PUBLIC_OR_ADMIN_RULE,
+      createRule: IS_SYSTEM_ADMIN,
+      updateRule: IS_SYSTEM_ADMIN,
+      deleteRule: IS_SYSTEM_ADMIN,
       fields: [
         {
           name: "tournament",
@@ -170,15 +175,15 @@ migrate(
       ]
     });
 
-    // 5. pin_claims (bảng tra cứu băm SHA-256 PIN — cấm public đọc trực tiếp)
+    // 5. pin_claims (bảng tra cứu băm SHA-256 PIN — cấm public đọc & cấm ghi trực tiếp qua REST)
     upsertCollection({
       type: "base",
       name: "pin_claims",
       listRule: null,
       viewRule: null,
-      createRule: IS_TOURNAMENT_ADMIN,
-      updateRule: IS_TOURNAMENT_ADMIN,
-      deleteRule: IS_TOURNAMENT_ADMIN,
+      createRule: IS_SYSTEM_ADMIN,
+      updateRule: IS_SYSTEM_ADMIN,
+      deleteRule: IS_SYSTEM_ADMIN,
       fields: [
         {
           name: "tournament",
@@ -205,11 +210,11 @@ migrate(
     upsertCollection({
       type: "base",
       name: "private_pins",
-      listRule: IS_TOURNAMENT_ADMIN,
-      viewRule: IS_TOURNAMENT_ADMIN,
-      createRule: IS_TOURNAMENT_ADMIN,
-      updateRule: IS_TOURNAMENT_ADMIN,
-      deleteRule: IS_TOURNAMENT_ADMIN,
+      listRule: IS_TOURNAMENT_ADMIN_CHILD,
+      viewRule: IS_TOURNAMENT_ADMIN_CHILD,
+      createRule: IS_TOURNAMENT_ADMIN_CHILD,
+      updateRule: IS_TOURNAMENT_ADMIN_CHILD,
+      deleteRule: IS_TOURNAMENT_ADMIN_CHILD,
       fields: [
         {
           name: "tournament",
@@ -260,10 +265,10 @@ migrate(
     upsertCollection({
       type: "base",
       name: "audit_logs",
-      listRule: IS_TOURNAMENT_ADMIN,
-      viewRule: IS_TOURNAMENT_ADMIN,
+      listRule: IS_TOURNAMENT_ADMIN_CHILD,
+      viewRule: IS_TOURNAMENT_ADMIN_CHILD,
       createRule:
-        '@request.auth.id != "" && actorUid = @request.auth.id && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug))',
+        '@request.auth.id != "" && actorUid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
       updateRule: null,
       deleteRule: null,
       fields: [
@@ -297,11 +302,11 @@ migrate(
     upsertCollection({
       type: "base",
       name: "tournament_backups",
-      listRule: IS_TOURNAMENT_ADMIN,
-      viewRule: IS_TOURNAMENT_ADMIN,
-      createRule: IS_TOURNAMENT_ADMIN,
-      updateRule: IS_TOURNAMENT_ADMIN,
-      deleteRule: IS_TOURNAMENT_ADMIN,
+      listRule: IS_TOURNAMENT_ADMIN_CHILD,
+      viewRule: IS_TOURNAMENT_ADMIN_CHILD,
+      createRule: IS_TOURNAMENT_ADMIN_CHILD,
+      updateRule: IS_TOURNAMENT_ADMIN_CHILD,
+      deleteRule: IS_TOURNAMENT_ADMIN_CHILD,
       fields: [
         {
           name: "tournament",
@@ -328,10 +333,12 @@ migrate(
     upsertCollection({
       type: "base",
       name: "presence",
-      listRule: IS_TOURNAMENT_ADMIN,
-      viewRule: IS_TOURNAMENT_ADMIN,
-      createRule: '@request.auth.id != "" && uid = @request.auth.id',
-      updateRule: '@request.auth.id != "" && uid = @request.auth.id',
+      listRule: IS_TOURNAMENT_ADMIN_CHILD,
+      viewRule: IS_TOURNAMENT_ADMIN_CHILD,
+      createRule:
+        '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
+      updateRule:
+        '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
       deleteRule: '@request.auth.id != "" && (uid = @request.auth.id || @request.auth.collectionName = "admins")',
       fields: [
         {

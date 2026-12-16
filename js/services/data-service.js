@@ -115,6 +115,7 @@ export {
 export const DataService = {
   mode: "local",
   tournamentSlug: "",
+  _connectionGen: 0,
   storageLayout: "sharded_v2",
   onData: null,
   onNotFound: null,

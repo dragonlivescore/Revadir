@@ -239,14 +239,30 @@ export const migrationMixin = {
       publicFlightsMap[fl.id] = this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now });
     });
 
+    const hideLaterDays = this._shouldHideMatchPlayLaterDays?.(normalized.settings);
     const publicMatchesMap = {};
+    const privateMatchesMap = {};
     normalized.matches.forEach((m) => {
-      publicMatchesMap[m.id] = this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now });
+      const serialized = this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now });
+      if (hideLaterDays && Number(m.day) >= 2) {
+        publicMatchesMap[m.id] = this._redactMatchForPublicRtdb(serialized);
+        privateMatchesMap[m.id] = serialized;
+      } else {
+        publicMatchesMap[m.id] = serialized;
+      }
     });
 
     await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine: "rtdb" });
 
     if (this.rtdb) {
+      if (typeof this.rtdb.ref === "function") {
+        const privRef = this.rtdb.ref(`${this.rtdbPath}/private_matches/${cleanSlug}`);
+        if (hideLaterDays && Object.keys(privateMatchesMap).length > 0) {
+          await privRef.set(privateMatchesMap);
+        } else {
+          await privRef.remove().catch(() => {});
+        }
+      }
       const rtdbPublicPayload = {
         schemaVersion: 6,
         storageLayout: "sharded_v2",

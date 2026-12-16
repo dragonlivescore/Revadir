@@ -92,12 +92,13 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);
+        let timer = null;
         try {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4000);
+          timer = setTimeout(() => controller.abort(), 4000);
           const networkResp = await fetch(req, { signal: controller.signal });
-          clearTimeout(timer);
-          if (isCacheableResponse(networkResp)) {
+          const ct = String(networkResp?.headers?.get("content-type") || "").toLowerCase();
+          if (isCacheableResponse(networkResp) && ct.includes("text/html")) {
             cache.put("/index.html", networkResp.clone()).catch(() => {});
           }
           return networkResp;
@@ -105,6 +106,8 @@ self.addEventListener("fetch", (event) => {
           const cachedShell = (await cache.match("/index.html")) || (await cache.match("/"));
           if (cachedShell) return cachedShell;
           throw err;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
       })()
     );

@@ -772,9 +772,8 @@ export const caddieActionsMixin = {
     const patch = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
     if (!patch || Object.keys(patch).length === 0) return false;
 
+    const slugAtFlush = this.state.currentSlug || DataService.tournamentSlug || "";
     const copyPatch = { ...patch };
-    this._savingHoleKeys.add(timerKey);
-    this.handleConnectionUpdate(this.state.connection);
 
     // Nếu nhóm chưa nhập bất kỳ hố nào trước đó và chưa chốt startHoleExplicit -> tự nhận diện Shotgun
     const flEval = this.state.evaluation?.evaluatedFlights?.find((f) => f.id === flightId);
@@ -809,9 +808,24 @@ export const caddieActionsMixin = {
       }
     }
 
+    if (slugAtFlush && (this.state.currentSlug || DataService.tournamentSlug || "") !== slugAtFlush) {
+      return false;
+    }
+
+    this._savingHoleKeys.add(timerKey);
+    this.handleConnectionUpdate(this.state.connection);
+
     const runPromise = (async () => {
       try {
+        if (slugAtFlush && (DataService.tournamentSlug || this.state.currentSlug || "") !== slugAtFlush) {
+          return false;
+        }
         const res = await DataService.setFlightHoleScores(flightId, Number(holeNum), copyPatch, options);
+        const stillSameSlug =
+          !slugAtFlush || (this.state.currentSlug || DataService.tournamentSlug || "") === slugAtFlush;
+        if (!stillSameSlug) {
+          return true;
+        }
 
         // Chỉ xóa khỏi nháp các golfer chưa bị Caddie bấm đổi tiếp trong lúc đang chờ mạng!
         const liveDraft = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
@@ -889,7 +903,15 @@ export const caddieActionsMixin = {
     return ok;
   },
 
-  flushAllPendingCaddieDrafts() {
+  _hasPendingOrInflightCaddieDrafts() {
+    const hasPending = Object.values(this.state.caddiePendingDrafts || {}).some(
+      (holesObj) => holesObj && Object.keys(holesObj).length > 0
+    );
+    const hasInflight = Boolean(this._inflightHoleFlushes && this._inflightHoleFlushes.size > 0);
+    return hasPending || hasInflight;
+  },
+
+  flushAllPendingCaddieDrafts({ timeoutMs = 0 } = {}) {
     const promises = [];
     Object.keys(this.state.caddiePendingDrafts || {}).forEach((flightId) => {
       const holesObj = this.state.caddiePendingDrafts[flightId] || {};
@@ -897,7 +919,25 @@ export const caddieActionsMixin = {
         promises.push(this.flushFlightHoleDraft(flightId, Number(hKey), true));
       });
     });
-    return Promise.all(promises);
+    if (this._inflightHoleFlushes && this._inflightHoleFlushes.size > 0) {
+      for (const p of this._inflightHoleFlushes.values()) {
+        promises.push(p);
+      }
+    }
+    if (promises.length === 0) return Promise.resolve([]);
+    const allPromise = Promise.all(promises);
+    const boundedMs = Number(timeoutMs) || 0;
+    if (boundedMs <= 0) return allPromise;
+
+    let timer = null;
+    return Promise.race([
+      Promise.allSettled(promises),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), boundedMs);
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   },
 
   async commitFlightHoleAndAdvance(flightId, holeNum, opts = {}) {

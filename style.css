@@ -910,7 +910,7 @@ body.tv-mode #leaderboard-matchplay-section > div:nth-child(2) * {
   font-size: calc(20px * var(--tv-scale)) !important;
 }
 
-body.tv-mode #matches-grid {
+body.tv-mode #matches-grid:not(.hidden) {
   flex: 1 1 0% !important;
   min-height: 0 !important;
   overflow-y: hidden !important;
@@ -922,7 +922,7 @@ body.tv-mode #matches-grid {
 }
 
 @media (max-width: 1200px) {
-  body.tv-mode #matches-grid {
+  body.tv-mode #matches-grid:not(.hidden) {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }

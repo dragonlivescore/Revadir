@@ -158,6 +158,29 @@ export const adminExcelPinsMixin = {
           pin: rest.pin !== undefined && rest.pin !== null ? String(rest.pin).trim().toUpperCase().replace(/\s+/g, "") : ""
         }));
         if (mode === "append") {
+          const existingPins = new Map();
+          const adminPinNorm = String(this.state.tournament?.settings?.adminPin || "")
+            .trim()
+            .toUpperCase()
+            .replace(/\s+/g, "");
+          if (adminPinNorm) {
+            existingPins.set(adminPinNorm, "PIN Admin giải");
+          }
+          (this.state.tournament?.flights || []).forEach((ef) => {
+            const ep = String(ef?.pin || "").trim().toUpperCase().replace(/\s+/g, "");
+            if (ep) existingPins.set(ep, ef.flightName || ef.id || "Flight đang có");
+          });
+          for (let i = 0; i < cleanFlights.length; i++) {
+            const incomingPin = cleanFlights[i].pin;
+            if (incomingPin && existingPins.has(incomingPin)) {
+              const conflictLabel = existingPins.get(incomingPin);
+              this.showToast(
+                `⚠️ Mã PIN "${incomingPin}" bị trùng với ${conflictLabel} — vui lòng đổi PIN trước khi nối thêm!`
+              );
+              return;
+            }
+          }
+
           const baseNum = this.state.tournament.flights.length;
           for (let i = 0; i < cleanFlights.length; i++) {
             const fl = {

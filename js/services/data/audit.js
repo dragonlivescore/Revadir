@@ -197,7 +197,7 @@ export const auditMixin = {
 
     if (this.engine === "rtdb" || this.rtdbAuditRef || this.rtdb) {
       if (!this.rtdb && !this.rtdbAuditRef && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
       }
       if (this._isCaddieRestMode?.()) {
         await this._runRemoteWriteWithOfflineGuard(() =>
@@ -419,7 +419,7 @@ export const auditMixin = {
       }
 
       if (this.engine === "rtdb" && !this.rtdb && !this.rtdbAuditRef && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
       }
       const rtdbAuditTarget =
         this.rtdbAuditRef ||
@@ -554,7 +554,7 @@ export const auditMixin = {
         });
       } else {
         if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
-          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+          await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
         }
         if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
         if (this.rtdbRef) {
@@ -602,7 +602,7 @@ export const auditMixin = {
     this._requireAdmin("chỉ định người đạt giải thưởng");
     const cleanCode = String(prizeCode || "").trim();
     if (!MANUAL_PRIZE_CODE_REGEX.test(cleanCode)) {
-      throw createAppError(ERROR_CODES.VALIDATION_ERROR, {
+      throw createAppError(ERROR_CODES.VALIDATION, {
         legacyCode: "INVALID_PRIZE_CODE",
         message: `Mã giải thưởng "${cleanCode}" không hợp lệ.`,
         userMessage: `Mã giải thưởng "${cleanCode}" không hợp lệ.`,
@@ -676,7 +676,7 @@ export const auditMixin = {
           });
         } else {
           if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
-            await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+            await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
           }
           if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
           if (this.rtdbRef) {

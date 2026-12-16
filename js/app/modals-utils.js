@@ -331,7 +331,6 @@ export const modalsUtilsMixin = {
         DataService.setClientContext({ adminUnlocked: true });
         this.closePinModal();
         if (pendingUnlockId) {
-          await loadAdminActions(this);
           this.requestAdminUnlockEntity(pendingUnlockId);
         } else if (openEngineAfter) {
           await loadAdminActions(this);

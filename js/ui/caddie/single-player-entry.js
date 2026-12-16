@@ -807,7 +807,9 @@ export const caddieSinglePlayerMixin = {
       hideDock();
       const rawFlightHtml = this.buildStrokeScorecardGridHTML(app, flight, course, lockState, settings);
       // Đổi data-action ô điểm trong chế độ xem cả flight để giữ phạm vi claimed players
-      const scopedHtml = rawFlightHtml.replaceAll('data-action="scorecard-cell-click"', 'data-action="sp-flight-cell-click"');
+      const scopedHtml = rawFlightHtml
+        .replaceAll('data-action="scorecard-cell-click"', 'data-action="sp-flight-cell-click"')
+        .replaceAll('data-action="switch-v2-tab"', 'data-action="sp-toggle-flight-view"');
       setElHtml("caddie-holes-list", scopedHtml);
       LandscapeScorecard.sync(app);
       return;

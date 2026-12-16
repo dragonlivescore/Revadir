@@ -128,6 +128,10 @@ export const LeaderboardUI = {
       resetElementCache(document.getElementById("stroke-division-tabs"));
       resetElementCache(document.getElementById("stroke-course-filters"));
       resetElementCache(document.getElementById("matches-grid"));
+      resetElementCache(document.getElementById("sc-match-title"));
+      resetElementCache(document.getElementById("sc-match-label"));
+      resetElementCache(document.getElementById("sc-match-meta"));
+      resetElementCache(document.getElementById("sc-modal-body"));
     }
   },
 

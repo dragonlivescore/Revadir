@@ -169,7 +169,7 @@ function checkMissingHandicap(tournament, isStroke) {
     };
   }
 
-  const sys36IsWarning = formatType !== "stroke_system36" && sys36List.length > 0;
+  const sys36IsWarning = formatType !== "stroke_sys36" && sys36List.length > 0;
   if (missingList.length > 0 || sys36IsWarning) {
     const parts = [];
     if (missingList.length > 0) parts.push(`${missingList.length} golfer thiếu HDC`);
@@ -191,7 +191,7 @@ function checkMissingHandicap(tournament, isStroke) {
     title: "Handicap (HDC) Golfer",
     status: PREFLIGHT_STATUS.OK,
     summary:
-      formatType === "stroke_system36" && sys36List.length > 0
+      formatType === "stroke_sys36" && sys36List.length > 0
         ? `Tất cả golfer hợp lệ (${sys36List.length} golfer áp dụng System 36 theo thể thức giải).`
         : "Tất cả golfer đều có Handicap hợp lệ.",
     details: [],

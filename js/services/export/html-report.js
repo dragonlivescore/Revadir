@@ -36,7 +36,12 @@ const COLOR_TIE_FG = "#334155";
 const MONTH_ABBR_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function sanitizeTsvCell(val) {
-  return String(val == null ? "" : val).replace(/[\t\r\n]+/g, " ").trim();
+  const s = String(val == null ? "" : val).replace(/[\t\r\n]+/g, " ").trim();
+  if (!s) return "";
+  if (/^[=+\-@]/.test(s) && s !== "-" && !/^[+-]\d+(\.\d+)?$/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
 }
 
 function pushTsvRow(tsvLines, cols) {
@@ -738,7 +743,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
   const criteriaMeta = criteriaList.find((it) => it.id === criteria);
   const metaLine = `${dateText} - ${coursesText}${criteriaMeta ? ` - ${criteriaMeta.label}` : ""}`;
 
-  const tsvLines = [String(settings.name || "Dragon Golf Links"), metaLine, ""];
+  const tsvLines = [sanitizeTsvCell(settings.name || "Dragon Golf Links"), sanitizeTsvCell(metaLine), ""];
   const bodyBlocks = [];
 
   if (isStroke) {

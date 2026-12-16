@@ -611,7 +611,7 @@ export const caddieStrokeKeypadMixin = {
                 <span data-row-num class="w-7 h-7 rounded-lg ${getPlayerNumberColorClass(idx)} flex items-center justify-center text-xs font-black shrink-0 tabular-nums shadow-xs">${idx + 1}</span>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-baseline justify-between gap-2">
-                    <div class="text-[15px] sm:text-base font-black text-slate-950 leading-tight break-words line-clamp-2">${escapeHtml(p.name)}</div>
+                    <div data-row-name class="text-[15px] sm:text-base font-black text-slate-950 leading-tight break-words line-clamp-2">${escapeHtml(p.name)}</div>
                     <span data-row-total class="text-[13px] font-black text-slate-700 tabular-nums whitespace-nowrap shrink-0"></span>
                   </div>
                   <div data-row-meta class="flex items-center gap-1.5 flex-wrap mt-0.5 text-xs font-bold text-slate-700"></div>
@@ -826,6 +826,11 @@ export const caddieStrokeKeypadMixin = {
         numBadge.className = isSelected
           ? `w-7 h-7 rounded-lg ${badgeColor} ring-2 ring-orange-500 ring-offset-1 flex items-center justify-center text-xs font-black shrink-0 tabular-nums shadow-xs`
           : `w-7 h-7 rounded-lg ${badgeColor} flex items-center justify-center text-xs font-black shrink-0 tabular-nums shadow-xs`;
+      }
+
+      const nameEl = rowEl.querySelector("[data-row-name]");
+      if (nameEl && nameEl.textContent !== String(p.name || "")) {
+        nameEl.textContent = String(p.name || "");
       }
 
       const totalEl = rowEl.querySelector("[data-row-total]");

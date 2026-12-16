@@ -387,7 +387,6 @@ bindLazyMethodStubs(
     "openSwapGolfersModal",
     "openScoreEntry",
     "toggleGlobalScoringLock",
-    "requestAdminUnlockEntity",
     "maybeSchedulePeriodicServerBackup",
     "addDraftTournamentLogo",
     "removeDraftTournamentLogo",

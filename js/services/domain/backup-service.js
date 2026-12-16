@@ -39,16 +39,31 @@ export class BackupService {
     return null;
   }
 
-  createServerBackup(options = {}) {
+  createServerBackup(dataOrOptions, label = "", silent = false) {
+    if (typeof this.host?.saveServerBackup === "function") {
+      if (dataOrOptions && typeof dataOrOptions === "object" && !Array.isArray(dataOrOptions) && !dataOrOptions.flights && !dataOrOptions.matches) {
+        const opts = dataOrOptions;
+        return this.host.saveServerBackup(
+          opts.data || this.host._currentData,
+          opts.label || "",
+          Boolean(opts.silent)
+        );
+      }
+      return this.host.saveServerBackup(dataOrOptions || this.host._currentData, label, silent);
+    }
     if (typeof this.host?.createServerBackup === "function") {
-      return this.host.createServerBackup(options);
+      return this.host.createServerBackup(dataOrOptions, label, silent);
     }
     return Promise.resolve({ ok: false });
   }
 
-  listServerBackups(slug = this.host?.tournamentSlug) {
+  listServerBackups(limitCount = 20) {
     if (typeof this.host?.listServerBackups === "function") {
-      return this.host.listServerBackups(slug);
+      const resolvedLimit =
+        typeof limitCount === "number" && Number.isFinite(limitCount) && limitCount > 0
+          ? limitCount
+          : 20;
+      return this.host.listServerBackups(resolvedLimit);
     }
     return Promise.resolve([]);
   }

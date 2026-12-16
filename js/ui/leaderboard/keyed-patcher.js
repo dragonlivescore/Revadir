@@ -87,22 +87,25 @@ export function resetElementCache(el) {
 export function patchHtmlIfChanged(el, nextHtml) {
   if (!el) return false;
   const htmlStr = String(nextHtml ?? "");
-  if (htmlCache.get(el) === htmlStr) return false;
+  if (!textCache.has(el) && htmlCache.get(el) === htmlStr) return false;
   el.innerHTML = htmlStr;
   htmlCache.set(el, htmlStr);
+  textCache.delete(el);
   return true;
 }
 
 export function patchTextIfChanged(el, nextText) {
   if (!el) return false;
   const str = String(nextText ?? "");
+  const hadHtml = htmlCache.has(el);
   const cached = textCache.get(el);
-  if (cached === str || el.textContent === str) {
+  if (!hadHtml && (cached === str || el.textContent === str)) {
     textCache.set(el, str);
     return false;
   }
   el.textContent = str;
   textCache.set(el, str);
+  htmlCache.delete(el);
   return true;
 }
 

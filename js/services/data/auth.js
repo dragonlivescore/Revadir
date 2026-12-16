@@ -27,7 +27,7 @@ function _shouldPreloadFirebaseOnBoot(self) {
         const cleanSlug = String(rawSlug || "").trim().toLowerCase();
         if (cleanSlug) {
           if (localStorage.getItem(`dragon_ls_engine_override_${cleanSlug}`) === "rtdb") return true;
-          const cachedGlobal = localStorage.getItem(`dragon_ls_engine_global_cache_${cleanSlug}`);
+          const cachedGlobal = localStorage.getItem(`dragon_ls_engine_global_${cleanSlug}`);
           if (cachedGlobal && JSON.parse(cachedGlobal)?.activeEngine === "rtdb") return true;
         }
       }
@@ -73,7 +73,7 @@ export const authMixin = {
     });
   },
 
-  async ensureFirebaseRuntimeLoaded() {
+  async ensureFirebaseRuntimeLoaded(options = {}) {
     if (!this.isRtdbConfigured()) return false;
     if (this.rtdb && (!this.isAuthConfigured() || this.auth)) {
       return true;
@@ -81,6 +81,7 @@ export const authMixin = {
     if (this._firebaseRuntimeLoadPromise) {
       return this._firebaseRuntimeLoadPromise;
     }
+    const skipTransportRefresh = Boolean(options?.skipTransportRefresh);
     this._firebaseRuntimeLoadPromise = (async () => {
       try {
         const firebase = await loadFirebaseAdapter();
@@ -108,15 +109,17 @@ export const authMixin = {
           if ((this.clientContext?.adminUnlocked || this.authStatus?.isSystemAdmin) && !this._rtdbPresenceWatchRef) {
             this._startRtdbPresenceWatch?.();
           }
-          const needsCaddieRestUpgrade =
-            this.clientContext?.view === "caddie" &&
-            this._rtdbTransportMode !== "caddie_rest" &&
-            this._isCaddieRestMode?.();
-          const missingWsListeners =
-            !this._rtdbTransportMode ||
-            (!this._rtdbValueHandler && !this._rtdbEntityHandler && this._shouldUseRtdbWebSocket?.());
-          if (needsCaddieRestUpgrade || missingWsListeners) {
-            this._refreshRtdbTransport?.();
+          if (!skipTransportRefresh) {
+            const needsCaddieRestUpgrade =
+              this.clientContext?.view === "caddie" &&
+              this._rtdbTransportMode !== "caddie_rest" &&
+              this._isCaddieRestMode?.();
+            const missingWsListeners =
+              !this._rtdbTransportMode ||
+              (!this._rtdbValueHandler && !this._rtdbEntityHandler && this._shouldUseRtdbWebSocket?.());
+            if (needsCaddieRestUpgrade || missingWsListeners) {
+              this._refreshRtdbTransport?.();
+            }
           }
         }
         return true;
@@ -265,13 +268,13 @@ export const authMixin = {
         }
         return false;
       } catch (err) {
-        log.warn("RTDB Admin UID registry check skipped", {
+        log.warn("RTDB Admin UID registry check failed", {
           details: { code: err?.code || "", message: err?.message || "" }
         });
-        return true;
+        return false;
       }
     }
-    return true;
+    return false;
   },
 
   async _ensureAuthUserForPinSession() {

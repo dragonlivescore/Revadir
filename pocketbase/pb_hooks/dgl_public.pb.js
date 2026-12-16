@@ -143,22 +143,40 @@ routerAdd("GET", "/api/dgl/portal-index", (e) => {
   const perPage = Math.min(200, Math.max(1, isNaN(rawPerPage) ? defaultPerPage : rawPerPage));
 
   const filter = isAdmin ? "" : "isPublicOnPortal = true";
-  const allRecords = $app.findRecordsByFilter("tournaments", filter, "-updatedAt", 1000, 0);
-  const totalItems = allRecords.length;
+  let totalItems = 0;
+  let maxUpdatedAt = 0;
+  try {
+    const agg = new DynamicModel({ cnt: 0, maxU: 0 });
+    const sql = isAdmin
+      ? "SELECT COUNT(*) AS cnt, COALESCE(MAX(updatedAt), 0) AS maxU FROM tournaments"
+      : "SELECT COUNT(*) AS cnt, COALESCE(MAX(updatedAt), 0) AS maxU FROM tournaments WHERE isPublicOnPortal = 1";
+    $app.db().newQuery(sql).one(agg);
+    totalItems = Number(agg.cnt) || 0;
+    maxUpdatedAt = Number(agg.maxU) || 0;
+  } catch (_) {
+    try {
+      totalItems = isAdmin
+        ? $app.countRecords("tournaments")
+        : $app.countRecords("tournaments", $dbx.hashExp({ isPublicOnPortal: true }));
+    } catch (_) {
+      totalItems = 0;
+    }
+  }
+
+  const offset = (page - 1) * perPage;
+  const pageRecords = $app.findRecordsByFilter("tournaments", filter, "-updatedAt", perPage, offset);
+  if (totalItems < offset + pageRecords.length) {
+    totalItems = offset + pageRecords.length;
+  }
   const totalPages = Math.max(1, Math.ceil(totalItems / perPage));
   const hasMore = page < totalPages;
 
-  let maxUpdatedAt = 0;
-  for (let i = 0; i < allRecords.length; i++) {
-    const u = Number(allRecords[i].getFloat("updatedAt")) || 0;
-    if (u > maxUpdatedAt) maxUpdatedAt = u;
-  }
-
-  const startIdx = (page - 1) * perPage;
-  const endIdx = Math.min(totalItems, startIdx + perPage);
   const items = [];
-  for (let i = startIdx; i < endIdx; i++) {
-    items.push(lib.projectPortalIndexRecord(allRecords[i]));
+  for (let i = 0; i < pageRecords.length; i++) {
+    const rec = pageRecords[i];
+    const u = Number(rec.getFloat("updatedAt")) || 0;
+    if (u > maxUpdatedAt) maxUpdatedAt = u;
+    items.push(lib.projectPortalIndexRecord(rec));
   }
 
   const etag = lib.computePortalIndexEtag(items, page, perPage, totalItems);
@@ -284,6 +302,7 @@ routerAdd(
         )
       );
       tourn.set("settings", cleanSettings);
+      tourn.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(cleanSettings));
       tourn.set("meta", meta);
       tourn.set("updatedAt", nowMs);
       tourn.set("rev", nextTournRev);
@@ -443,23 +462,48 @@ routerAdd(
           ? body.pinClaims
           : Object.keys(body.pinClaims).map((h) => Object.assign({ pin_hash: h }, body.pinClaims[h]));
 
+        const validClaimByHash = {};
         for (let i = 0; i < entries.length; i++) {
           const c = entries[i];
           const hash = String(c.pin_hash || c.pinHash || "").trim().toLowerCase();
           if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+          const nextRole = c.role === "admin" ? "admin" : "caddie";
+          const nextEntityType =
+            c.entityType === "match" ? "match" : c.entityType === "tournament" ? "tournament" : "flight";
+          const nextEntityId = String(c.entityId || "admin");
           const rec = new Record(pcCol);
           rec.set("tournament", tid);
           rec.set("slug", slug);
           rec.set("pin_hash", hash);
-          rec.set("role", c.role === "admin" ? "admin" : "caddie");
-          rec.set(
-            "entityType",
-            c.entityType === "match" ? "match" : c.entityType === "tournament" ? "tournament" : "flight"
-          );
-          rec.set("entityId", String(c.entityId || "admin"));
+          rec.set("role", nextRole);
+          rec.set("entityType", nextEntityType);
+          rec.set("entityId", nextEntityId);
           rec.set("updatedAt", nowMs);
           txApp.save(rec);
+          validClaimByHash[hash] = {
+            role: nextRole,
+            entityType: nextEntityType,
+            entityId: nextEntityId
+          };
           pinClaimCount++;
+        }
+
+        // Thu hồi tức thì các phiên auth `caddies` có PIN bị đổi/xóa để không vượt rule REST trực tiếp
+        const oldCaddies = txApp.findRecordsByFilter("caddies", "slug = {:slug}", "", 1000, 0, {
+          slug: slug
+        });
+        for (let i = 0; i < oldCaddies.length; i++) {
+          const cadRec = oldCaddies[i];
+          const cadHash = cadRec.getString("pin_hash");
+          const nextClaim = validClaimByHash[cadHash];
+          if (
+            !nextClaim ||
+            cadRec.getString("role") !== nextClaim.role ||
+            cadRec.getString("entityType") !== nextClaim.entityType ||
+            cadRec.getString("entityId") !== nextClaim.entityId
+          ) {
+            txApp.delete(cadRec);
+          }
         }
       }
 
@@ -640,4 +684,20 @@ if (typeof onRealtimeMessageSend === "function") {
 
     return e.next();
   });
+}
+
+const syncTournamentHideLaterDaysHook = (e) => {
+  const lib = require(`${__hooks}/dgl_lib.js`);
+  const rec = e && e.record;
+  if (rec) {
+    const rawSettings = lib.readJsonField(rec, "settings", {});
+    rec.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(rawSettings));
+  }
+  return e.next();
+};
+if (typeof onRecordCreate === "function") {
+  onRecordCreate(syncTournamentHideLaterDaysHook, "tournaments");
+}
+if (typeof onRecordUpdate === "function") {
+  onRecordUpdate(syncTournamentHideLaterDaysHook, "tournaments");
 }

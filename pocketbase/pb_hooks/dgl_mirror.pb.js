@@ -50,13 +50,27 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
 
   // Gom thay đổi theo từng slug giải đấu
   const bySlug = {};
+  const settingsBySlug = {};
+  const hideLaterDaysBySlug = {};
+  const ensureSlugPolicy = (slug) => {
+    if (Object.prototype.hasOwnProperty.call(hideLaterDaysBySlug, slug)) {
+      return hideLaterDaysBySlug[slug];
+    }
+    const tRec = lib.findTournamentBySlug($app, slug);
+    const settings = tRec ? lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {})) : {};
+    settingsBySlug[slug] = settings;
+    const hide = lib.shouldHideMatchPlayLaterDays(settings);
+    hideLaterDaysBySlug[slug] = hide;
+    return hide;
+  };
   const ensureBucket = (slug) => {
     if (!bySlug[slug]) {
       bySlug[slug] = {
         patch: {},
         tournaments: [],
         flights: [],
-        matches: []
+        matches: [],
+        tournamentIds: {}
       };
     }
     return bySlug[slug];
@@ -69,11 +83,43 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const slug = t.getString("slug");
     if (!slug) continue;
     const b = ensureBucket(slug);
-    b.patch["schemaVersion"] = Number(t.getInt("schemaVersion")) || 6;
-    b.patch["storageLayout"] = t.getString("storageLayout") || "sharded_v2";
-    b.patch["settings"] = lib.sanitizeSettingsForPublic(lib.readJsonField(t, "settings", {}));
-    b.patch["updatedAt"] = Number(t.getFloat("updatedAt")) || nowMs;
-    b.tournaments.push({ rec: t, rev: t.getInt("rev") });
+    const cleanSettings = lib.sanitizeSettingsForPublic(lib.readJsonField(t, "settings", {}));
+    const hideLaterDays = lib.shouldHideMatchPlayLaterDays(cleanSettings);
+    settingsBySlug[slug] = cleanSettings;
+    hideLaterDaysBySlug[slug] = hideLaterDays;
+
+    b.patch[`tournaments/${slug}/schemaVersion`] = Number(t.getInt("schemaVersion")) || 6;
+    b.patch[`tournaments/${slug}/storageLayout`] = t.getString("storageLayout") || "sharded_v2";
+    b.patch[`tournaments/${slug}/settings`] = cleanSettings;
+    b.patch[`tournaments/${slug}/updatedAt`] = Number(t.getFloat("updatedAt")) || nowMs;
+    b.tournaments.push({ id: t.id, rev: t.getInt("rev") });
+    b.tournamentIds[t.id] = true;
+
+    if (!hideLaterDays) {
+      b.patch[`private_matches/${slug}`] = null;
+      // Khi showDay2Public vừa bật công khai, đồng bộ lại các trận Day >= 2 ra nhánh public RTDB
+      if (cleanSettings.multiDayMatchPlay && cleanSettings.showDay2Public) {
+        try {
+          const dayMatches = $app.findRecordsByFilter(
+            "matches",
+            "tournament = {:tid} && day >= 2",
+            "",
+            500,
+            0,
+            { tid: t.id }
+          );
+          for (let k = 0; k < dayMatches.length; k++) {
+            const dm = dayMatches[k];
+            const mid = dm.getString("match_id");
+            if (!mid) continue;
+            const serialized = lib.serializeMatchRecord(dm);
+            delete serialized.pbId;
+            delete serialized.rev;
+            b.patch[`tournaments/${slug}/matches/${mid}`] = serialized;
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   for (let i = 0; i < dirtyFlights.length; i++) {
@@ -85,9 +131,12 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const serialized = lib.serializeFlightRecord(fl);
     delete serialized.pbId;
     delete serialized.rev;
-    b.patch[`flights/${fid}`] = serialized;
-    b.patch["updatedAt"] = Math.max(Number(b.patch["updatedAt"]) || 0, serialized.updatedAt || nowMs);
-    b.flights.push({ rec: fl, rev: fl.getInt("rev") });
+    b.patch[`tournaments/${slug}/flights/${fid}`] = serialized;
+    b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
+      Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
+      serialized.updatedAt || nowMs
+    );
+    b.flights.push({ id: fl.id, rev: fl.getInt("rev") });
   }
 
   for (let i = 0; i < dirtyMatches.length; i++) {
@@ -96,23 +145,35 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const mid = m.getString("match_id");
     if (!slug || !mid) continue;
     const b = ensureBucket(slug);
+    const hideLaterDays = ensureSlugPolicy(slug);
     const serialized = lib.serializeMatchRecord(m);
     delete serialized.pbId;
     delete serialized.rev;
-    b.patch[`matches/${mid}`] = serialized;
-    b.patch["updatedAt"] = Math.max(Number(b.patch["updatedAt"]) || 0, serialized.updatedAt || nowMs);
-    b.matches.push({ rec: m, rev: m.getInt("rev") });
+    if (hideLaterDays && Number(serialized.day) >= 2) {
+      const redacted = lib.redactMatchForPrivacy(serialized);
+      delete redacted.pbId;
+      delete redacted.rev;
+      b.patch[`tournaments/${slug}/matches/${mid}`] = redacted;
+      b.patch[`private_matches/${slug}/${mid}`] = serialized;
+    } else {
+      b.patch[`tournaments/${slug}/matches/${mid}`] = serialized;
+    }
+    b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
+      Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
+      serialized.updatedAt || nowMs
+    );
+    b.matches.push({ id: m.id, rev: m.getInt("rev") });
   }
 
   const slugs = Object.keys(bySlug);
+  const rootEndpoint = `${rtdbUrl}/${rtdbPath}.json?auth=${encodeURIComponent(rtdbSecret)}`;
   for (let i = 0; i < slugs.length; i++) {
     const slug = slugs[i];
     const bucket = bySlug[slug];
-    const endpoint = `${rtdbUrl}/${rtdbPath}/tournaments/${encodeURIComponent(slug)}.json?auth=${encodeURIComponent(rtdbSecret)}`;
 
     try {
       const res = $http.send({
-        url: endpoint,
+        url: rootEndpoint,
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bucket.patch),
@@ -124,22 +185,31 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         continue;
       }
 
-      // Đánh dấu mirroredRev = rev đã gửi thành công (không làm tăng rev)
+      // Cập nhật đúng cột `mirroredRev` bằng SQL để KHÔNG ghi đè bản ghi cũ trong RAM lên điểm mới vừa lưu
       $app.runInTransaction((txApp) => {
         for (let j = 0; j < bucket.tournaments.length; j++) {
           const item = bucket.tournaments[j];
-          item.rec.set("mirroredRev", item.rev);
-          txApp.save(item.rec);
+          txApp
+            .db()
+            .newQuery("UPDATE tournaments SET mirroredRev = {:rev} WHERE id = {:id} AND mirroredRev < {:rev}")
+            .bind({ id: item.id, rev: item.rev })
+            .execute();
         }
         for (let j = 0; j < bucket.flights.length; j++) {
           const item = bucket.flights[j];
-          item.rec.set("mirroredRev", item.rev);
-          txApp.save(item.rec);
+          txApp
+            .db()
+            .newQuery("UPDATE flights SET mirroredRev = {:rev} WHERE id = {:id} AND mirroredRev < {:rev}")
+            .bind({ id: item.id, rev: item.rev })
+            .execute();
         }
         for (let j = 0; j < bucket.matches.length; j++) {
           const item = bucket.matches[j];
-          item.rec.set("mirroredRev", item.rev);
-          txApp.save(item.rec);
+          txApp
+            .db()
+            .newQuery("UPDATE matches SET mirroredRev = {:rev} WHERE id = {:id} AND mirroredRev < {:rev}")
+            .bind({ id: item.id, rev: item.rev })
+            .execute();
         }
       });
     } catch (err) {

@@ -713,7 +713,6 @@ export const adminScoreEntryMixin = {
     const totals = halfTotals(sc, course);
     const missingMap = countMissing(st.draft, course, [player]);
     const m = missingMap[player.id] || 0;
-    const isOB = Boolean(player.excluded === true);
 
     let ev = null;
     try {
@@ -722,6 +721,8 @@ export const adminScoreEntryMixin = {
     } catch {
       ev = null;
     }
+    const isGuestAutoOB = Boolean(ev?.excludedByGuestPolicy);
+    const isOB = Boolean(player.excluded === true) || isGuestAutoOB;
     const metrics = computeDisplayMetrics(ev, settings.formatType);
 
     const outEl = host.querySelector(`[data-se-out="${pIdx}"]`);
@@ -749,7 +750,15 @@ export const adminScoreEntryMixin = {
     }
     const missEl = host.querySelector(`[data-se-missing="${pIdx}"]`);
     if (missEl) {
-      missEl.textContent = isOB ? "OB · Không tính điểm" : m === 0 ? "đủ 18 hố ✓" : m < 18 ? `thiếu ${m} hố` : "chưa nhập";
+      missEl.textContent = isGuestAutoOB
+        ? "OB tự động (Khách mời)"
+        : isOB
+          ? "OB · Không tính điểm"
+          : m === 0
+            ? "đủ 18 hố ✓"
+            : m < 18
+              ? `thiếu ${m} hố`
+              : "chưa nhập";
       missEl.className = isOB
         ? "text-rose-700 font-black"
         : m === 0

@@ -102,6 +102,8 @@ export const syncConnectionMixin = {
   },
 
   disconnectTournament() {
+    this._connectionGen = (this._connectionGen || 0) + 1;
+    this._fetchingRtdbRestPromise = null;
     this._teardownActiveTransport();
     this._stopRtdbControlChannel();
     this._stopRtdbPresenceWatch();
@@ -454,9 +456,11 @@ export const syncConnectionMixin = {
     }
   },
 
-  async _handleMissingRemoteTournament(checkedEngine) {
+  async _handleMissingRemoteTournament(checkedEngine, expectedGen = this._connectionGen) {
     const slugAtCheck = this.tournamentSlug;
+    const genAtCheck = Number(expectedGen) || 0;
     if (!slugAtCheck) return;
+    if ((this._connectionGen || 0) !== genAtCheck) return;
 
     try {
       if (checkedEngine === "pocketbase" && this.isRtdbConfigured()) {
@@ -478,7 +482,7 @@ export const syncConnectionMixin = {
           const snap = await this.rtdbRef.get();
           val = snap.val();
         }
-        if (this.tournamentSlug !== slugAtCheck) return;
+        if (this.tournamentSlug !== slugAtCheck || (this._connectionGen || 0) !== genAtCheck) return;
         if (hasValidTournamentPayload(val)) {
           this.storageLayout = val.storageLayout || "sharded_v2";
           const normalized = this.normalizeTournament(val);
@@ -489,7 +493,7 @@ export const syncConnectionMixin = {
       } else if (checkedEngine === "rtdb" && this.isPocketBaseConfigured()) {
         const pbAdapter = await this._loadPocketBaseAdapter();
         const res = await pbAdapter.fetchPublicTournament(slugAtCheck).catch(() => null);
-        if (this.tournamentSlug !== slugAtCheck) return;
+        if (this.tournamentSlug !== slugAtCheck || (this._connectionGen || 0) !== genAtCheck) return;
         if (res?.ok && hasValidTournamentPayload(res.data)) {
           this._recordPbEntityIdMap?.(res.data);
           this.storageLayout = res.data.storageLayout || "sharded_v2";
@@ -501,7 +505,11 @@ export const syncConnectionMixin = {
       }
     } catch (e) {}
 
-    if (this.tournamentSlug === slugAtCheck && !this._hasDeliveredOnce) {
+    if (
+      this.tournamentSlug === slugAtCheck &&
+      (this._connectionGen || 0) === genAtCheck &&
+      !this._hasDeliveredOnce
+    ) {
       this._emitNotFound(slugAtCheck);
     }
   },

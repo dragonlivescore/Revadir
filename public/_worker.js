@@ -145,6 +145,7 @@ function redactMatchForPrivacy(match) {
   copy.teamBPlayers = [];
   copy.holes = {};
   copy.scores = {};
+  copy.startingUp = 0;
   copy.hiddenByPrivacy = true;
   return copy;
 }
@@ -229,7 +230,7 @@ export function sanitizePublicTournamentPayload(raw, projection = "full") {
     settings,
     flights: cleanEntityMapOrArray(raw.flights, false),
     matches: cleanEntityMapOrArray(raw.matches, true),
-    updatedAt: Number(raw.updatedAt) || Date.now(),
+    updatedAt: Number(raw.updatedAt) || 0,
     servedByEdge: true
   };
 }
@@ -348,7 +349,7 @@ async function loadPortalIndexFromPocketBase(pbUrl, { page, perPage, hasExplicit
   if (!json?.ok || !list) return null;
   return {
     items: list,
-    updatedAt: Number(json.updatedAt) || Date.now(),
+    updatedAt: Number(json.updatedAt) || 0,
     paginatedByUpstream: typeof json.totalItems === "number",
     totalItems: typeof json.totalItems === "number" ? json.totalItems : list.length,
     totalPages: typeof json.totalPages === "number" ? json.totalPages : undefined,
@@ -1047,7 +1048,7 @@ function formatFormatTypeForOg(formatType) {
   if (!fmt) return "";
   if (fmt === "match_play" || fmt === "match") return "Đối kháng (Match Play)";
   if (fmt === "stroke_gross") return "Đấu gậy (Best Gross)";
-  if (fmt === "stroke_system36") return "Đấu gậy (System 36)";
+  if (fmt === "stroke_sys36" || fmt === "stroke_system36") return "Đấu gậy (System 36)";
   if (fmt === "stroke_stableford") return "Đấu gậy (Stableford)";
   if (fmt.startsWith("stroke_")) return "Đấu gậy (Stroke Play • Net HDC)";
   return "";
@@ -1174,9 +1175,9 @@ function upsertMetaTag(html, attrName, attrValue, content) {
   );
   const tag = `<meta ${attrName}="${attrValue}" content="${safeContent}" />`;
   if (pattern.test(html)) {
-    return html.replace(pattern, tag);
+    return html.replace(pattern, () => tag);
   }
-  return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
+  return html.replace(/<\/head>/i, () => `  ${tag}\n</head>`);
 }
 
 export function rewriteHtmlWithTournamentMeta(html, meta) {
@@ -1184,9 +1185,9 @@ export function rewriteHtmlWithTournamentMeta(html, meta) {
   let out = html;
   const safeTitle = escapeHtmlAttr(meta.title || "Dragon Golf Links • Hệ Thống Live Score");
   if (/<title>[\s\S]*?<\/title>/i.test(out)) {
-    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`);
   } else {
-    out = out.replace(/<\/head>/i, `  <title>${safeTitle}</title>\n</head>`);
+    out = out.replace(/<\/head>/i, () => `  <title>${safeTitle}</title>\n</head>`);
   }
 
   out = upsertMetaTag(out, "name", "description", meta.description);

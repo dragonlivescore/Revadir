@@ -30,8 +30,23 @@ export const syncEngineSwitchMixin = {
           const snap = await this.rtdbRef.get();
           this.stats.rtdbEvents++;
           this._bumpStats();
-          if (hasValidTournamentPayload(snap.val())) {
-            return this.normalizeTournament(snap.val());
+          let val = snap.val();
+          if (hasValidTournamentPayload(val)) {
+            if (
+              (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) &&
+              this._shouldHideMatchPlayLaterDays?.(val.settings) &&
+              this.rtdb &&
+              typeof this.rtdb.ref === "function"
+            ) {
+              try {
+                const privSnap = await this.rtdb
+                  .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}`)
+                  .get();
+                const privVal = privSnap && typeof privSnap.val === "function" ? privSnap.val() : null;
+                val = this._mergePrivateMatchesIntoRaw?.(val, privVal) || val;
+              } catch (_) {}
+            }
+            return this.normalizeTournament(val);
           }
         } catch (err) {}
       } else if (this.getRtdbDatabaseUrl() && this.tournamentSlug) {
@@ -111,12 +126,26 @@ export const syncEngineSwitchMixin = {
             : this.rtdb.ref(`${this.rtdbPath}/tournaments/${targetSlug}`);
         if (ref && typeof ref.get === "function") {
           const snap = await ref.get();
-          const val = snap && typeof snap.val === "function" ? snap.val() : null;
+          let val = snap && typeof snap.val === "function" ? snap.val() : null;
           this.stats.rtdbEvents++;
           this.stats.rtdbBytesRead = (this.stats.rtdbBytesRead || 0) + estimatePayloadBytes(val);
           this._bumpStats();
           if (!hasValidTournamentPayload(val)) {
             return { supported: true, data: null };
+          }
+          if (
+            (this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin) &&
+            this._shouldHideMatchPlayLaterDays?.(val.settings) &&
+            this.rtdb &&
+            typeof this.rtdb.ref === "function"
+          ) {
+            try {
+              const privSnap = await this.rtdb
+                .ref(`${this.rtdbPath}/private_matches/${targetSlug}`)
+                .get();
+              const privVal = privSnap && typeof privSnap.val === "function" ? privSnap.val() : null;
+              val = this._mergePrivateMatchesIntoRaw?.(val, privVal) || val;
+            } catch (_) {}
           }
           return { supported: true, data: this.normalizeTournament(val) };
         }
@@ -628,6 +657,14 @@ export const syncEngineSwitchMixin = {
         this._lastControlUpdatedAt = now;
         this._saveCachedEngineMeta();
 
+        if (this.isRtdbConfigured() && !this.rtdbControlRef) {
+          if (!this.rtdb) {
+            await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
+          }
+          if (this.rtdb) {
+            this._ensureRtdbRefs?.();
+          }
+        }
         if (this.rtdbControlRef) {
           await this.rtdbControlRef
             .update({
@@ -635,6 +672,12 @@ export const syncEngineSwitchMixin = {
               updatedAt: now
             })
             .catch(() => {});
+        }
+        if (previousEngine === "pocketbase" && targetEngine === "rtdb" && this.isPocketBaseConfigured()) {
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, enriched, {
+            includeEntities: false,
+            includePins: false
+          }).catch(() => {});
         }
       }
 

@@ -29,6 +29,68 @@ import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { appScheduler } from "../lifecycle-scheduler.js";
 
 export const mutationsCommonMixin = {
+  _shouldHideMatchPlayLaterDays(settings) {
+    if (!settings || typeof settings !== "object") return false;
+    const fmt = String(settings.formatType || "").trim().toLowerCase();
+    if (fmt.startsWith("stroke_")) return false;
+    return Boolean(settings.multiDayMatchPlay && !settings.showDay2Public);
+  },
+
+  _redactMatchForPublicRtdb(serializedMatch) {
+    if (!serializedMatch || typeof serializedMatch !== "object") return serializedMatch;
+    const copy = { ...serializedMatch };
+    delete copy.pin;
+    delete copy.pinHash;
+    copy.teamAPlayers = [];
+    copy.teamBPlayers = [];
+    copy.holes = {};
+    copy.startingUp = 0;
+    copy.hiddenByPrivacy = true;
+    return copy;
+  },
+
+  _mergePrivateMatchesIntoRaw(raw, privateMatchesMap) {
+    if (!raw || typeof raw !== "object" || !privateMatchesMap || typeof privateMatchesMap !== "object") {
+      return raw;
+    }
+    const keys = Object.keys(privateMatchesMap);
+    if (keys.length === 0) return raw;
+    const next = { ...raw };
+    if (Array.isArray(raw.matches)) {
+      const seen = new Set();
+      next.matches = raw.matches.map((m) => {
+        const mid = m?.id;
+        if (mid && privateMatchesMap[mid] && typeof privateMatchesMap[mid] === "object") {
+          seen.add(mid);
+          return { ...m, ...privateMatchesMap[mid], id: mid, hiddenByPrivacy: false };
+        }
+        return m;
+      });
+      keys.forEach((mid) => {
+        if (!seen.has(mid) && privateMatchesMap[mid] && typeof privateMatchesMap[mid] === "object") {
+          next.matches.push({ id: mid, ...privateMatchesMap[mid], hiddenByPrivacy: false });
+        }
+      });
+    } else {
+      const nextMatches = { ...(raw.matches && typeof raw.matches === "object" ? raw.matches : {}) };
+      keys.forEach((mid) => {
+        const pm = privateMatchesMap[mid];
+        if (pm && typeof pm === "object") {
+          nextMatches[mid] = { ...(nextMatches[mid] || {}), ...pm, id: mid, hiddenByPrivacy: false };
+        }
+      });
+      next.matches = nextMatches;
+    }
+    return next;
+  },
+
+  _isHiddenDayMatchInCurrent(matchId) {
+    const data = this._currentData;
+    if (!data || !this._shouldHideMatchPlayLaterDays(data.settings)) return false;
+    const target = Array.isArray(data.matches) ? data.matches.find((m) => m?.id === matchId) : null;
+    return Boolean(target && Number(target.day) >= 2);
+  },
+
   normalizeMatchPlayers(rawPlayers, fallbackName, format) {
     let arr = [];
     if (Array.isArray(rawPlayers)) {
@@ -233,6 +295,7 @@ export const mutationsCommonMixin = {
         adminUnlockedOverride: Boolean(m.adminUnlockedOverride === true),
         finishedAt: Number(m.finishedAt) > 0 ? Number(m.finishedAt) : null,
         holes: MatchPlayEngine.normalizeHoles(m.holes, day, settings, { ...m, courseCombo: mCombo }),
+        ...(m.hiddenByPrivacy ? { hiddenByPrivacy: true } : {}),
         rev: Number(m.rev) || 0,
         updatedAt: Number(m.updatedAt) || 0
       };
@@ -375,7 +438,13 @@ export const mutationsCommonMixin = {
     const teamBPlayers = m.hiddenByPrivacy
       ? [{ name: "Đang ẩn danh sách", hdc: 0 }, ...(format === "4B" ? [{ name: "Đang ẩn danh sách", hdc: 0 }] : [])]
       : this.normalizeMatchPlayers(m.teamBPlayers, m.golferB, format);
-    const calc = MatchPlayEngine.calculateStartingUp(format, teamAPlayers, teamBPlayers, strategyId);
+    const calc = MatchPlayEngine.calculateStartingUp(
+      format,
+      teamAPlayers,
+      teamBPlayers,
+      strategyId,
+      settings?.matchHandicapConfig
+    );
     const startingUp =
       typeof m.startingUp === "number" && Number.isFinite(m.startingUp)
         ? MatchPlayEngine.roundHalf(m.startingUp)
@@ -403,6 +472,7 @@ export const mutationsCommonMixin = {
       adminUnlockedOverride: Boolean(m.adminUnlockedOverride === true),
       finishedAt: Number(m.finishedAt) > 0 ? Number(m.finishedAt) : null,
       holes: MatchPlayEngine.normalizeHoles(m.holes, day, settings || {}, { ...m, courseCombo: mCombo }),
+      ...(m.hiddenByPrivacy ? { hiddenByPrivacy: true } : {}),
       rev: Number(m.rev) || 0,
       updatedAt: Number(m.updatedAt) || 0
     };
@@ -876,6 +946,26 @@ export const mutationsCommonMixin = {
         return;
       }
 
+      if (subCollection === "matches" && this._isHiddenDayMatchInCurrent(entityId) && this.engine === "rtdb") {
+        const privPatch = {};
+        if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
+          privPatch.locked = Boolean(lockPatch.locked);
+        }
+        if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride") && isAdminActor) {
+          privPatch.adminUnlockedOverride = Boolean(lockPatch.adminUnlockedOverride);
+        }
+        if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
+          privPatch.finishedAt = target.finishedAt || null;
+        }
+        privPatch.updatedAt = now;
+        if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+          await this.rtdb
+            .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${entityId}`)
+            .update(privPatch)
+            .catch(() => {});
+        }
+      }
+
       await this._writeEntityPatchRemote({
         rtdbUpdates,
         useOfflineGuard: false
@@ -938,10 +1028,35 @@ export const mutationsCommonMixin = {
         await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
       }
       if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
-      if (this.rtdbRef) {
-        await this.rtdbRef.update(rtdbUpdates);
-        this.stats.rtdbWrites++;
-        this._bumpStats();
+
+      const affectsPrivacy =
+        newSettings?.showDay2Public !== undefined ||
+        newSettings?.multiDayMatchPlay !== undefined ||
+        newSettings?.formatType !== undefined;
+      let privateMatchesPayload = null;
+      let clearPrivateMatches = false;
+      if (affectsPrivacy && Array.isArray(current.matches)) {
+        const hideLaterDays = this._shouldHideMatchPlayLaterDays(current.settings);
+        if (hideLaterDays) {
+          privateMatchesPayload = {};
+          current.matches.forEach((m) => {
+            if (Number(m.day) >= 2) {
+              const fullMatch = this._serializeMatch(m, current.settings, { includePin: false, updatedAt: now });
+              rtdbUpdates[`matches/${m.id}`] = this._redactMatchForPublicRtdb(fullMatch);
+              privateMatchesPayload[m.id] = fullMatch;
+            }
+          });
+        } else {
+          clearPrivateMatches = true;
+          current.matches.forEach((m) => {
+            if (Number(m.day) >= 2) {
+              rtdbUpdates[`matches/${m.id}`] = this._serializeMatch(m, current.settings, {
+                includePin: false,
+                updatedAt: now
+              });
+            }
+          });
+        }
       }
 
       if (incomingPin && this.tournamentSlug) {
@@ -949,6 +1064,21 @@ export const mutationsCommonMixin = {
         const vault = this._extractVaultFromNormalized(current, this.tournamentSlug);
         vault.adminPin = incomingPin;
         await this._syncPinVaultAndClaims(this.tournamentSlug, vault, { requiredEngine: "rtdb" });
+      }
+
+      if (this.rtdbRef) {
+        await this.rtdbRef.update(rtdbUpdates);
+        this.stats.rtdbWrites++;
+        this._bumpStats();
+      }
+
+      if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+        const privRef = this.rtdb.ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}`);
+        if (privateMatchesPayload && Object.keys(privateMatchesPayload).length > 0) {
+          await privRef.set(privateMatchesPayload);
+        } else if (clearPrivateMatches || (privateMatchesPayload && Object.keys(privateMatchesPayload).length === 0)) {
+          await privRef.remove();
+        }
       }
     }
   },

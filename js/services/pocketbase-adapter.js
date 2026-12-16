@@ -26,6 +26,7 @@ let _boundRealtimeClient = null;
 let _origRealtimeOnDisconnect = null;
 let _pbConnectUnsub = null;
 let _hasConnectedRealtimeOnce = false;
+let _realtimeLifecycleGen = 0;
 
 /**
  * Đọc cấu hình PocketBase từ `window.APP_CONFIG` (đặt trong `public/firebase-config.js`).
@@ -844,6 +845,7 @@ export async function deletePresence(recordId, options = {}) {
  */
 
 async function _detachRealtimeLifecycle() {
+  _realtimeLifecycleGen += 1;
   const unsub = _pbConnectUnsub;
   _pbConnectUnsub = null;
   if (_boundRealtimeClient && _boundRealtimeClient.realtime) {
@@ -872,6 +874,7 @@ function _wireRealtimeLifecycle(pb) {
   if (_boundRealtimeClient) {
     void _detachRealtimeLifecycle();
   }
+  const myGen = ++_realtimeLifecycleGen;
   _boundRealtimeClient = pb;
   _origRealtimeOnDisconnect =
     typeof pb.realtime.onDisconnect === "function" ? pb.realtime.onDisconnect : null;
@@ -898,6 +901,7 @@ function _wireRealtimeLifecycle(pb) {
   if (typeof pb.realtime.subscribe === "function" && _realtimeLifecycleHandlers.onReconnect) {
     try {
       const subPromise = pb.realtime.subscribe("PB_CONNECT", (ev) => {
+        if (myGen !== _realtimeLifecycleGen) return;
         if (_hasConnectedRealtimeOnce) {
           if (typeof _realtimeLifecycleHandlers.onReconnect === "function") {
             try {
@@ -910,7 +914,12 @@ function _wireRealtimeLifecycle(pb) {
       });
       Promise.resolve(subPromise)
         .then((unsub) => {
-          if (_boundRealtimeClient === pb && _activeUnsubscribers.size > 0 && typeof unsub === "function") {
+          if (
+            myGen === _realtimeLifecycleGen &&
+            _boundRealtimeClient === pb &&
+            _activeUnsubscribers.size > 0 &&
+            typeof unsub === "function"
+          ) {
             _pbConnectUnsub = unsub;
           } else if (typeof unsub === "function") {
             try {

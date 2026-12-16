@@ -518,7 +518,8 @@ export const matchViewMixin = {
     if (hasMultiDay && (app.state.leaderboardDay === "2" || app.state.leaderboardDay === "3") && !showDay2) {
       setElText("lb-total-matches-pill", "Chưa công bố");
       patchKeyedList(grid, [], { getKey: (m) => m.id, forceFullRebuild: forceFullRender });
-      emptyEl.classList.remove("hidden");
+      grid.classList?.add("hidden");
+      emptyEl.classList?.remove("hidden");
       setElText("matches-empty-title", `🔒 Lịch thi đấu Ngày ${app.state.leaderboardDay} chưa được công bố`);
       setElText(
         "matches-empty-desc",
@@ -564,7 +565,8 @@ export const matchViewMixin = {
 
     if (filtered.length === 0) {
       patchKeyedList(grid, [], { getKey: (m) => m.id, forceFullRebuild: forceFullRender });
-      emptyEl.classList.remove("hidden");
+      grid.classList?.add("hidden");
+      emptyEl.classList?.remove("hidden");
       setElText(
         "matches-empty-title",
         ev.totalMatches === 0 ? "Chưa có cặp đấu nào trong giải" : "Không có trận đấu nào phù hợp bộ lọc"
@@ -582,7 +584,8 @@ export const matchViewMixin = {
       return;
     }
 
-    emptyEl.classList.add("hidden");
+    emptyEl.classList?.add("hidden");
+    grid.classList?.remove("hidden");
     const showCourseBadge = ev.usedCourseCombos.length > 1;
     const showDayTag = app.state.leaderboardDay === "all";
     const invokeMatchScorecard = (matchId) => {

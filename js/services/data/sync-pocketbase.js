@@ -738,6 +738,7 @@ export const syncPocketbaseMixin = {
     };
 
     this._stopEcoPolling?.();
+    (this._scheduler || appScheduler).cancel("pb:sse-retry");
     await this._detachPocketBaseListenersOnly();
     if (isStale()) return;
 
@@ -885,11 +886,28 @@ export const syncPocketbaseMixin = {
     }
 
     // 2. Caddie hoặc Admin: tải snapshot ban đầu để có pbId trước khi mở SSE
-    await this.fetchPocketBaseOnce(false);
+    const fetchedOk = await this.fetchPocketBaseOnce(false);
     if (isStale()) return;
+
+    const scheduleSseRetry = () => {
+      if (isStale() || this.engine !== "pocketbase" || this._isPublicPocketBaseViewer()) return;
+      (this._scheduler || appScheduler).scheduleTimeout(
+        "pb:sse-retry",
+        () => {
+          if (this.engine === "pocketbase" && this.tournamentSlug && !this._isPublicPocketBaseViewer()) {
+            this._refreshPocketBaseTransport();
+          }
+        },
+        8000,
+        { group: "sync", pauseWhenHidden: true }
+      );
+    };
 
     const localUnsubs = [];
     try {
+      if (!fetchedOk && !this._pbTournamentId) {
+        throw new Error(this.lastPocketBaseError || "PB_INITIAL_FETCH_FAILED");
+      }
       const pbAdapter = await this._loadPocketBaseAdapter();
       if (isStale()) return;
       this._pbAdapterInstance = pbAdapter;
@@ -987,6 +1005,10 @@ export const syncPocketbaseMixin = {
         return;
       }
 
+      if (localUnsubs.length === 0) {
+        throw new Error("PB_NO_SSE_TOPICS_ATTACHED");
+      }
+
       const now = Date.now();
       this._lastSseHeartbeatAt = now;
       this.recordSseTelemetry?.({ event: "connected", transport: this._pbTransportMode, now });
@@ -994,12 +1016,17 @@ export const syncPocketbaseMixin = {
     } catch (err) {
       await cleanupLocalUnsubs(localUnsubs);
       if (isStale()) return;
+      const failedTransport = this._pbTransportMode || "caddie_sse";
+      this._pbTransportMode = "";
+      this._pbNarrowTargetKey = "";
       this._pbSubGeneration = (Number(this._pbSubGeneration) || 0) + 1;
       try {
         this._pbAdapterInstance?.setRealtimeLifecycleHandlers?.({});
       } catch (_) {}
-      this.recordSseTelemetry?.({ event: "fallback", transport: this._pbTransportMode || "caddie_sse" });
-      log.warn("PocketBase SSE attach failed, keeping HTTP fallback", {
+      this.recordSseTelemetry?.({ event: "fallback", transport: failedTransport });
+      this._emitConnection({ connected: false, error: err?.message || "PB_SSE_ERROR" });
+      scheduleSseRetry();
+      log.warn("PocketBase SSE attach failed, scheduling retry", {
         details: { error: err?.message || String(err) }
       });
     }

@@ -34,7 +34,7 @@ function sanitizeSlug(rawSlug) {
   } catch (_) {}
   return clean
     .replace(/đ/g, "d")
-    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 80);
@@ -872,7 +872,7 @@ function buildPublicTournamentPayload(appOrTournament, tournamentOrOpts, maybeOp
     flights: flightsMap,
     matches: matchesMap,
     tournamentUpdatedAt: tournUpdatedAt,
-    updatedAt: maxUpdated || Date.now()
+    updatedAt: maxUpdated || 0
   };
 }
 
@@ -944,7 +944,7 @@ function buildSingleScorecardDetailPayload(appOrTourn, tournOrType, typeOrId, id
     rev: Number(entity.rev) || 0,
     tournamentRev: tournRev,
     revision: tournRev,
-    updatedAt: Number(entity.updatedAt) || Number(tourn.getFloat("updatedAt")) || Date.now(),
+    updatedAt: Number(entity.updatedAt) || Number(tourn.getFloat("updatedAt")) || 0,
     etag: etag,
     entity: entity
   };
