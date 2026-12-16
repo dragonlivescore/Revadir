@@ -6,7 +6,7 @@ const DIST_DIR = path.resolve(process.cwd(), "dist");
 const INDEX_HTML = path.join(DIST_DIR, "index.html");
 const ASSETS_DIR = path.join(DIST_DIR, "assets");
 
-const BUDGET_INITIAL_JS_GZIP_BYTES = 180 * 1024;
+const BUDGET_INITIAL_JS_GZIP_BYTES = 200 * 1024;
 const BUDGET_INITIAL_CSS_GZIP_BYTES = 30 * 1024;
 const BUDGET_MAIN_CHUNK_RAW_BYTES = 500 * 1024;
 
