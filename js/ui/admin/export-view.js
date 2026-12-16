@@ -4,9 +4,9 @@
  * ============================================================================
  */
 
-import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, normalizeManualPrizes } from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
-import { escapeHtml } from "../../utils/dom.js";
+import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("export-view");
@@ -127,6 +127,10 @@ export const adminExportMixin = {
         })
         .join("");
 
+      const manualPrizeOverrideCount = Object.keys(normalizeManualPrizes(tournament.settings?.manualPrizes)).length;
+      const manualPrizeShortcutHtml = isStroke
+        ? `<button type="button" onclick="App.openManualPrizeOverrideFromExport()" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold transition">🏆 Chỉ định giải đặc biệt${manualPrizeOverrideCount > 0 ? ` (${manualPrizeOverrideCount})` : ""}</button>`
+        : "";
       const previewHtml = exportSvc.renderOfficialExportPreviewHtml(model, options);
       const manifest = model.manifest || {};
       const activeProgress = app.state.officialExportProgress || null;
@@ -146,6 +150,7 @@ export const adminExportMixin = {
               <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-black">🔒 Không chứa mã PIN</span>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap">
+              ${manualPrizeShortcutHtml}
               <button type="button" onclick="App.printOfficialExportPreview()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-extrabold transition">
                 🖨 In / PDF
               </button>
@@ -246,11 +251,15 @@ export const adminExportMixin = {
       }
 
       const langViActive = options.lang !== "en";
+      const htmlManualOverrideCount = Object.keys(normalizeManualPrizes(tournament.settings?.manualPrizes)).length;
+      const htmlManualShortcutBtn = isStroke
+        ? `<button type="button" onclick="App.openManualPrizeOverrideFromExport()" class="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold transition">🏆 Chỉ định giải đặc biệt${htmlManualOverrideCount > 0 ? ` (${htmlManualOverrideCount})` : ""}</button>`
+        : "";
       const criteriaButtonsHtml = (built.criteriaList || [])
         .map((c) => {
           const active = c.id === options.criteria;
           return `
-            <button type="button" onclick="App.setHtmlExportOption('criteria', '${escapeHtml(c.id)}')"
+            <button type="button" onclick="App.setHtmlExportOption('criteria', '${escapeJsStr(c.id)}')"
               class="px-3 py-1.5 rounded-xl border text-xs font-extrabold transition ${
                 active
                   ? "bg-emerald-700 border-emerald-700 text-white shadow-xs"
@@ -323,6 +332,7 @@ export const adminExportMixin = {
             <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
               <span class="font-mono text-[11px] font-bold text-slate-600 truncate">${escapeHtml(built.fileName)}</span>
               <div class="flex items-center gap-2 flex-wrap">
+                ${htmlManualShortcutBtn}
                 <button type="button" onclick="App.copyHtmlResultForExcel()" class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition">
                   📋 Copy bảng (giữ màu) sang Excel
                 </button>

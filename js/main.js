@@ -3,16 +3,15 @@
  * KHỞI TẠO & ĐIỀU PHỐI TRUNG TÂM (UNIVERSAL GOLF LIVE SCORE FRAMEWORK)
  * ============================================================================
  * Shell khởi động gọn nhẹ (`core-shell`):
- * - Nạp sẵn: `data-service`, `navigation`, `dashboard-actions`, `modals-utils`, `leaderboard-ui`.
+ * - Nạp sẵn: `data-service`, `navigation`, `modals-utils`, `leaderboard-ui`.
  * - Nạp động theo màn hình (`lazy-loaders.js`):
  *   + `caddie`: `caddie-ui` + `caddie-actions` + `pocket-guard` + `bottom-sheet`
- *   + `admin`: `admin-ui` + `admin-actions` + `backup-tools` + `preflight-service`
+ *   + `admin`: `admin-ui` + `admin-actions` + `dashboard-actions` + `backup-tools` + `preflight-service`
  *   + `tv-mode`: `app/tv-mode`
  */
 
 import { DataService, sanitizeTournamentSlug } from "./services/data-service.js";
 import { navigationMixin } from "./app/navigation.js";
-import { dashboardActionsMixin } from "./app/dashboard-actions.js";
 import { modalsUtilsMixin } from "./app/modals-utils.js";
 import {
   CADDIE_RESUME_STORAGE_KEY,
@@ -335,7 +334,6 @@ export const App = {
 Object.assign(
   App,
   navigationMixin,
-  dashboardActionsMixin,
   modalsUtilsMixin
 );
 
@@ -444,7 +442,6 @@ bindLazyMethodStubs(
     "downloadOfficialCsvFallback",
     "downloadOfficialExportWord",
     "openHtmlExportModal",
-    "closeHtmlExportModal",
     "setHtmlExportOption",
     "downloadHtmlResultReport",
     "copyHtmlResultForExcel",
@@ -455,16 +452,53 @@ bindLazyMethodStubs(
     "cancelRecalculateMatchesStartingUp",
     "scoreEntryToggleHelp",
     "closeScoreEntry",
-    "scoreEntryClearSearch"
+    "scoreEntryClearSearch",
+    "openManualPrizeOverrideFromExport",
+    "saveManualPrizeOverride",
+    "clearManualPrizeOverride",
+    "openSystemLoginModal",
+    "submitSystemLogin",
+    "openSystemDashboard",
+    "refreshSystemDashboard",
+    "recoverDashboardTournaments",
+    "recoverTournamentByManualSlug",
+    "renderDashboardTournaments",
+    "copyTournamentLink",
+    "toggleTournamentPublicOnPortal",
+    "openTournamentAdminBySlug",
+    "deleteTournamentBySlug",
+    "openCloneTournamentModal",
+    "openCreateTournamentModal",
+    "onCreateTournamentNameInput",
+    "onCreateTournamentSlugInput",
+    "updateCreateDraftField",
+    "toggleCreateCourseCombo",
+    "selectAllCreateCourses",
+    "onCreateFormatTypeChange",
+    "onCreateMatchStrategyChange",
+    "updateCreateMatchHandicapField",
+    "applyCreateMatchHandicapPreset",
+    "onCreateMatchDaysChange",
+    "updateCreateDivision",
+    "addCreateDivision",
+    "removeCreateDivision",
+    "updateCreatePrize",
+    "updateCreateGuestConfig",
+    "toggleCreateGuestDivision",
+    "submitCreateTournament",
+    "logoutSystemAdmin"
   ],
   loadAdminActions
 );
 
 [
+  "closeSystemLoginModal",
+  "closeCreateTournamentModal",
   "closeEngineModal",
   "closeOpsDashboard",
   "closeAuditModal",
   "closeOfficialExportModal",
+  "closeHtmlExportModal",
   "closePreflightModal",
   "closeSwapGolfersModal",
   "closeBannerDesignerModal",

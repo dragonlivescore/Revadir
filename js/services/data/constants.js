@@ -14,6 +14,7 @@ import {
   getDefaultPrizeConfig,
   getDefaultGuestConfig,
   normalizeGuestConfig,
+  normalizeManualPrizes,
   getDefaultTeamCompetitionConfig,
   normalizeTeamCompetitionConfig,
   resolvePreferLowerHdcOnTie,
@@ -106,6 +107,7 @@ export const DEFAULT_TOURNAMENT_SETTINGS = Object.freeze({
   bannerTvInterlude: true,
   clubs: [],
   guestConfig: getDefaultGuestConfig(),
+  manualPrizes: {},
   teamCompetition: getDefaultTeamCompetitionConfig(),
   hasAdminPin: true,
   showDay2Public: false,
@@ -342,6 +344,7 @@ export function createBlankTournament(customSettings = {}) {
         preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(customSettings, "best_net")
       },
       guestConfig: normalizeGuestConfig(customSettings.guestConfig),
+      manualPrizes: normalizeManualPrizes(customSettings.manualPrizes),
       teamCompetition: normalizeTeamCompetitionConfig(customSettings.teamCompetition),
       teamAName: String(customSettings.teamAName || "").trim() || "ĐỘI A",
       teamAShort: String(customSettings.teamAShort || "").trim(),

@@ -14,6 +14,7 @@ import {
   validateAdminCorrectionReason
 } from "../audit-service.js";
 import { isTransientNetworkError } from "./constants.js";
+import { normalizeManualPrizes, MANUAL_PRIZE_CODE_REGEX } from "../../engines/stroke-play/config.js";
 import { ERROR_CODES, classifyErrorCode, createAppError } from "../../utils/errors.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -587,6 +588,168 @@ export const auditMixin = {
       ok: true,
       prevStatus,
       nextStatus: toStatus,
+      auditResult
+    };
+  },
+
+  async setManualPrizeOverride({
+    prizeCode,
+    prizeLabel = "",
+    golferId = "",
+    golferName = "",
+    reason = ""
+  } = {}) {
+    this._requireAdmin("chỉ định người đạt giải thưởng");
+    const cleanCode = String(prizeCode || "").trim();
+    if (!MANUAL_PRIZE_CODE_REGEX.test(cleanCode)) {
+      throw createAppError(ERROR_CODES.VALIDATION_ERROR, {
+        legacyCode: "INVALID_PRIZE_CODE",
+        message: `Mã giải thưởng "${cleanCode}" không hợp lệ.`,
+        userMessage: `Mã giải thưởng "${cleanCode}" không hợp lệ.`,
+        affectsData: false
+      });
+    }
+
+    const reasonCheck = validateAdminCorrectionReason(reason);
+    if (!reasonCheck.ok) {
+      throw createAppError(classifyErrorCode(reasonCheck.code), {
+        legacyCode: reasonCheck.code,
+        message: reasonCheck.message,
+        userMessage: reasonCheck.message,
+        affectsData: false
+      });
+    }
+    const cleanReason = reasonCheck.reason.slice(0, 400);
+    const cleanGolferId = String(golferId || "").trim();
+    const cleanGolferName = String(golferName || "").trim();
+    const cleanPrizeLabel = String(prizeLabel || cleanCode).trim();
+
+    const actor = this._resolveAuditActor();
+    const now = this.nowServer();
+    const prevCurrentSnapshot = this._currentData;
+    const prevServerSnapshot = this._serverConfirmedData;
+    const current = this._cloneCurrent();
+    const status = normalizeResultStatus(current.settings?.resultStatus, "LIVE");
+    if (status === "ARCHIVED" || status === "OFFICIAL") {
+      const legacyCode = status === "ARCHIVED" ? "TOURNAMENT_ARCHIVED" : "RESULT_OFFICIAL_LOCKED";
+      const msg =
+        status === "ARCHIVED"
+          ? "Giải đấu đã đóng (ARCHIVED) — vui lòng mở lại trạng thái trước khi chỉnh sửa giải thưởng."
+          : "Kết quả đã chốt CHÍNH THỨC (OFFICIAL) — vui lòng mở khóa trạng thái trước khi điều chỉnh người đạt giải.";
+      throw createAppError(classifyErrorCode(legacyCode), {
+        legacyCode,
+        message: msg,
+        userMessage: msg,
+        affectsData: false
+      });
+    }
+
+    const prevMap = normalizeManualPrizes(current.settings?.manualPrizes);
+    const prevEntry = prevMap[cleanCode] || null;
+
+    const nextMap = { ...prevMap };
+    if (cleanGolferId) {
+      nextMap[cleanCode] = {
+        golferId: cleanGolferId,
+        reason: cleanReason,
+        updatedAt: now,
+        updatedBy: actor.role === "admin" ? "admin" : "caddie"
+      };
+    } else {
+      delete nextMap[cleanCode];
+    }
+
+    current.settings = {
+      ...current.settings,
+      manualPrizes: nextMap
+    };
+
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      try {
+        if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+            includeEntities: false,
+            includePins: false
+          });
+        } else {
+          if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+            await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+          }
+          if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+          if (this.rtdbRef) {
+            await this.rtdbRef.update({
+              "settings/manualPrizes": Object.keys(nextMap).length > 0 ? nextMap : null,
+              updatedAt: now
+            });
+            this.stats.rtdbWrites++;
+            this._bumpStats();
+          }
+        }
+        this._serverConfirmedData = savedLocal;
+      } catch (err) {
+        this._currentData = prevCurrentSnapshot;
+        this._serverConfirmedData = prevServerSnapshot;
+        if (prevCurrentSnapshot) {
+          this.writeLocal(prevCurrentSnapshot);
+          this._deliverData(prevCurrentSnapshot, true);
+        }
+        throw err;
+      }
+    }
+
+    const prevGolferName = prevEntry
+      ? current.flights
+          ?.flatMap((fl) => fl?.players || [])
+          .find((p) => p?.id === prevEntry.golferId)?.name || prevEntry.golferId
+      : "";
+
+    const auditResult = await this.recordAuditEvent({
+      entityType: "tournament",
+      entityId: "_tournament",
+      scope: "prize_override",
+      holeNumber: null,
+      players: cleanGolferId ? [{ id: cleanGolferId, name: cleanGolferName || cleanGolferId }] : [],
+      oldValue: prevEntry
+        ? {
+            prizeCode: cleanCode,
+            prizeLabel: cleanPrizeLabel,
+            golferId: prevEntry.golferId,
+            golferName: prevGolferName,
+            reason: prevEntry.reason
+          }
+        : {
+            prizeCode: cleanCode,
+            prizeLabel: cleanPrizeLabel,
+            mode: "auto"
+          },
+      newValue: cleanGolferId
+        ? {
+            prizeCode: cleanCode,
+            prizeLabel: cleanPrizeLabel,
+            golferId: cleanGolferId,
+            golferName: cleanGolferName || cleanGolferId,
+            reason: cleanReason
+          }
+        : {
+            prizeCode: cleanCode,
+            prizeLabel: cleanPrizeLabel,
+            mode: "auto"
+          },
+      actorUid: actor.actorUid,
+      actorLabel: actor.actorLabel,
+      role: "admin",
+      clientTimestamp: now,
+      source: "admin_correction",
+      reason: cleanReason
+    });
+
+    return {
+      ok: true,
+      prizeCode: cleanCode,
+      manualPrizes: nextMap,
       auditResult
     };
   }

@@ -710,6 +710,20 @@ export const portalIndexMixin = {
     if (!cleanSlug) throw new Error("Đường dẫn (Slug URL) không hợp lệ.");
     this.ensureFirebaseReady();
 
+    if (
+      this.mode === "firebase" &&
+      this.getEffectiveEngine() === "pocketbase" &&
+      this.isPocketBaseConfigured()
+    ) {
+      const pbAdapter = await this._loadPocketBaseAdapter();
+      const pbAuth = pbAdapter?.getAuthState?.();
+      if (pbAuth && !pbAuth.isSystemAdmin) {
+        throw new Error(
+          "Phiên Quản trị hệ thống PocketBase đã hết hạn hoặc đang dùng phiên PIN của giải khác. Vui lòng Đăng xuất và Đăng nhập lại bằng tài khoản Admin hệ thống!"
+        );
+      }
+    }
+
     // Đọc danh sách giải đấu mới nhất trực tiếp từ server trước khi ghi để TUYỆT ĐỐI không ghi đè mất các giải cũ
     const authRead = await this._readAuthoritativeTournamentsIndex({
       fallbackList: currentIndexList,
@@ -887,6 +901,7 @@ export const portalIndexMixin = {
       endDate: String(options.endDate ?? overrideSettings.endDate ?? normalizedSource.settings?.endDate ?? "").trim(),
       adminPin: String(options.adminPin || overrideSettings.adminPin || randomPin).trim(),
       hasAdminPin: true,
+      manualPrizes: {},
       showDay2Public: false,
       scoringLocked: false,
       resultStatus: "LIVE",

@@ -63,6 +63,17 @@ export const strokeHandicapMixin = {
       };
     }
 
+    if (maxScoreCap === "quadruple_bogey") {
+      const capLimit = par + 4;
+      const adjustedGross = Math.min(gross, capLimit);
+      return {
+        rawGross: gross,
+        adjustedGross,
+        isCapped: adjustedGross < gross,
+        capLimit
+      };
+    }
+
     if (maxScoreCap === "net_double_bogey") {
       const capLimit = Math.max(par + 1, par + 2 + strokesReceived);
       const adjustedGross = Math.min(gross, capLimit);

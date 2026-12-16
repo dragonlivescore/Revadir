@@ -4,6 +4,7 @@
 
 import {
   getCourseData,
+  getCourseHoleNumbersWithPrimaryNine,
   getShotgunPlayingOrder,
   inferStartHoleFromPlayed,
   normalizeCourseComboId
@@ -223,11 +224,15 @@ export const strokeScoringMixin = {
       }
     }
 
-    // Mặc định "course_card" = 9 hố sau của cụm sân (AB -> đường B, BC -> đường C, CA -> đường A)
+    // Mặc định "course_card" = 9 hố đường sau của cụm sân (AB -> đường B, BC -> đường C, CA -> đường A)
+    // "front_nine" = 9 hố đường đầu của cụm sân (AB -> đường A, BC -> đường B, CA -> đường C)
+    // "playing_order" = 9/6/3/1 hố cuối thực tế của nhóm xuất phát
     const countbackOrder =
       settings.countbackShotgunMode === "playing_order"
         ? flightMeta.playingOrder
-        : course.holeNumbers;
+        : settings.countbackShotgunMode === "front_nine"
+          ? getCourseHoleNumbersWithPrimaryNine(comboId, course.frontNine.code)
+          : course.holeNumbers;
 
     const displayInputHdc = isBlankHdcSys36
       ? played > 0

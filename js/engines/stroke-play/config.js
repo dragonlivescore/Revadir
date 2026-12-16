@@ -38,16 +38,18 @@ export const TOURNAMENT_FORMATS = [
 export const MAX_SCORE_CAP_OPTIONS = [
   { id: "none", label: "Không giới hạn (Tính gậy thực tế)" },
   { id: "double_par", label: "Double Par (Par 3 tối đa 6, Par 4 tối đa 8, Par 5 tối đa 10)" },
+  { id: "quadruple_bogey", label: "Quadruple Bogey (+4 — Par 3 tối đa 7, Par 4 tối đa 8, Par 5 tối đa 9)" },
   { id: "net_double_bogey", label: "Net Double Bogey (Par + 2 + gậy chấp hố theo Stroke Index)" }
 ];
 
 export const COUNTBACK_RULE_OPTIONS = [
-  { id: "9_6_3_1", label: "Chuẩn 9 - 6 - 3 - 1 (9 hố sau → 6 hố cuối → 3 hố cuối → Hố cuối)" },
-  { id: "18_to_1", label: "Từng hố ngược từ Hố 18 về Hố 1 (theo cụm sân)" }
+  { id: "9_6_3_1", label: "Chuẩn 9 - 6 - 3 - 1 (9 hố → 6 hố cuối → 3 hố cuối → Hố cuối)" },
+  { id: "18_to_1", label: "Từng hố ngược từ Hố 18 về Hố 1 (theo đường xét Countback)" }
 ];
 
 export const COUNTBACK_SHOTGUN_OPTIONS = [
-  { id: "course_card", label: "Mặc định 9 hố sau của cụm sân (AB → đường B, BC → đường C, CA → đường A)" },
+  { id: "course_card", label: "9 hố đường sau của cụm sân (AB → đường B, BC → đường C, CA → đường A)" },
+  { id: "front_nine", label: "9 hố đường đầu của cụm sân (AB → đường A, BC → đường B, CA → đường C)" },
   { id: "playing_order", label: "Theo 9/6/3/1 hố cuối thực tế của nhóm xuất phát" }
 ];
 
@@ -412,4 +414,33 @@ export function normalizeTeamDivisionCode(raw, divisions = null, { allowAutoToke
 
   const token = stripped.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 12);
   return token;
+}
+
+export const MANUAL_PRIZE_CODE_REGEX = /^(BEST_GROSS|BEST_NET|DIV_.+_[123])$/;
+
+/**
+ * Chuẩn hóa bản đồ chỉ định người đạt giải thủ công của BTC (`settings.manualPrizes`).
+ */
+export function normalizeManualPrizes(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of Object.keys(raw).sort()) {
+    const cleanCode = String(key || "").trim();
+    if (!MANUAL_PRIZE_CODE_REGEX.test(cleanCode)) continue;
+    const item = raw[key];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const golferId = String(item.golferId || "").trim();
+    const reason = String(item.reason == null ? "" : item.reason).trim().slice(0, 400);
+    if (!golferId || !reason) continue;
+    const rawTs = Number(item.updatedAt);
+    const updatedAt = Number.isFinite(rawTs) && rawTs >= 0 ? Math.round(rawTs) : 0;
+    const updatedBy = String(item.updatedBy || "").trim().slice(0, 120);
+    out[cleanCode] = {
+      golferId,
+      reason,
+      updatedAt,
+      updatedBy
+    };
+  }
+  return out;
 }

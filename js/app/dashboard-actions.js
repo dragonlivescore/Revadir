@@ -36,7 +36,6 @@ import {
 import { ERROR_CODES } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
 import { extractLogoSettingsFromDraft } from "./branding-helpers.js";
-import { loadAdminActions } from "./lazy-loaders.js";
 
 const log = createLogger("dashboard");
 
@@ -371,7 +370,7 @@ export const dashboardActionsMixin = {
 
     let ui;
     try {
-      [ui] = await Promise.all([loadAdminUI(), loadAdminActions(this)]);
+      ui = await loadAdminUI();
     } catch (err) {
       log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { modal: "clone-tournament" } });
       this.showToast("⚠️ Không tải được hộp thoại nhân bản giải đấu. Kiểm tra mạng!");
@@ -531,7 +530,7 @@ export const dashboardActionsMixin = {
     }
     let ui;
     try {
-      [ui] = await Promise.all([loadAdminUI(), loadAdminActions(this)]);
+      ui = await loadAdminUI();
     } catch (err) {
       log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { modal: "create-tournament" } });
       this.showToast("⚠️ Không tải được hộp thoại tạo giải đấu. Kiểm tra mạng!");
@@ -847,6 +846,7 @@ export const dashboardActionsMixin = {
           autoLockDelaySeconds: cleanAutoLockSec
         },
         guestConfig: normalizedGuestCfg,
+        manualPrizes: {},
         ...(d.teamCompetition ? { teamCompetition: JSON.parse(JSON.stringify(d.teamCompetition)) } : {}),
         matchHandicapRule: d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule,
         matchHandicapConfig: normalizeMatchHandicapConfig(d.matchHandicapConfig),

@@ -4,7 +4,12 @@
 
 import { getCourseData, normalizeCourseComboId, normalizeActiveCourseCombos } from "../config/courses.js";
 import { MatchPlayEngine } from "../engines/match-play-engine.js";
-import { isStrokePlayFormat, AUTO_SYS36_HDC_SENTINEL, isAutoSys36Hdc } from "../engines/stroke-play-engine.js";
+import {
+  isStrokePlayFormat,
+  normalizeManualPrizes,
+  AUTO_SYS36_HDC_SENTINEL,
+  isAutoSys36Hdc
+} from "../engines/stroke-play-engine.js";
 import {
   DataService,
   MAX_LOCAL_SNAPSHOTS,
@@ -144,15 +149,15 @@ export const backupToolsMixin = {
     this.showToast("Đã xóa log mutation bị từ chối trên máy này.");
   },
 
-  _safeRenderAuditModal() {
+  _safeRenderAuditModal(options = {}) {
     try {
-      getAdminUI()?.renderAuditModal?.(this);
+      getAdminUI()?.renderAuditModal?.(this, options);
     } catch (err) {
       log.logError(err, { details: { action: "_safeRenderAuditModal" } });
     }
   },
 
-  async openAuditModal() {
+  async openAuditModal({ scrollToManualPrizes = false } = {}) {
     if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
       this.openPinModal("admin");
       return;
@@ -168,6 +173,12 @@ export const backupToolsMixin = {
     this._safeRenderAuditModal();
     toggleElHidden("modal-audit-log", false);
     document.body.style.overflow = "hidden";
+    if (scrollToManualPrizes) {
+      document.getElementById("audit-manual-prizes-panel")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    }
     await this.refreshAuditLogs();
   },
 
@@ -911,7 +922,7 @@ export const backupToolsMixin = {
   async refreshAuditLogs() {
     if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) return;
     this.state.auditLoading = true;
-    this._safeRenderAuditModal();
+    this._safeRenderAuditModal({ logsOnly: true });
     try {
       const list = await DataService.listAuditLogs({
         limitCount: 100,
@@ -923,7 +934,7 @@ export const backupToolsMixin = {
       this.showToast("⚠️ Không tải được Audit Log từ máy chủ.");
     } finally {
       this.state.auditLoading = false;
-      this._safeRenderAuditModal();
+      this._safeRenderAuditModal({ logsOnly: true });
     }
   },
 
@@ -993,6 +1004,97 @@ export const backupToolsMixin = {
       }
     } catch (err) {
       this.showToast(`⚠️ ${err?.message || "Không thể chuyển trạng thái kết quả!"}`);
+    }
+  },
+
+  async openManualPrizeOverrideFromExport() {
+    this.closeOfficialExportModal?.();
+    this.closeHtmlExportModal?.();
+    await this.openAuditModal({ scrollToManualPrizes: true });
+  },
+
+  async saveManualPrizeOverride(prizeCode, prizeLabel, domKey) {
+    if (!this.state.tournament) return;
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.openPinModal("admin");
+      return;
+    }
+    const selectEl = document.getElementById(`manual-prize-golfer-${domKey}`);
+    const reasonEl = document.getElementById(`manual-prize-reason-${domKey}`);
+    const golferId = String(selectEl?.value || "").trim();
+    const reason = String(reasonEl?.value || "").trim();
+    const prevManualMap = normalizeManualPrizes(this.state.tournament.settings?.manualPrizes);
+    const hasPrev = Boolean(prevManualMap[prizeCode]);
+
+    if (!golferId) {
+      if (hasPrev) {
+        return this.clearManualPrizeOverride(prizeCode, prizeLabel, domKey);
+      }
+      this.showToast("⚠️ Vui lòng chọn Golfer nhận giải trước khi lưu!");
+      selectEl?.focus();
+      return;
+    }
+
+    if (reason.length < 2) {
+      this.showToast("⚠️ Vui lòng nhập lý do chỉ định giải (tối thiểu 2 ký tự) để lưu Audit Log!");
+      reasonEl?.focus();
+      return;
+    }
+
+    const selectedOpt = selectEl?.options?.[selectEl.selectedIndex];
+    const golferName =
+      String(selectedOpt?.dataset?.name || "").trim() ||
+      (this.state.tournament.flights || [])
+        .flatMap((fl) => fl?.players || [])
+        .find((p) => p?.id === golferId)?.name ||
+      golferId;
+
+    try {
+      await DataService.setManualPrizeOverride({
+        prizeCode,
+        prizeLabel,
+        golferId,
+        golferName,
+        reason
+      });
+      this._safeRenderAuditModal();
+      await this.refreshAuditLogs?.();
+      this.showToast(`✅ Đã chỉ định ${prizeLabel} cho ${golferName} & ghi Audit Log!`);
+    } catch (err) {
+      this.showToast(`⚠️ ${err?.message || "Không thể lưu chỉ định giải thưởng!"}`);
+    }
+  },
+
+  async clearManualPrizeOverride(prizeCode, prizeLabel, domKey) {
+    if (!this.state.tournament) return;
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.openPinModal("admin");
+      return;
+    }
+    const prevManualMap = normalizeManualPrizes(this.state.tournament.settings?.manualPrizes);
+    const prevEntry = prevManualMap[prizeCode];
+    if (!prevEntry) return;
+
+    const reasonEl = document.getElementById(`manual-prize-reason-${domKey}`);
+    const typedReason = String(reasonEl?.value || "").trim();
+    const cleanReason =
+      typedReason && typedReason !== prevEntry.reason
+        ? typedReason
+        : "Hủy chỉ định thủ công, hoàn tác về xếp hạng tự động";
+
+    try {
+      await DataService.setManualPrizeOverride({
+        prizeCode,
+        prizeLabel,
+        golferId: "",
+        golferName: "",
+        reason: cleanReason
+      });
+      this._safeRenderAuditModal();
+      await this.refreshAuditLogs?.();
+      this.showToast(`↩️ Đã hoàn tác ${prizeLabel} về xếp hạng tự động & ghi Audit Log!`);
+    } catch (err) {
+      this.showToast(`⚠️ ${err?.message || "Không thể hoàn tác chỉ định giải thưởng!"}`);
     }
   },
 

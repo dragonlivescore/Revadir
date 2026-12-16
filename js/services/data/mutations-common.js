@@ -13,6 +13,7 @@ import {
   StrokePlayEngine,
   getDefaultPrizeConfig,
   normalizeGuestConfig,
+  normalizeManualPrizes,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode,
   resolvePreferLowerHdcOnTie
@@ -146,6 +147,7 @@ export const mutationsCommonMixin = {
         preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(rawSettings, "best_net")
       },
       guestConfig: normalizeGuestConfig(rawSettings.guestConfig),
+      manualPrizes: normalizeManualPrizes(rawSettings.manualPrizes),
       teamCompetition: normalizeTeamCompetitionConfig(rawSettings.teamCompetition),
       subtitle: String(rawSettings.subtitle || DEFAULT_TOURNAMENT_SETTINGS.subtitle).replace(
         /sân\s*(?:golf|gôn)\s*đồi\s*rồng/gi,
@@ -917,7 +919,11 @@ export const mutationsCommonMixin = {
 
       Object.entries(publicPatch).forEach(([k, v]) => {
         if (v !== undefined) {
-          rtdbUpdates[`settings/${k}`] = v;
+          if (k === "manualPrizes" && v && typeof v === "object" && Object.keys(v).length === 0) {
+            rtdbUpdates[`settings/${k}`] = null;
+          } else {
+            rtdbUpdates[`settings/${k}`] = v;
+          }
         }
       });
 
@@ -1022,6 +1028,10 @@ export const mutationsCommonMixin = {
       adminUnlockedOverride: false,
       finishedAt: null
     }));
+    current.settings = {
+      ...current.settings,
+      manualPrizes: {}
+    };
 
     this._writeOfflineQueue([], this.tournamentSlug);
     this.clearRejectedOfflineMutations(this.tournamentSlug);
@@ -1037,7 +1047,10 @@ export const mutationsCommonMixin = {
         });
       } else {
         const now = this.nowServer();
-        const rtdbUpdates = { updatedAt: now };
+        const rtdbUpdates = {
+          updatedAt: now,
+          "settings/manualPrizes": null
+        };
 
         matchIds.forEach((id) => {
           rtdbUpdates[`matches/${id}/holes`] = null;

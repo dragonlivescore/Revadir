@@ -320,9 +320,13 @@ export async function loginAdminWithPassword(email, password, options = {}) {
 
 /**
  * Đăng nhập bằng mã PIN qua `POST /api/dgl/pin-login` và tự động lưu token vào `pb.authStore`.
+ * Nếu thiết bị đang đăng nhập sẵn bằng phiên System Admin (`admins` / `_superusers`),
+ * giữ nguyên token System Admin (không ghi đè bằng phiên `caddies`) để tránh mất quyền tạo/quản trị giải khác.
  */
 export async function loginWithPin(slug, pin, targetRole = "caddie", options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
+  const prevAuth = getAuthState(pb);
+  const keepSystemAdmin = prevAuth.isSystemAdmin && options.overwriteSystemAdmin !== true;
   return _withTimeout(async (signal) => {
     const res = await pb.send("/api/dgl/pin-login", {
       method: "POST",
@@ -331,14 +335,15 @@ export async function loginWithPin(slug, pin, targetRole = "caddie", options = {
       requestKey: null
     });
 
-    if (res?.token && res?.record) {
+    if (res?.token && res?.record && !keepSystemAdmin) {
       pb.authStore.save(res.token, res.record);
     }
 
     return {
       ok: true,
-      token: res?.token || "",
-      record: res?.record || null,
+      token: keepSystemAdmin ? prevAuth.token : res?.token || "",
+      record: keepSystemAdmin ? prevAuth.record : res?.record || null,
+      preservedSystemAdmin: keepSystemAdmin,
       claim: res?.meta?.claim || {
         slug: res?.record?.slug || slug,
         role: res?.record?.role || targetRole,

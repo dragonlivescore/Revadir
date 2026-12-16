@@ -290,6 +290,38 @@ export function getCourseData(comboId = "AB") {
   return built;
 }
 
+/**
+ * Tìm đường 9 hố trùng nhau (`"A" | "B" | "C"`) giữa 2 cụm sân khác nhau (VD: `CA` & `BC` -> `"C"`).
+ * Trả về `null` nếu 2 cụm giống nhau hoặc không hợp lệ / không có đường chung.
+ */
+export function getSharedNineCode(comboA, comboB) {
+  const parsedA = parseCourseComboInput(comboA);
+  const parsedB = parseCourseComboInput(comboB);
+  if (!parsedA || !parsedB || parsedA === parsedB) return null;
+  const cA = COURSE_COMBINATIONS[parsedA];
+  const cB = COURSE_COMBINATIONS[parsedB];
+  if (!cA || !cB) return null;
+  const ninesB = [cB.frontNineCode, cB.backNineCode];
+  if (ninesB.includes(cA.backNineCode)) return cA.backNineCode;
+  if (ninesB.includes(cA.frontNineCode)) return cA.frontNineCode;
+  return null;
+}
+
+/**
+ * Trả về mảng 18 số hố sao cho đường 9 hố ưu tiên xét Countback (`primaryNineCode`) luôn nằm ở vị trí `9..17`
+ * (phục vụ chuẩn lát cắt `[9,18]` / `[12,18]` / `[15,18]` / `[17,18]` và duyệt ngược `17..0`).
+ */
+export function getCourseHoleNumbersWithPrimaryNine(comboId, primaryNineCode) {
+  const course = getCourseData(comboId);
+  const code = String(primaryNineCode || "")
+    .trim()
+    .toUpperCase();
+  if (code && code === course.frontNine.code) {
+    return [...course.holeNumbers.slice(9, 18), ...course.holeNumbers.slice(0, 9)];
+  }
+  return course.holeNumbers;
+}
+
 export function clampHoleForCombo(holeNum, comboId = "AB") {
   const course = getCourseData(comboId);
   const parsed = parseInt(holeNum, 10);

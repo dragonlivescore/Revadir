@@ -153,6 +153,62 @@ describe("pocketbase-adapter (SDK ^0.29.0 <-> Server v0.40.6)", () => {
     ]);
   });
 
+  it("preserves existing System Admin authStore when loginWithPin is called on a tournament", async () => {
+    const save = vi.fn();
+    const send = vi.fn(async () => ({
+      token: "jwt_caddie_old_slug",
+      record: {
+        id: "cad_1",
+        collectionName: "caddies",
+        role: "caddie",
+        slug: "giai-cu",
+        entityType: "flight",
+        entityId: "fl_01",
+        pin_hash: "b".repeat(64)
+      },
+      meta: {
+        claim: {
+          slug: "giai-cu",
+          role: "caddie",
+          entityType: "flight",
+          entityId: "fl_01",
+          entityPbId: "rec_fl1"
+        }
+      }
+    }));
+
+    const adminRecord = {
+      id: "adm_1",
+      collectionName: "admins",
+      email: "admin@dragonlivescore.com"
+    };
+    const mockClient = {
+      send,
+      authStore: {
+        isValid: true,
+        isSuperuser: false,
+        token: "jwt_sys_admin",
+        record: adminRecord,
+        save
+      }
+    };
+
+    const res = await loginWithPin("giai-cu", "FL01", "caddie", { client: mockClient });
+    expect(res.ok).toBe(true);
+    expect(res.preservedSystemAdmin).toBe(true);
+    expect(res.token).toBe("jwt_sys_admin");
+    expect(res.claim.entityId).toBe("fl_01");
+    expect(save).not.toHaveBeenCalled();
+    expect(getAuthState(mockClient).isSystemAdmin).toBe(true);
+
+    const forcedRes = await loginWithPin("giai-cu", "FL01", "caddie", {
+      client: mockClient,
+      overwriteSystemAdmin: true
+    });
+    expect(forcedRes.preservedSystemAdmin).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("manages narrow single-flight SSE subscriptions and cleans them up on unsubscribeAll", async () => {
     const unsubMock = vi.fn(async () => {});
     const subscribeMock = vi.fn(async () => unsubMock);

@@ -33,7 +33,8 @@ import {
   isGuestGolfer,
   isGuestAutoExcluded,
   isPlayerEffectivelyExcluded,
-  canGolferWinPrize
+  canGolferWinPrize,
+  normalizeManualPrizes
 } from "./stroke-play/config.js";
 import { strokeHandicapMixin } from "./stroke-play/handicap.js";
 import { strokeScoringMixin } from "./stroke-play/scoring.js";
@@ -63,7 +64,8 @@ export {
   isGuestGolfer,
   isGuestAutoExcluded,
   isPlayerEffectivelyExcluded,
-  canGolferWinPrize
+  canGolferWinPrize,
+  normalizeManualPrizes
 };
 
 export const StrokePlayEngine = {

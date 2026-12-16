@@ -11,10 +11,12 @@ import { adminExcelPinsMixin } from "./admin/excel-pins.js";
 import { adminScoreEntryActionsMixin } from "./admin/score-entry-actions.js";
 import { adminTeamRosterActionsMixin } from "./admin/team-roster.js";
 import { adminBrandingActionsMixin, applyAdminBrandingWrappers } from "./admin/branding-actions.js";
+import { dashboardActionsMixin } from "./dashboard-actions.js";
 import { backupToolsMixin } from "./backup-tools.js";
 
 export const adminActionsMixin = applyAdminBrandingWrappers({
   ...backupToolsMixin,
+  ...dashboardActionsMixin,
   ...adminBrandingActionsMixin,
   ...adminTournamentSetupMixin,
   ...adminStrokeRosterMixin,

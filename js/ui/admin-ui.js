@@ -120,7 +120,7 @@ export const AdminUI = {
       log.logError(err, { details: { view: "ops-dashboard" } });
     }
     try {
-      this.renderAuditModal(app);
+      this.renderAuditModal(app, { skipBodyIfFocused: fromBg });
     } catch (err) {
       log.logError(err, { details: { view: "audit-modal" } });
     }

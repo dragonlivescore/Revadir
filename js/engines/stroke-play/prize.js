@@ -12,7 +12,8 @@ import {
   getDefaultPrizeConfig,
   normalizeGuestConfig,
   isGuestAutoExcluded,
-  canGolferWinPrize
+  canGolferWinPrize,
+  normalizeManualPrizes
 } from "./config.js";
 
 export const strokePrizeMixin = {
@@ -72,42 +73,12 @@ export const strokePrizeMixin = {
     });
 
     // Cơ cấu giải thưởng & Chống trùng giải (Best Gross -> Best Net -> Nhất/Nhì/Ba từng bảng)
-    // Có xét giới hạn đối tượng nhận giải đối với Khách mời (KM) nếu BTC bật phân chia Khách mời.
-    const prizeByGolferId = new Map();
-    const awardedIds = new Set();
-
-    if (prizeConfig.enableBestGross) {
-      const bgWinner = grossRanked.find(
-        (g) => g.played > 0 && canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
-      );
-      if (bgWinner) {
-        awardedIds.add(bgWinner.id);
-        prizeByGolferId.set(bgWinner.id, {
-          code: "BEST_GROSS",
-          label: "🏆 BEST GROSS",
-          tier: "grand",
-          isOfficial: bgWinner.isFinished
-        });
-      }
-    }
-
-    if (prizeConfig.enableBestNet) {
-      const bnWinner = netRanked.find(
-        (g) =>
-          g.played > 0 &&
-          !awardedIds.has(g.id) &&
-          canGolferWinPrize(g, { type: "best_net" }, guestConfig)
-      );
-      if (bnWinner) {
-        awardedIds.add(bnWinner.id);
-        prizeByGolferId.set(bnWinner.id, {
-          code: "BEST_NET",
-          label: formatType === "stroke_stableford" ? "👑 BEST POINTS" : "👑 BEST NET",
-          tier: "grand_net",
-          isOfficial: bnWinner.isFinished
-        });
-      }
-    }
+    // Ưu tiên giữ chỗ trước cho các hạng mục Admin chỉ định thủ công (`settings.manualPrizes`),
+    // đồng thời ngăn các giải tự động phía trên giành mất golfer đã được chỉ định riêng.
+    const manualPrizes = normalizeManualPrizes(settings.manualPrizes);
+    const competingById = new Map(competingGolfers.map((g) => [g.id, g]));
+    const reservedManualGolferIds = new Set();
+    const validManualByCode = new Map();
 
     const maxDivPrizes = Number(prizeConfig.divisionPrizesCount) === 2 ? 2 : 3;
     const rankTemplates = [
@@ -116,25 +87,122 @@ export const strokePrizeMixin = {
       { idx: 3, icon: "🥉", prefix: "BA", tier: "bronze" }
     ].slice(0, maxDivPrizes);
 
+    const tryReserveManual = (prizeCode, expectedDivisionId = null) => {
+      const entry = manualPrizes[prizeCode];
+      if (!entry) return;
+      const golfer = competingById.get(entry.golferId);
+      if (!golfer || golfer.played <= 0 || reservedManualGolferIds.has(golfer.id)) return;
+      if (expectedDivisionId && golfer.divisionId !== expectedDivisionId) return;
+      reservedManualGolferIds.add(golfer.id);
+      validManualByCode.set(prizeCode, { golfer, entry });
+    };
+
+    if (prizeConfig.enableBestGross) {
+      tryReserveManual("BEST_GROSS");
+    }
+    if (prizeConfig.enableBestNet) {
+      tryReserveManual("BEST_NET");
+    }
+    divisions.forEach((div) => {
+      for (const tpl of rankTemplates) {
+        tryReserveManual(`DIV_${div.id}_${tpl.idx}`, div.id);
+      }
+    });
+
+    const prizeByGolferId = new Map();
+    const awardedIds = new Set();
+
+    if (prizeConfig.enableBestGross) {
+      const manualBg = validManualByCode.get("BEST_GROSS");
+      const bgWinner = manualBg
+        ? manualBg.golfer
+        : grossRanked.find(
+            (g) =>
+              g.played > 0 &&
+              !reservedManualGolferIds.has(g.id) &&
+              canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
+          );
+      if (bgWinner) {
+        awardedIds.add(bgWinner.id);
+        prizeByGolferId.set(bgWinner.id, {
+          code: "BEST_GROSS",
+          label: "🏆 BEST GROSS",
+          tier: "grand",
+          isOfficial: Boolean(bgWinner.isFinished),
+          ...(manualBg
+            ? {
+                isManualOverride: true,
+                manualReason: manualBg.entry.reason,
+                manualUpdatedAt: manualBg.entry.updatedAt,
+                manualUpdatedBy: manualBg.entry.updatedBy
+              }
+            : {})
+        });
+      }
+    }
+
+    if (prizeConfig.enableBestNet) {
+      const manualBn = validManualByCode.get("BEST_NET");
+      const bnWinner = manualBn
+        ? manualBn.golfer
+        : netRanked.find(
+            (g) =>
+              g.played > 0 &&
+              !awardedIds.has(g.id) &&
+              !reservedManualGolferIds.has(g.id) &&
+              canGolferWinPrize(g, { type: "best_net" }, guestConfig)
+          );
+      if (bnWinner) {
+        awardedIds.add(bnWinner.id);
+        prizeByGolferId.set(bnWinner.id, {
+          code: "BEST_NET",
+          label: formatType === "stroke_stableford" ? "👑 BEST POINTS" : "👑 BEST NET",
+          tier: "grand_net",
+          isOfficial: Boolean(bnWinner.isFinished),
+          ...(manualBn
+            ? {
+                isManualOverride: true,
+                manualReason: manualBn.entry.reason,
+                manualUpdatedAt: manualBn.entry.updatedAt,
+                manualUpdatedBy: manualBn.entry.updatedBy
+              }
+            : {})
+        });
+      }
+    }
+
     divisions.forEach((div) => {
       const rankedInDiv = divisionLeaderboards[div.id] || [];
       const divUpper = String(div.name || "").trim().toUpperCase();
       const divBadgeTitle = divUpper.startsWith("BẢNG") ? divUpper : `BẢNG ${divUpper}`;
       for (const tpl of rankTemplates) {
-        const winner = rankedInDiv.find(
-          (candidate) =>
-            candidate.played > 0 &&
-            !awardedIds.has(candidate.id) &&
-            canGolferWinPrize(candidate, { type: "division", slot: tpl.idx, divisionId: div.id }, guestConfig)
-        );
+        const prizeCode = `DIV_${div.id}_${tpl.idx}`;
+        const manualDiv = validManualByCode.get(prizeCode);
+        const winner = manualDiv
+          ? manualDiv.golfer
+          : rankedInDiv.find(
+              (candidate) =>
+                candidate.played > 0 &&
+                !awardedIds.has(candidate.id) &&
+                !reservedManualGolferIds.has(candidate.id) &&
+                canGolferWinPrize(candidate, { type: "division", slot: tpl.idx, divisionId: div.id }, guestConfig)
+            );
         if (!winner) continue;
         awardedIds.add(winner.id);
         prizeByGolferId.set(winner.id, {
-          code: `DIV_${div.id}_${tpl.idx}`,
+          code: prizeCode,
           label: `${tpl.icon} ${tpl.prefix} ${divBadgeTitle}`,
           tier: tpl.tier,
           divisionId: div.id,
-          isOfficial: winner.isFinished
+          isOfficial: Boolean(winner.isFinished),
+          ...(manualDiv
+            ? {
+                isManualOverride: true,
+                manualReason: manualDiv.entry.reason,
+                manualUpdatedAt: manualDiv.entry.updatedAt,
+                manualUpdatedBy: manualDiv.entry.updatedBy
+              }
+            : {})
         });
       }
     });
@@ -190,6 +258,7 @@ export const strokePrizeMixin = {
       divisionLeaderboards: finalDivisionLeaderboards,
       excludedGolfers,
       prizeByGolferId,
+      manualPrizes,
       teamCompetition
     };
   }

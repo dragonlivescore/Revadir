@@ -2,9 +2,73 @@
  * So sánh đồng điểm Countback (`9_6_3_1` / `18_to_1`) & Xếp hạng Golfer.
  */
 
+import {
+  getCourseData,
+  getCourseHoleNumbersWithPrimaryNine,
+  getSharedNineCode
+} from "../../config/courses.js";
 import { resolvePreferLowerHdcOnTie } from "./config.js";
 
 export const strokeCountbackMixin = {
+  /**
+   * Xác định thứ tự hố Countback cho cặp 2 golfer `(a, b)`:
+   * - Nếu chơi KHÁC cụm sân và có đường 9 hố trùng nhau (VD: CA & BC → đường C, AB & BC → đường B, AB & CA → đường A):
+   *   mặc định đặt đường 9 hố trùng nhau làm đường xét Countback chính (vị trí 9..17).
+   * - Nếu chơi CÙNG cụm sân: dùng đường Countback theo cấu hình giải (`course_card` = 9 hố sau, `front_nine` = 9 hố đầu, `playing_order` = hố cuối thực tế).
+   */
+  resolvePairCountbackContext(a, b, settings = {}) {
+    const comboA = a?.courseCombo || null;
+    const comboB = b?.courseCombo || null;
+    const sharedNineCode =
+      comboA && comboB && comboA !== comboB ? getSharedNineCode(comboA, comboB) : null;
+
+    if (sharedNineCode) {
+      return {
+        mode: "shared_nine",
+        sharedNineCode,
+        primaryNineCode: sharedNineCode,
+        orderA: getCourseHoleNumbersWithPrimaryNine(comboA, sharedNineCode),
+        orderB: getCourseHoleNumbersWithPrimaryNine(comboB, sharedNineCode)
+      };
+    }
+
+    const configuredMode =
+      settings?.countbackShotgunMode === "playing_order"
+        ? "playing_order"
+        : settings?.countbackShotgunMode === "front_nine"
+          ? "front_nine"
+          : "course_card";
+
+    const fallbackOrder = (comboId) => {
+      if (!comboId) return [];
+      const course = getCourseData(comboId);
+      return configuredMode === "front_nine"
+        ? getCourseHoleNumbersWithPrimaryNine(comboId, course.frontNine.code)
+        : course.holeNumbers;
+    };
+
+    const orderA = Array.isArray(a?.countbackOrder) && a.countbackOrder.length > 0
+      ? a.countbackOrder
+      : fallbackOrder(comboA);
+    const orderB = Array.isArray(b?.countbackOrder) && b.countbackOrder.length > 0
+      ? b.countbackOrder
+      : fallbackOrder(comboB);
+
+    const sameCombo = Boolean(comboA && comboB && comboA === comboB);
+    let primaryNineCode = null;
+    if (sameCombo && configuredMode !== "playing_order") {
+      const course = getCourseData(comboA);
+      primaryNineCode = configuredMode === "front_nine" ? course.frontNine.code : course.backNine.code;
+    }
+
+    return {
+      mode: configuredMode,
+      sharedNineCode: null,
+      primaryNineCode,
+      orderA,
+      orderB
+    };
+  },
   /**
    * Tính điểm thành phần trên một lát cắt hố (9, 6, 3, 1) chuẩn hóa theo độ lệch Par (`to-Par`):
    * - Mặc định Countback theo Gross thực tế (`sumRawGross - sumPar`) cho cả Gross, Net & System 36.
@@ -38,8 +102,7 @@ export const strokeCountbackMixin = {
   compareByCountback(a, b, rankingMode, settings) {
     const formatType = settings.formatType || "stroke_net";
     const rule = settings.countbackRule || "9_6_3_1";
-    const orderA = a.countbackOrder;
-    const orderB = b.countbackOrder;
+    const { orderA, orderB } = this.resolvePairCountbackContext(a, b, settings);
 
     if (rule === "9_6_3_1") {
       const slices = [

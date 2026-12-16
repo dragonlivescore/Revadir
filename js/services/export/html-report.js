@@ -35,6 +35,14 @@ const COLOR_TIE_FG = "#334155";
 
 const MONTH_ABBR_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+function sanitizeTsvCell(val) {
+  return String(val == null ? "" : val).replace(/[\t\r\n]+/g, " ").trim();
+}
+
+function pushTsvRow(tsvLines, cols) {
+  tsvLines.push(cols.map(sanitizeTsvCell).join("\t"));
+}
+
 const I18N = {
   vi: {
     systemTitle: "Dragon Golf Links — Bảng Kết Quả Giải Đấu",
@@ -93,6 +101,7 @@ const I18N = {
       bestPoints: "Best Points",
       divSlots: ["Giải Nhất", "Giải Nhì", "Giải Ba"],
       teamSlots: ["Vô Địch Đồng Đội", "Giải Nhì Đồng Đội", "Giải Ba Đồng Đội"],
+      manualReasonTag: (reason) => `Lý do BTC: ${reason}`,
       netCutTag: (cutVal) => `Cắt âm ${cutVal}`,
       obTag: "OB (Loại)",
       notStarted: "Chưa xuất phát",
@@ -100,9 +109,13 @@ const I18N = {
     },
     excludedHeader: "Các golfer sau bị loại (OB) và không đưa vào bảng xếp hạng:",
     tieNote9631:
-      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback '9-6-3-1' (tổng điểm Net 9 hố sau, 6 hố cuối, 3 hố cuối và hố cuối cùng). Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
+      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback '9-6-3-1' (9 hố đường sau, 6 hố cuối, 3 hố cuối và hố cuối cùng). Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
+    tieNote9631Front:
+      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback '9-6-3-1' theo 9 hố đường đầu (9 hố đường đầu, 6 hố cuối đường đầu, 3 hố cuối đường đầu và hố cuối đường đầu). Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
     tieNote18to1:
-      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback từng hố ngược từ Hố 18 về Hố 1 theo cụm sân. Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
+      "Các trường hợp đồng điểm được phân hạng bằng phương pháp Countback từng hố ngược từ Hố 18 về Hố 1 theo đường xét Countback. Nếu áp dụng ưu tiên HDC thấp hơn, người có HDC thấp hơn được xếp trên trước khi xét Countback.",
+    tieNoteMultiComboSuffix:
+      " Với giải nhiều cụm sân: 2 golfer cùng cụm xét theo đường đã chọn; khác cụm tự động xét đường 9 hố trùng nhau (VD: CA & BC → đường C).",
     tieNoteGross:
       "Giải Best Gross xét tổng gậy Gross thực tế thấp nhất (không áp dụng Handicap, đồng điểm xét Countback trực tiếp).",
     emptyRows: "Chưa có dữ liệu golfer phù hợp với tiêu chí đã chọn.",
@@ -172,6 +185,7 @@ const I18N = {
       bestPoints: "Best Points",
       divSlots: ["1st Place", "2nd Place", "3rd Place"],
       teamSlots: ["Team Champion", "2nd Place Team", "3rd Place Team"],
+      manualReasonTag: (reason) => `Committee decision: ${reason}`,
       netCutTag: (cutVal) => `Net Cut ${cutVal}`,
       obTag: "DQ / OB",
       notStarted: "Not Started",
@@ -179,9 +193,13 @@ const I18N = {
     },
     excludedHeader: "The following golfers were disqualified / excluded from the results:",
     tieNote9631:
-      "Ties have been broken using the 'Last 9631' method by examining the accumulated scores over the final 9 holes, final 6 holes, final 3 holes and the final 1 hole. Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
+      "Ties have been broken using the 'Last 9631' method by examining the accumulated scores over the back 9 holes, final 6 holes, final 3 holes and the final 1 hole. Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
+    tieNote9631Front:
+      "Ties have been broken using the 'Last 9631' method over the front 9 holes (front 9 holes, last 6 holes, last 3 holes and last 1 hole of the front nine). Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
     tieNote18to1:
-      "Ties have been broken using hole-by-hole countback backward from hole 18 to hole 1 of the course card. Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
+      "Ties have been broken using hole-by-hole countback backward from hole 18 to hole 1 of the countback order. Where lower handicap priority is enabled, lower Handicap Index ranks ahead prior to countback.",
+    tieNoteMultiComboSuffix:
+      " For multi-course tournaments: tied golfers on the same course combo follow the configured 9-hole route; golfers on different combos are compared on their shared 9-hole loop (e.g., CA & BC → Course C).",
     tieNoteGross:
       "Best Gross is awarded based on lowest total gross strokes without handicap allowance; ties are broken by countback.",
     emptyRows: "No golfers match the selected category.",
@@ -260,6 +278,10 @@ function formatPrizeAnnotation(golfer, lang = "vi", divisions = [], formatType =
     const divLabel = formatDivisionLabel(divObj, lang);
     const slotLabel = t.awards.divSlots[slotNum - 1] || `#${slotNum}`;
     parts.push(`${slotLabel} (${divLabel})`);
+  }
+
+  if (golfer?.prizeBadge?.isManualOverride && golfer.prizeBadge.manualReason) {
+    parts.push(t.awards.manualReasonTag(golfer.prizeBadge.manualReason));
   }
 
   if (golfer?.isNetCut) {
@@ -450,21 +472,19 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
     const awardColor = prizeInfo.isGrand ? COLOR_GRAND_FG : prizeInfo.hasPrize ? COLOR_PRIZE_FG : "#475569";
     const awardWeight = prizeInfo.hasPrize ? "font-weight:700;" : "font-weight:400;";
 
-    tsvLines.push(
-      [
-        rankDisp,
-        g.name,
-        ...(showClub ? [g.club || ""] : []),
-        ...(showDivisionCol ? [g.divisionName || ""] : []),
-        grossText,
-        hcpIdxText,
-        courseHcpText,
-        allowText,
-        netHcpText,
-        netOrPtsText,
-        prizeInfo.text
-      ].join("\t")
-    );
+    pushTsvRow(tsvLines, [
+      rankDisp,
+      g.name,
+      ...(showClub ? [g.club || ""] : []),
+      ...(showDivisionCol ? [g.divisionName || ""] : []),
+      grossText,
+      hcpIdxText,
+      courseHcpText,
+      allowText,
+      netHcpText,
+      netOrPtsText,
+      prizeInfo.text
+    ]);
 
     bodyRowsHtml.push(`
       <tr>
@@ -554,7 +574,7 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
         return dr.isAllCountedFinished ? String(dr.totalOfficialNet) : `${dr.totalNetToParText}`;
       });
 
-      tsvLines.push([team.rankLabel || "-", team.clubName, ...divCells, netText, hdcText, awardText].join("\t"));
+      pushTsvRow(tsvLines, [team.rankLabel || "-", team.clubName, ...divCells, netText, hdcText, awardText]);
 
       return `
         <tr>
@@ -658,18 +678,16 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
           }
 
           const tdBase = `padding:5px 8px;border-bottom:1px solid ${COLOR_BORDER};font-size:12.5px;background-color:${rowBg};color:#111827;`;
-          tsvLines.push(
-            [
-              m.matchCode || `#${m.matchNumber}`,
-              m.format || "SM",
-              teamAText,
-              teamBText,
-              upLabel,
-              s.thruLabel || "-",
-              resultText,
-              ptsText
-            ].join("\t")
-          );
+          pushTsvRow(tsvLines, [
+            m.matchCode || `#${m.matchNumber}`,
+            m.format || "SM",
+            teamAText,
+            teamBText,
+            upLabel,
+            s.thruLabel || "-",
+            resultText,
+            ptsText
+          ]);
 
           return `
             <tr>
@@ -879,7 +897,11 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
     let tieExplain = "";
     if (criteria === "best_gross") tieExplain = t.tieNoteGross;
     else if (settings.countbackRule === "18_to_1") tieExplain = t.tieNote18to1;
+    else if (settings.countbackShotgunMode === "front_nine") tieExplain = t.tieNote9631Front;
     else tieExplain = t.tieNote9631;
+    if (usedCombos.length > 1) {
+      tieExplain += t.tieNoteMultiComboSuffix;
+    }
 
     bodyBlocks.push(`
       <div style="text-align:center;margin:14px auto 4px auto;max-width:680px;font-size:12px;line-height:1.45;color:#1e293b;font-family:'Times New Roman',Georgia,serif;">

@@ -347,7 +347,14 @@ export const strokeViewMixin = {
         }))
       ];
 
-      const cbShort = settings.countbackRule === "18_to_1" ? "Countback: 18→1" : "Countback: 9-6-3-1";
+      const cbNineTag =
+        settings.countbackShotgunMode === "front_nine"
+          ? " (9 hố đầu)"
+          : settings.countbackShotgunMode === "playing_order"
+            ? " (Hố cuối thực tế)"
+            : "";
+      const cbShort =
+        (settings.countbackRule === "18_to_1" ? "Countback: 18→1" : "Countback: 9-6-3-1") + cbNineTag;
       const resultStatus = normalizeResultStatus(settings.resultStatus, "LIVE");
       const resultStatusBadgeHtml =
         resultStatus !== "LIVE"

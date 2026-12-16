@@ -836,6 +836,7 @@ export const DataService = {
     settingsHash = _mixHashStr(settingsHash, s.teamALogoUrl || "");
     settingsHash = _mixHashStr(settingsHash, s.teamBLogoUrl || "");
     settingsHash = _mixHashStr(settingsHash, s.countbackRule || "");
+    settingsHash = _mixHashStr(settingsHash, s.countbackShotgunMode || "");
     settingsHash = _mixHashStr(settingsHash, s.subtitle || "");
     settingsHash = _mixHashStr(settingsHash, s.startDate || "");
     settingsHash = _mixHashStr(settingsHash, s.endDate || "");
@@ -856,6 +857,7 @@ export const DataService = {
           s.divisions ?? null,
           s.prizeConfig ?? null,
           s.guestConfig ?? null,
+          s.manualPrizes ?? null,
           s.teamCompetition ?? null,
           s.clubs ?? null,
           s.tournamentLogoUrls ?? null

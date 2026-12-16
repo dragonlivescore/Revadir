@@ -302,6 +302,7 @@ export const navigationMixin = {
     this.state.preflightLoading = false;
     this.state.officialExportOptions = null;
     this.state.officialExportProgress = null;
+    this.state.htmlExportOptions = null;
     this.state.lastDryRunParity = null;
     this._initializedDefaultDayTab = false;
     if (typeof document !== "undefined") {
@@ -441,6 +442,7 @@ export const navigationMixin = {
     this.closeAuditModal?.();
     this.closePreflightModal?.();
     this.closeOfficialExportModal?.();
+    this.closeHtmlExportModal?.();
     DataService.disconnectTournament();
 
     this.state.currentSlug = "";
@@ -474,6 +476,7 @@ export const navigationMixin = {
     this.state.preflightLoading = false;
     this.state.officialExportOptions = null;
     this.state.officialExportProgress = null;
+    this.state.htmlExportOptions = null;
     this.state.lastDryRunParity = null;
     this._initializedDefaultDayTab = false;
     this._pendingUrlPin = null;

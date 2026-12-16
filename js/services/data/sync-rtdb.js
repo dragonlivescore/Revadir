@@ -667,7 +667,13 @@ export const syncRtdbMixin = {
     const base = this._serverConfirmedData || this._currentData || this.loadLocal();
     if (!base) return;
 
-    const normalized = this.patchTournamentSettings(base, rawSettings);
+    // Firebase RTDB lược bỏ các key null khỏi snapshot; khi `manualPrizes` bị xóa hết trên server
+    // thì field này không có trong `rawSettings`, nên cần ép `{}` để xóa sạch bản ghi cũ ở local.
+    const settingsPatch = Object.prototype.hasOwnProperty.call(rawSettings, "manualPrizes")
+      ? rawSettings
+      : { ...rawSettings, manualPrizes: {} };
+
+    const normalized = this.patchTournamentSettings(base, settingsPatch);
     this._serverConfirmedData = normalized;
     this._checkEmbeddedEngineHint(normalized.settings);
     const withQueue = this._applyOfflineQueueOverlay(

@@ -135,6 +135,8 @@ export default defineConfig(({ mode }) => ({
           if (
             normalized.includes("/js/app/admin") ||
             normalized.includes("/js/app/backup-tools.js") ||
+            normalized.includes("/js/app/dashboard-actions.js") ||
+            normalized.includes("/js/app/branding-helpers.js") ||
             normalized.includes("/js/services/preflight-service.js") ||
             normalized.includes("/js/services/ops-monitor.js")
           ) {

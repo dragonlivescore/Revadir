@@ -153,17 +153,26 @@ function getFormatLabel(formatType) {
   return found ? found.label : "Đấu Gậy (Stroke Play)";
 }
 
-function sumRawStrokesOnSlice(golferEval, holeNumsSlice) {
-  let sum = 0;
+function sumSliceStats(golferEval, holeNumsSlice) {
+  let sumStrokes = 0;
+  let sumPar = 0;
   let count = 0;
   for (const hNum of holeNumsSlice) {
     const d = golferEval?.holeDetails?.[hNum];
     if (d && d.rawGross !== null && d.rawGross !== undefined) {
-      sum += Number(d.rawGross) || 0;
+      sumStrokes += Number(d.rawGross) || 0;
+      sumPar += Number(d.par) || 0;
       count++;
     }
   }
-  return count > 0 ? sum : null;
+  return count > 0 ? { strokes: sumStrokes, par: sumPar } : null;
+}
+
+function formatManualPrizeNote(reason) {
+  const clean = String(reason == null ? "" : reason).trim();
+  if (!clean) return "";
+  if (/^\(BTC xác nhận:/i.test(clean)) return clean;
+  return `(BTC xác nhận: ${clean})`;
 }
 
 /**
@@ -200,9 +209,11 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
   }
 
   const rule = settings.countbackRule || "9_6_3_1";
-  const orderA = Array.isArray(winner.countbackOrder) ? winner.countbackOrder : [];
-  const orderB = Array.isArray(runnerUp.countbackOrder) ? runnerUp.countbackOrder : [];
+  const cbCtx = StrokePlayEngine.resolvePairCountbackContext(winner, runnerUp, settings);
+  const orderA = Array.isArray(cbCtx.orderA) ? cbCtx.orderA : [];
+  const orderB = Array.isArray(cbCtx.orderB) ? cbCtx.orderB : [];
   const sameCombo = winner.courseCombo && winner.courseCombo === runnerUp.courseCombo;
+  const canShowRawStrokes = sameCombo || cbCtx.mode === "shared_nine";
 
   const inspectSlice = (startIdx, endIdx, label) => {
     const sliceA = orderA.slice(startIdx, endIdx);
@@ -212,23 +223,38 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     if (Math.abs(valA - valB) <= 1e-6) return "";
 
     const isGrossCountback = !isStablefordRank;
-    if (isGrossCountback && sameCombo) {
-      const strokesA = sumRawStrokesOnSlice(winner, sliceA);
-      const strokesB = sumRawStrokesOnSlice(runnerUp, sliceB);
-      if (strokesA !== null && strokesB !== null) {
-        return `(thắng countback ${label} bằng ${strokesA} gậy so với ${strokesB} gậy của ${runnerName})`;
+    if (isGrossCountback && canShowRawStrokes) {
+      const statsA = sumSliceStats(winner, sliceA);
+      const statsB = sumSliceStats(runnerUp, sliceB);
+      if (statsA && statsB && statsA.par === statsB.par) {
+        return `(thắng countback ${label} bằng ${statsA.strokes} gậy so với ${statsB.strokes} gậy của ${runnerName})`;
       }
     }
     return `(thắng countback ${label} trước ${runnerName})`;
   };
 
   if (rule === "9_6_3_1") {
-    const slices = [
-      [9, 18, "9 hố sau"],
-      [12, 18, "6 hố cuối"],
-      [15, 18, "3 hố cuối"],
-      [17, 18, "hố cuối"]
-    ];
+    const slices =
+      cbCtx.mode === "shared_nine" && cbCtx.sharedNineCode
+        ? [
+            [9, 18, `9 hố đường ${cbCtx.sharedNineCode}`],
+            [12, 18, `6 hố cuối đường ${cbCtx.sharedNineCode}`],
+            [15, 18, `3 hố cuối đường ${cbCtx.sharedNineCode}`],
+            [17, 18, `hố cuối đường ${cbCtx.sharedNineCode}`]
+          ]
+        : cbCtx.mode === "front_nine"
+          ? [
+              [9, 18, "9 hố đường đầu"],
+              [12, 18, "6 hố cuối đường đầu"],
+              [15, 18, "3 hố cuối đường đầu"],
+              [17, 18, "hố cuối đường đầu"]
+            ]
+          : [
+              [9, 18, "9 hố sau"],
+              [12, 18, "6 hố cuối"],
+              [15, 18, "3 hố cuối"],
+              [17, 18, "hố cuối"]
+            ];
     for (const [sIdx, eIdx, label] of slices) {
       const txt = inspectSlice(sIdx, eIdx, label);
       if (txt) return txt;
@@ -241,7 +267,7 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     const valA = StrokePlayEngine._getCountbackSliceMetric(winner, [hA], rankingMode, formatType);
     const valB = StrokePlayEngine._getCountbackSliceMetric(runnerUp, [hB], rankingMode, formatType);
     if (Math.abs(valA - valB) > 1e-6) {
-      const holeLabel = sameCombo && hA ? `hố #${hA}` : `lượt ${idx + 1}`;
+      const holeLabel = hA && hA === hB ? `hố #${hA}` : `lượt ${idx + 1}`;
       return `(thắng countback ${holeLabel} trước ${runnerName})`;
     }
   }
@@ -355,7 +381,9 @@ function projectGolferPublicRow(g, { useRawNet = false } = {}) {
     outRawGross: g.outStats?.rawGross ?? null,
     inRawGross: g.inStats?.rawGross ?? null,
     prizeCode: g.prizeBadge?.code || "",
-    prizeLabel: g.prizeBadge?.label || ""
+    prizeLabel: g.prizeBadge?.label || "",
+    isManualPrize: Boolean(g.prizeBadge?.isManualOverride),
+    manualPrizeReason: String(g.prizeBadge?.manualReason || "")
   };
 }
 
@@ -389,11 +417,17 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
                 canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
             ) || null
         : null;
+    const manualBgNote =
+      winner?.prizeBadge?.isManualOverride && winner.prizeBadge.manualReason
+        ? formatManualPrizeNote(winner.prizeBadge.manualReason)
+        : "";
     grandPrizes.push({
       prizeCode: "BEST_GROSS",
       awardLabel: "BEST GROSS",
       golferName: winner ? winner.name : "Chưa có dữ liệu",
-      tieBreakNote: winner ? buildTieBreakExplanation(winner, runnerUp, "gross", settings) : "",
+      tieBreakNote: manualBgNote || (winner ? buildTieBreakExplanation(winner, runnerUp, "gross", settings) : ""),
+      isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
+      manualReason: String(winner?.prizeBadge?.manualReason || ""),
       grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
       hdcText: "",
       netText: ""
@@ -416,11 +450,17 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
             ) || null
         : null;
     const bestNetVal = winner ? (winner.rawNet ?? winner.officialNet) : null;
+    const manualBnNote =
+      winner?.prizeBadge?.isManualOverride && winner.prizeBadge.manualReason
+        ? formatManualPrizeNote(winner.prizeBadge.manualReason)
+        : "";
     grandPrizes.push({
       prizeCode: "BEST_NET",
       awardLabel: formatType === "stroke_stableford" ? "BEST POINTS" : "BEST NET",
       golferName: winner ? winner.name : "Chưa có dữ liệu",
-      tieBreakNote: winner ? buildTieBreakExplanation(winner, runnerUp, bestNetModeKey, settings) : "",
+      tieBreakNote: manualBnNote || (winner ? buildTieBreakExplanation(winner, runnerUp, bestNetModeKey, settings) : ""),
+      isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
+      manualReason: String(winner?.prizeBadge?.manualReason || ""),
       grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
       hdcText: winner ? String(winner.effectiveHdc ?? "") : "",
       netText:
@@ -464,14 +504,19 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
                   canGolferWinPrize(g, { type: "division", slot: slotNum, divisionId: div.id }, guestConfig)
               ) || null
           : null;
-      const tieBreakNote = winner
-        ? buildTieBreakExplanation(winner, nextSameDiv, netModeKey, settings)
-        : "";
+      const manualDivNote =
+        winner?.prizeBadge?.isManualOverride && winner.prizeBadge.manualReason
+          ? formatManualPrizeNote(winner.prizeBadge.manualReason)
+          : "";
+      const tieBreakNote =
+        manualDivNote || (winner ? buildTieBreakExplanation(winner, nextSameDiv, netModeKey, settings) : "");
       return {
         prizeCode,
         awardLabel,
         golferName: winner ? winner.name : "Chưa có dữ liệu",
         tieBreakNote,
+        isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
+        manualReason: String(winner?.prizeBadge?.manualReason || ""),
         grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
         hdcText: winner ? String(winner.effectiveHdc ?? "") : "-",
         netText: winner
