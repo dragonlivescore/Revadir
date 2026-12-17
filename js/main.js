@@ -44,7 +44,16 @@ const PIN_EYE_SLASH_SVG = `
 function bindLazyMethodStubs(target, methodNames, loaderFn) {
   methodNames.forEach((name) => {
     const stub = async function (...args) {
-      await loaderFn(this);
+      try {
+        await loaderFn(this);
+      } catch (_err) {
+        const inputTarget = args[0]?.target;
+        if (inputTarget && inputTarget.type === "file") {
+          inputTarget.value = "";
+        }
+        this.showToast?.("⚠️ Lỗi nạp module chức năng. Kiểm tra kết nối mạng!");
+        return undefined;
+      }
       const impl = this[name];
       if (typeof impl === "function" && impl !== stub) {
         return impl.apply(this, args);
@@ -538,6 +547,24 @@ App.triggerSmartRosterUpload = function () {
   if (typeof document === "undefined") return;
   const input = document.getElementById("smart-golfer-roster-upload");
   if (input) input.click();
+};
+
+App.handleSmartRosterDragOver = function (event) {
+  event?.preventDefault?.();
+  event?.currentTarget?.classList?.add("ring-2", "ring-indigo-300");
+};
+
+App.handleSmartRosterDragLeave = function (event) {
+  event?.currentTarget?.classList?.remove("ring-2", "ring-indigo-300");
+};
+
+App.handleSmartRosterDrop = function (event) {
+  event?.preventDefault?.();
+  event?.currentTarget?.classList?.remove("ring-2", "ring-indigo-300");
+  const file = event?.dataTransfer?.files && event.dataTransfer.files[0];
+  if (file) {
+    this.handleSmartRosterUpload({ target: { files: [file], value: "" } });
+  }
 };
 
 bindLazyMethodStubs(

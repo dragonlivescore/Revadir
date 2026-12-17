@@ -173,6 +173,7 @@ export const navigationMixin = {
     this.closeHtmlExportModal?.();
     this.closeSwapGolfersModal?.();
     this.closeBannerDesignerModal?.();
+    this.closeSmartRosterUploadModal?.({ force: true });
 
     if (this.state.scoreEntry) {
       this.state.scoreEntry.open = false;
@@ -1195,6 +1196,14 @@ export const navigationMixin = {
     }
     if (viewName !== "admin" && this.state.swapGolfersModal?.open) {
       this.closeSwapGolfersModal?.();
+    }
+    if (
+      viewName !== "admin" &&
+      (this.state.smartRosterUpload ||
+        (typeof document !== "undefined" &&
+          !document.getElementById("modal-smart-roster-upload")?.classList.contains("hidden")))
+    ) {
+      this.closeSmartRosterUploadModal?.({ force: true });
     }
     if (viewName !== "leaderboard") {
       this.state.highlightedGolferId = "";

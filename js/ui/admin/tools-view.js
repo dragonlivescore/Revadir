@@ -312,6 +312,7 @@ export const adminToolsMixin = {
   },
 
   renderExcelImportPreview(app) {
+    if (app?._suppressExcelImportPreview) return;
     const box = document.getElementById("excel-import-preview");
     const pending = app.state.pendingExcelImport;
     if (!box) return;

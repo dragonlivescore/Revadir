@@ -149,7 +149,7 @@ export function detectCsvDelimiter(sampleText) {
   const firstLines = String(sampleText || "")
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0)
-    .slice(0, 4);
+    .slice(0, 15);
   if (firstLines.length === 0) return ",";
   const countOutsideQuotes = (line, ch) => {
     let c = 0;
@@ -160,13 +160,31 @@ export function detectCsvDelimiter(sampleText) {
     }
     return c;
   };
-  const headerLine = firstLines[0];
-  const commas = countOutsideQuotes(headerLine, ",");
-  const semis = countOutsideQuotes(headerLine, ";");
-  const tabs = countOutsideQuotes(headerLine, "\t");
-  if (tabs > commas && tabs >= semis) return "\t";
-  if (semis > commas) return ";";
-  return ",";
+  let bestDelim = ",";
+  let bestScore = -1;
+  for (const delim of [",", ";", "\t"]) {
+    let linesWithDelim = 0;
+    let totalCount = 0;
+    const freqMap = new Map();
+    for (const line of firstLines) {
+      const cnt = countOutsideQuotes(line, delim);
+      if (cnt >= 1) {
+        linesWithDelim++;
+        totalCount += cnt;
+        freqMap.set(cnt, (freqMap.get(cnt) || 0) + 1);
+      }
+    }
+    let maxModeFreq = 0;
+    for (const f of freqMap.values()) {
+      if (f > maxModeFreq) maxModeFreq = f;
+    }
+    const score = linesWithDelim * 4 + totalCount + (maxModeFreq >= 2 ? maxModeFreq * 6 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestDelim = delim;
+    }
+  }
+  return bestDelim;
 }
 
 export function parseCsvText(text) {

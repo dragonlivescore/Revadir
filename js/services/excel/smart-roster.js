@@ -20,6 +20,7 @@ import {
   MAX_UPLOAD_ROWS,
   ensureSheetJsLoaded,
   normalizeHeaderText,
+  normalizeTeeTimeCell,
   parseCsvText
 } from "./schema.js";
 
@@ -45,7 +46,7 @@ export const SMART_ROSTER_FIELDS = Object.freeze([
 
 const SMART_FIELD_KEYS = SMART_ROSTER_FIELDS.map((f) => f.key);
 const GROUP_LEVEL_FIELDS = ["flight", "startHole", "tee", "course", "pin"];
-const IGNORED_SHEET_KEYS = ["huong dan", "tong hop", "dgl manifest", "manifest", "instruction", "readme"];
+const IGNORED_SHEET_KEYS = ["huong dan", "dgl manifest", "manifest", "instruction", "readme"];
 const MAX_MERGE_AREA = 5000;
 
 /**
@@ -59,42 +60,62 @@ const FIELD_RULES = {
     exclude: []
   },
   name: {
-    exact: [
+    priorityExact: [
       "ho va ten",
       "ho ten",
-      "ten golfer",
-      "ten khach",
-      "ten khach hang",
-      "ten vdv",
-      "ten nguoi choi",
-      "player name",
-      "golfer name",
-      "full name",
-      "fullname",
-      "player",
-      "golfer",
-      "khach hang",
-      "vdv",
-      "name",
-      "ten",
       "ho va ten golfer",
       "ho va ten khach",
-      "ho va ten vdv"
-    ],
-    phrases: [
-      "ho va ten",
-      "ho ten",
+      "ho va ten vdv",
       "ten golfer",
-      "ten khach",
-      "ten vdv",
-      "ten nguoi choi",
-      "ten van dong vien",
+      "ten khach hang",
       "player name",
       "golfer name",
       "full name",
       "fullname"
     ],
-    exclude: ["ten doi", "ten clb", "ten giai", "ten san", "ten bang", "doi a", "doi b", "team a", "team b"]
+    priorityPhrases: [
+      "ho va ten",
+      "ho ten",
+      "ten golfer",
+      "ten vdv",
+      "ten nguoi choi",
+      "ten van dong vien",
+      "player name",
+      "golfer name",
+      "full name"
+    ],
+    exact: [
+      "ten khach",
+      "ten vdv",
+      "ten nguoi choi",
+      "player",
+      "golfer",
+      "khach hang",
+      "vdv",
+      "name",
+      "ten"
+    ],
+    phrases: [
+      "ten khach",
+      "fullname",
+      "khach hang ten",
+      "golfer ten"
+    ],
+    exclude: [
+      "ten doi",
+      "ten clb",
+      "ten giai",
+      "ten san",
+      "ten bang",
+      "ten khach san",
+      "khach san",
+      "caddie",
+      "caddy",
+      "doi a",
+      "doi b",
+      "team a",
+      "team b"
+    ]
   },
   vga: {
     exact: ["vga", "ma vga", "so vga", "vga id", "vga code", "vga no", "id vga", "ghin", "handicap id", "ma so vga"],
@@ -102,21 +123,21 @@ const FIELD_RULES = {
     exclude: []
   },
   hdc: {
-    exact: [
-      "hdc",
+    priorityExact: [
       "hdc san",
-      "handicap",
+      "handicap san",
       "course hdc",
       "course handicap",
       "chdc",
-      "hcp",
-      "hdc index",
-      "handicap index",
-      "index",
-      "diem chap",
-      "chap"
+      "playing hdc",
+      "playing handicap",
+      "hdc thi dau"
     ],
+    priorityPhrases: ["hdc san", "handicap san", "course hdc", "course handicap", "playing hdc", "playing handicap"],
+    exact: ["hdc", "handicap", "hcp", "diem chap", "chap"],
     phrases: ["hdc", "handicap", "hcp", "diem chap"],
+    fallbackExact: ["hdc index", "handicap index", "hcp index", "vga index", "chi so hdc"],
+    weakExact: ["index"],
     exclude: ["vga", "handicap id", "hdc a", "hdc b", "doi a", "doi b"]
   },
   flight: {
@@ -157,7 +178,6 @@ const FIELD_RULES = {
       "starting hole",
       "start",
       "tee hole",
-      "tee box",
       "ho bat dau",
       "ho so"
     ],
@@ -187,7 +207,7 @@ const FIELD_RULES = {
     exclude: ["ten san"]
   },
   division: {
-    exact: ["bang", "bang dau", "division", "div", "hang bang", "bang thi dau", "nhom bang", "hang"],
+    exact: ["bang", "bang dau", "division", "div", "hang bang", "bang thi dau", "nhom bang"],
     phrases: ["bang dau", "division", "bang thi dau"],
     exclude: ["dong doi", "bang dd", "team", "size"]
   },
@@ -217,18 +237,46 @@ const FIELD_RULES = {
 };
 
 const BLANK_TOKENS = new Set(["", "-", "--", "---", "nan", "none", "null", "undefined", "n/a", "na", "#n/a"]);
-const HDC_BLANK_TOKENS = new Set([...BLANK_TOKENS, "sys36", "s36", "system36", "system 36", "auto", "x"]);
-const FOOTER_PREFIXES = [
-  "tổng",
+const HDC_BLANK_TOKENS = new Set([
+  ...BLANK_TOKENS,
+  "–",
+  "—",
+  "sys36",
+  "sys 36",
+  "s36",
+  "system36",
+  "system 36",
+  "auto",
+  "x",
+  "chua co",
+  "khong co"
+]);
+const FOOTER_EXACT_TOKENS = new Set([
+  "tong",
+  "tong cong",
+  "tong so",
   "total",
-  "ghi chú",
-  "lưu ý",
-  "chú ý",
-  "ban tổ chức",
-  "người lập",
-  "note:",
-  "notes:"
+  "subtotal",
+  "sub total",
+  "ghi chu",
+  "luu y",
+  "chu y",
+  "ban to chuc",
+  "btc",
+  "nguoi lap",
+  "nguoi lap bieu",
+  "truong ban to chuc",
+  "note",
+  "notes"
+]);
+const FOOTER_PATTERNS = [
+  /^tong\s+(?:cong|so)\b/,
+  /^tong\s*(?:[:=\-–(]|\d+\b)/,
+  /^(?:sub\s*)?total\b/,
+  /^(?:ghi\s+chu|luu\s+y|chu\s+y|ban\s+to\s+chuc|nguoi\s+lap|truong\s+ban\s+to\s+chuc)\b/,
+  /^(?:btc|notes?)(?:\s*[:\-–]|$)/
 ];
+const STROKE_PARENT_CHILD_KEYS = new Set(["san", "index", "hdc", "hcp", "ho dem", "ten", "ho", "ma", "so"]);
 
 // ============================================================================
 // Chuẩn hóa chuỗi & tiện ích lưới
@@ -249,9 +297,21 @@ export function scoreFieldMatch(field, key) {
   const rule = FIELD_RULES[field];
   if (!rule || !key) return 0;
   if (rule.exclude.some((p) => containsPhrase(key, p))) return 0;
+  if (Array.isArray(rule.priorityExact) && rule.priorityExact.includes(key)) return 5;
+  if (Array.isArray(rule.priorityPhrases) && rule.priorityPhrases.some((p) => containsPhrase(key, p))) return 4;
   if (rule.exact.includes(key)) return 3;
-  if (rule.phrases.some((p) => containsPhrase(key, p))) return 2;
+  if (Array.isArray(rule.fallbackExact) && rule.fallbackExact.includes(key)) return 1.5;
+  if (Array.isArray(rule.weakExact) && rule.weakExact.includes(key)) return 1;
+  if (rule.phrases.some((p) => containsPhrase(key, p))) {
+    if (field === "hdc" && containsPhrase(key, "index")) return 1.5;
+    return 2.5;
+  }
   return 0;
+}
+
+function anyFieldMatches(key) {
+  if (!key) return false;
+  return Object.keys(FIELD_RULES).some((field) => scoreFieldMatch(field, key) > 0);
 }
 
 export function columnLetter(index) {
@@ -272,7 +332,7 @@ function cellText(grid, r, c) {
   if (!Array.isArray(row) || c < 0) return "";
   const v = row[c];
   if (v === null || v === undefined) return "";
-  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Date && !Number.isNaN(v.getTime())) return normalizeTeeTimeCell(v);
   return String(v).replace(/^'/, "").replace(/\s+/g, " ").trim();
 }
 
@@ -326,12 +386,12 @@ export function parseSmartStartHole(rawValue) {
   const label = String(rawValue == null ? "" : rawValue).trim();
   if (!label) return null;
   let s = normalizeHeaderText(label)
-    .replace(/^(ho xuat phat|hole|ho|tee|start)\s*/, "")
+    .replace(/^(?:ho xuat phat|ho so|hole no\.?|hole|ho|tee|start)\s*[:.#\-]*\s*/, "")
     .replace(/^#\s*/, "")
     .replace(/\s+/g, "");
   if (!s) return null;
 
-  const numeric = s.match(/^0*(\d{1,2})(?:\.0+)?([a-d])?$/);
+  const numeric = s.match(/^0*(\d{1,2})(?:\.0+)?(?:[\-/]?([a-d]))?$/);
   if (numeric) {
     const hole = parseInt(numeric[1], 10);
     if (hole >= 1 && hole <= 27) {
@@ -340,10 +400,10 @@ export function parseSmartStartHole(rawValue) {
     return null;
   }
 
-  const prefixed = s.match(/^([abc])-?([1-9])$/);
+  const prefixed = s.match(/^([abc])-?0*([1-9])(?:[\-/]?([a-d]))?$/);
   if (prefixed) {
     const offset = { a: 0, b: 9, c: 18 }[prefixed[1]];
-    return { hole: offset + parseInt(prefixed[2], 10), lane: "", label };
+    return { hole: offset + parseInt(prefixed[2], 10), lane: (prefixed[3] || "").toUpperCase(), label };
   }
   return null;
 }
@@ -380,8 +440,8 @@ function emptyMapping() {
   return m;
 }
 
-/** Ghép nhãn tiêu đề phẳng cho dòng `r` (kế thừa nhãn từ vùng merge dọc của header 2–3 dòng). */
-export function buildHeaderLabels(sheet, r) {
+/** Ghép nhãn tiêu đề phẳng cho dòng `r` (kế thừa nhãn merge dọc và nhãn cha merge ngang 2 dòng). */
+export function buildHeaderLabels(sheet, r, mode = "stroke") {
   const grid = sheet.rows || [];
   const mergeIndex = buildMergeIndex(sheet);
   const maxCols = getMaxCols(grid);
@@ -390,8 +450,27 @@ export function buildHeaderLabels(sheet, r) {
     let s = cellText(grid, r, c);
     if (!s) {
       const m = mergeIndex.get(`${r},${c}`);
-      if (m && m.s.r < r && m.e.r - m.s.r <= 2 && m.s.c === c) {
+      if (m && m.s.r < r && m.e.r >= r && m.e.r - m.s.r <= 2) {
         s = cellText(grid, m.s.r, m.s.c);
+      }
+    } else if (r > 0) {
+      const mParent = mergeIndex.get(`${r - 1},${c}`);
+      if (
+        mParent &&
+        mParent.e.c > mParent.s.c &&
+        mParent.e.c - mParent.s.c <= 4 &&
+        mParent.e.r === r - 1
+      ) {
+        const parent = cellText(grid, mParent.s.r, mParent.s.c);
+        if (parent && parent.length <= 30) {
+          const normParent = normalizeHeaderText(parent);
+          const normChild = normalizeHeaderText(s);
+          if (!normChild.includes(normParent)) {
+            if (mode === "match" || STROKE_PARENT_CHILD_KEYS.has(normalizeHeaderKey(s))) {
+              s = `${parent} ${s}`;
+            }
+          }
+        }
       }
     }
     labels.push(s);
@@ -406,20 +485,38 @@ export function detectColumnMapping(labels, grid, dataStartRow) {
   const used = new Set();
   const forced = {};
 
-  // Cột mơ hồ: "Họ"/"Hố" (cùng bỏ dấu thành "ho") và "Tee" chung chung → quyết định theo dữ liệu mẫu
+  // Cột mơ hồ: "Họ"/"Hố" (cùng bỏ dấu thành "ho") và "Tee" / "Tee Box" → phân biệt theo dấu & dữ liệu mẫu
   keys.forEach((k, c) => {
-    if (k === "ho") {
-      const samples = sampleColumn(grid, c, dataStartRow);
-      const holeLike = majority(samples, (v) => parseSmartStartHole(v) !== null);
-      if (keys[c + 1] === "ten" && !holeLike) {
+    const rawLower = String(labels[c] || "").normalize("NFC").trim().toLowerCase();
+    const hasHoAccentO = rawLower.includes("ố");
+    const hasHoAccentDot = rawLower.includes("ọ");
+    const isHoCol = k === "ho" || k === "ho dem" || k.endsWith(" ho") || k.endsWith(" ho dem");
+    const nextKey = keys[c + 1] || "";
+    const nextIsTen =
+      nextKey === "ten" ||
+      nextKey.endsWith(" ten") ||
+      ["ten khach", "ten golfer", "ten vdv"].includes(nextKey);
+    if (k === "ho" && hasHoAccentO) {
+      if (forced.startHole === undefined) forced.startHole = c;
+    } else if (k === "ho" && hasHoAccentDot) {
+      if (nextIsTen) {
         forced.namePrefix = c;
         forced.name = c + 1;
-      } else if (holeLike || samples.length === 0) {
-        if (forced.startHole === undefined) forced.startHole = c;
       } else {
         used.add(c);
       }
-    } else if (k === "tee") {
+    } else if (isHoCol) {
+      const samples = sampleColumn(grid, c, dataStartRow);
+      const holeLike = k === "ho" && majority(samples, (v) => parseSmartStartHole(v) !== null);
+      if (nextIsTen && !holeLike) {
+        forced.namePrefix = c;
+        forced.name = c + 1;
+      } else if (k === "ho" && (holeLike || samples.length === 0)) {
+        if (forced.startHole === undefined) forced.startHole = c;
+      } else if (k === "ho") {
+        used.add(c);
+      }
+    } else if (k === "tee" || k === "tee box") {
       const samples = sampleColumn(grid, c, dataStartRow);
       if (majority(samples, isTimeLikeValue)) {
         if (forced.tee === undefined) forced.tee = c;
@@ -456,7 +553,22 @@ export function detectColumnMapping(labels, grid, dataStartRow) {
   pick("teamDivision");
   pick("name");
   pick("vga", (c) => !majority(sampleColumn(grid, c, dataStartRow), isPhoneLikeValue));
-  pick("hdc");
+  pick("hdc", (c, k) => {
+    if (k !== "index") return true;
+    const samples = sampleColumn(grid, c, dataStartRow);
+    if (samples.length === 0) return false;
+    if (samples.length >= 3 && samples.every((v, idx) => Number(String(v).replace(",", ".")) === idx + 1)) {
+      return false;
+    }
+    const validHdcCount = samples.filter((v) => {
+      if (HDC_BLANK_TOKENS.has(String(v).trim().toLowerCase())) return true;
+      const normalized = normalizeSmartHdcCell(v);
+      if (!normalized) return true;
+      const num = Number(normalized);
+      return Number.isFinite(num) && num >= -10 && num <= 60;
+    }).length;
+    return (samples.length - validHdcCount) / samples.length < 0.4;
+  });
   pick("flight");
   pick("pin");
   pick("startHole");
@@ -467,9 +579,13 @@ export function detectColumnMapping(labels, grid, dataStartRow) {
   return mapping;
 }
 
-function scoreStrokeHeader(labels, mapping) {
+function scoreStrokeHeader(labels, mapping, grid, r) {
   if (mapping.name < 0) return 0;
   const keys = labels.map(normalizeHeaderKey);
+  const rawNameLabel = grid ? cellText(grid, r, mapping.name) : labels[mapping.name] || "";
+  if (rawNameLabel.endsWith(":") && (mapping.name + 1 >= keys.length || !anyFieldMatches(keys[mapping.name + 1]))) {
+    return 0;
+  }
   let score = 5;
   if (mapping.flight >= 0) score += 3;
   if (mapping.hdc >= 0) score += 3;
@@ -482,53 +598,183 @@ function scoreStrokeHeader(labels, mapping) {
   return score;
 }
 
-function findMatchTeamColumns(headers, settings = {}) {
-  const normTeamA = normalizeHeaderText(settings.teamAName || "");
-  const normTeamB = normalizeHeaderText(settings.teamBName || "");
-  const isHdc = (h) => h.startsWith("hdc") || h.includes("handicap");
-  const teamACol = headers.findIndex(
-    (h) =>
-      !isHdc(h) &&
-      (h.includes("golfer doi a") || h.includes("doi a") || h.includes("team a") || (normTeamA && h.includes(normTeamA)))
+export function detectMatchColumnMapping(labels, grid, dataStartRow, settings = {}) {
+  const keys = labels.map(normalizeHeaderKey);
+  const normTeamA = normalizeHeaderKey(settings.teamAName || "");
+  const normTeamB = normalizeHeaderKey(settings.teamBName || "");
+  const isHdcKey = (k) =>
+    k === "hdc" || k.startsWith("hdc ") || k.endsWith(" hdc") || k.includes("handicap") || k === "hcp" || k.startsWith("hcp ");
+  const used = new Set();
+  const pickCol = (predicate) => {
+    const idx = keys.findIndex((k, c) => k && !used.has(c) && predicate(k, c));
+    if (idx >= 0) used.add(idx);
+    return idx;
+  };
+
+  const teamACol = pickCol(
+    (k) =>
+      !isHdcKey(k) &&
+      (containsPhrase(k, "golfer doi a") ||
+        containsPhrase(k, "doi a") ||
+        containsPhrase(k, "team a") ||
+        (normTeamA && containsPhrase(k, normTeamA)))
   );
-  const teamBCol = headers.findIndex(
-    (h, idx) =>
-      idx !== teamACol &&
-      !isHdc(h) &&
-      (h.includes("golfer doi b") || h.includes("doi b") || h.includes("team b") || (normTeamB && h.includes(normTeamB)))
+  const teamBCol = pickCol(
+    (k) =>
+      !isHdcKey(k) &&
+      (containsPhrase(k, "golfer doi b") ||
+        containsPhrase(k, "doi b") ||
+        containsPhrase(k, "team b") ||
+        (normTeamB && containsPhrase(k, normTeamB)))
   );
-  const hdcACol = headers.findIndex((h) => h === "hdc a" || h.includes("hdc doi a"));
-  const hdcBCol = headers.findIndex((h) => h === "hdc b" || h.includes("hdc doi b"));
-  return { teamACol, teamBCol, hdcACol, hdcBCol };
+
+  let hdcACol = pickCol(
+    (k) =>
+      isHdcKey(k) &&
+      (k === "hdc a" ||
+        containsPhrase(k, "hdc doi a") ||
+        containsPhrase(k, "doi a hdc") ||
+        containsPhrase(k, "hdc team a") ||
+        containsPhrase(k, "team a hdc") ||
+        containsPhrase(k, "handicap a") ||
+        (normTeamA && containsPhrase(k, normTeamA)))
+  );
+  if (hdcACol < 0 && teamACol >= 0) {
+    for (const adj of [teamACol + 1, teamACol - 1]) {
+      const ak = keys[adj];
+      if (ak && !used.has(adj) && (ak === "hdc" || ak === "handicap" || ak === "hcp")) {
+        hdcACol = adj;
+        used.add(adj);
+        break;
+      }
+    }
+  }
+
+  let hdcBCol = pickCol(
+    (k) =>
+      isHdcKey(k) &&
+      (k === "hdc b" ||
+        containsPhrase(k, "hdc doi b") ||
+        containsPhrase(k, "doi b hdc") ||
+        containsPhrase(k, "hdc team b") ||
+        containsPhrase(k, "team b hdc") ||
+        containsPhrase(k, "handicap b") ||
+        (normTeamB && containsPhrase(k, normTeamB)))
+  );
+  if (hdcBCol < 0 && teamBCol >= 0) {
+    for (const adj of [teamBCol + 1, teamBCol - 1]) {
+      const ak = keys[adj];
+      if (ak && !used.has(adj) && (ak === "hdc" || ak === "handicap" || ak === "hcp")) {
+        hdcBCol = adj;
+        used.add(adj);
+        break;
+      }
+    }
+  }
+
+  let teeCol = -1;
+  let startCol = -1;
+  keys.forEach((k, c) => {
+    if (k !== "tee" || used.has(c)) return;
+    const samples = sampleColumn(grid, c, dataStartRow);
+    if (teeCol < 0 && majority(samples, isTimeLikeValue)) {
+      teeCol = c;
+      used.add(c);
+    } else if (startCol < 0 && majority(samples, (v) => parseSmartStartHole(v) !== null)) {
+      startCol = c;
+      used.add(c);
+    }
+  });
+
+  if (teeCol < 0) teeCol = pickCol((k) => scoreFieldMatch("tee", k) > 0);
+  if (startCol < 0) startCol = pickCol((k) => scoreFieldMatch("startHole", k) > 0);
+
+  const dayCol = pickCol((k) => k === "ngay" || k === "day" || containsPhrase(k, "ngay"));
+  const numCol = pickCol(
+    (k) =>
+      !containsPhrase(k, "ma tran") &&
+      (containsPhrase(k, "so tran") || k === "tran" || k === "match" || k === "match no" || k === "#")
+  );
+  const courseCol = pickCol((k) => scoreFieldMatch("course", k) > 0);
+  const fmtCol = pickCol(
+    (k) => containsPhrase(k, "the thuc") || containsPhrase(k, "format") || containsPhrase(k, "hinh thuc")
+  );
+  const pinCol = pickCol(
+    (k) => scoreFieldMatch("pin", k) > 0 || containsPhrase(k, "ma tran") || containsPhrase(k, "pin tran")
+  );
+  const upCol = pickCol(
+    (k) =>
+      !isHdcKey(k) &&
+      (containsPhrase(k, "up chap") || containsPhrase(k, "chap up") || k === "up" || k === "chap")
+  );
+
+  return { teamACol, teamBCol, hdcACol, hdcBCol, dayCol, numCol, courseCol, fmtCol, teeCol, startCol, pinCol, upCol };
 }
 
-/** Tìm dòng tiêu đề trong 35 dòng đầu của 1 sheet. */
+function hasChildHeaderMerge(sheet, parentRow, childRow) {
+  const grid = sheet.rows || [];
+  const childGridRow = Array.isArray(grid[childRow]) ? grid[childRow] : [];
+  return (sheet.merges || []).some((m) => {
+    if (!m || !m.s || !m.e) return false;
+    if (m.s.r <= parentRow && m.e.r >= childRow && m.e.r - m.s.r <= 2) return true;
+    if (m.s.r <= parentRow && m.e.r >= parentRow && m.e.c > m.s.c && m.e.c - m.s.c <= 5) {
+      for (let c = m.s.c; c <= m.e.c; c++) {
+        if (String(childGridRow[c] == null ? "" : childGridRow[c]).trim() !== "") return true;
+      }
+    }
+    return false;
+  });
+}
+
+/** Tìm dòng tiêu đề trong 35 dòng đầu của 1 sheet (quét hết để chọn điểm cao nhất). */
 export function detectSheetHeader(sheet, mode = "stroke", settings = {}) {
   const grid = sheet.rows || [];
   const limit = Math.min(SMART_HEADER_SCAN_ROWS, grid.length);
-  let fallback = null;
+  let best = null;
   for (let r = 0; r < limit; r++) {
-    const labels = buildHeaderLabels(sheet, r);
-    if (labels.filter(Boolean).length < 2) continue;
+    const labels = buildHeaderLabels(sheet, r, mode);
+    const nonEmptyCount = labels.filter(Boolean).length;
+    if (nonEmptyCount === 0) continue;
 
     if (mode === "match") {
-      const headers = labels.map(normalizeHeaderText);
-      const cols = findMatchTeamColumns(headers, settings);
+      if (nonEmptyCount < 2) continue;
+      const cols = detectMatchColumnMapping(labels, grid, r + 1, settings);
       if (cols.teamACol === -1 || cols.teamBCol === -1) continue;
       let score = 10;
-      if (headers.some((h) => h.includes("so tran"))) score += 2;
+      if (cols.numCol !== -1) score += 2;
+      if (cols.startCol !== -1) score += 1;
+      if (cols.dayCol !== -1) score += 1;
       if (cols.hdcACol !== -1) score += 1;
       if (cols.hdcBCol !== -1) score += 1;
-      return { headerRowIdx: r, score, mapping: emptyMapping() };
+      const shouldReplace =
+        !best ||
+        score > best.score ||
+        (r === best.headerRowIdx + 1 && score >= best.score && hasChildHeaderMerge(sheet, best.headerRowIdx, r));
+      if (shouldReplace) {
+        best = { headerRowIdx: r, score, mapping: emptyMapping() };
+      }
+      continue;
     }
 
     const mapping = detectColumnMapping(labels, grid, r + 1);
-    const score = scoreStrokeHeader(labels, mapping);
-    if (score <= 0) continue;
-    if (score >= 6) return { headerRowIdx: r, score, mapping };
-    if (!fallback) fallback = { headerRowIdx: r, score, mapping };
+    if (nonEmptyCount === 1) {
+      if (mapping.name < 0) continue;
+      const nameKey = normalizeHeaderKey(labels[mapping.name]);
+      if (scoreFieldMatch("name", nameKey) < 2.5) continue;
+      const hasGolferSample = sampleColumn(grid, mapping.name, r + 1, 3).some(isValidGolferName);
+      if (!hasGolferSample) continue;
+    }
+    const score = scoreStrokeHeader(labels, mapping, grid, r);
+    if (score < 5) continue;
+    const shouldReplace =
+      !best ||
+      score > best.score ||
+      (r === best.headerRowIdx + 1 && score >= best.score && hasChildHeaderMerge(sheet, best.headerRowIdx, r));
+    if (shouldReplace) {
+      best = { headerRowIdx: r, score, mapping };
+    }
   }
-  return fallback || { headerRowIdx: -1, score: 0, mapping: emptyMapping() };
+  return best || { headerRowIdx: -1, score: 0, mapping: emptyMapping() };
 }
 
 // ============================================================================
@@ -540,6 +786,31 @@ function isIgnoredSheetName(name) {
   return IGNORED_SHEET_KEYS.some((k) => key.includes(k));
 }
 
+function trimTrailingBlankRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  let end = rows.length - 1;
+  while (end >= 0) {
+    const r = rows[end];
+    if (Array.isArray(r) && r.some((v) => String(v == null ? "" : v).trim() !== "")) break;
+    end--;
+  }
+  return end >= 0 ? rows.slice(0, end + 1) : [];
+}
+
+function decodeCellRef(ref, XLSX) {
+  if (typeof XLSX?.utils?.decode_cell === "function") {
+    return XLSX.utils.decode_cell(ref);
+  }
+  const m = String(ref || "").match(/^([A-Z]+)(\d+)$/i);
+  if (!m) return null;
+  let col = 0;
+  const letters = m[1].toUpperCase();
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return { r: parseInt(m[2], 10) - 1, c: col - 1 };
+}
+
 /** Đọc toàn bộ sheet của Workbook SheetJS thành lưới thô + vùng merge cùng hệ tọa độ. */
 export function extractSmartSheetsFromWorkbook(wb, XLSX) {
   const out = [];
@@ -547,7 +818,44 @@ export function extractSmartSheetsFromWorkbook(wb, XLSX) {
     const ws = wb.Sheets?.[name];
     if (!ws || !ws["!ref"]) return;
     const range = XLSX.utils.decode_range(ws["!ref"]);
-    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false, blankrows: true });
+    let hasPopulatedCell = false;
+    let lastPopulatedRow = range.s.r;
+    let lastPopulatedCol = range.s.c;
+
+    for (const key of Object.keys(ws)) {
+      if (key.startsWith("!")) continue;
+      const cell = ws[key];
+      const val = cell?.w ?? cell?.v;
+      if (val === undefined || val === null || String(val).trim() === "") continue;
+      const coord = decodeCellRef(key, XLSX);
+      if (!coord || coord.r < range.s.r || coord.c < range.s.c) continue;
+      hasPopulatedCell = true;
+      if (coord.r > lastPopulatedRow) lastPopulatedRow = coord.r;
+      if (coord.c > lastPopulatedCol) lastPopulatedCol = coord.c;
+    }
+
+    const effectiveEndRow = hasPopulatedCell
+      ? Math.min(range.e.r, lastPopulatedRow)
+      : Math.min(range.e.r, range.s.r + MAX_UPLOAD_ROWS);
+    const effectiveEndCol = hasPopulatedCell
+      ? Math.min(range.e.c, Math.max(lastPopulatedCol, range.s.c))
+      : Math.min(range.e.c, range.s.c + 100);
+    const rowSpan = effectiveEndRow - range.s.r + 1;
+
+    if (hasPopulatedCell && rowSpan > MAX_UPLOAD_ROWS) {
+      out.push({ name, rows: [], merges: [], rowOffset: range.s.r, colOffset: range.s.c, oversizedRowCount: rowSpan });
+      return;
+    }
+
+    const rows = trimTrailingBlankRows(
+      XLSX.utils.sheet_to_json(ws, {
+        header: 1,
+        defval: "",
+        raw: false,
+        blankrows: true,
+        range: { s: range.s, e: { r: effectiveEndRow, c: effectiveEndCol } }
+      })
+    );
     const merges = (ws["!merges"] || [])
       .map((m) => ({
         s: { r: m.s.r - range.s.r, c: m.s.c - range.s.c },
@@ -555,7 +863,7 @@ export function extractSmartSheetsFromWorkbook(wb, XLSX) {
       }))
       .filter((m) => m.e.r >= 0 && m.e.c >= 0)
       .map((m) => ({ s: { r: Math.max(0, m.s.r), c: Math.max(0, m.s.c) }, e: m.e }));
-    out.push({ name, rows, merges });
+    out.push({ name, rows, merges, rowOffset: range.s.r, colOffset: range.s.c });
   });
   return out;
 }
@@ -565,8 +873,11 @@ function normalizeSheetsInput(sheets) {
     .filter((s) => s && Array.isArray(s.rows))
     .map((s, i) => ({
       name: String(s.name || `Sheet${i + 1}`),
-      rows: s.rows,
-      merges: Array.isArray(s.merges) ? s.merges : []
+      rows: trimTrailingBlankRows(s.rows),
+      merges: Array.isArray(s.merges) ? s.merges : [],
+      rowOffset: Number(s.rowOffset || 0),
+      colOffset: Number(s.colOffset || 0),
+      oversizedRowCount: Number(s.oversizedRowCount || 0)
     }));
   const usable = list.filter((s) => !isIgnoredSheetName(s.name));
   return usable.length > 0 ? usable : list;
@@ -582,9 +893,11 @@ function resolveSessionMode(tournament) {
 export function createSmartRosterSession({ fileName = "", sheets = [], warnings = [] } = {}, tournament) {
   const mode = resolveSessionMode(tournament);
   const settings = tournament?.settings || {};
+  const localWarnings = Array.isArray(warnings) ? [...warnings] : [];
   const safeSheets = normalizeSheetsInput(sheets).filter((s) => {
-    if (s.rows.length > MAX_UPLOAD_ROWS) {
-      warnings.push(`Sheet "${s.name}" có ${s.rows.length} dòng (vượt giới hạn ${MAX_UPLOAD_ROWS} dòng) → đã bỏ qua.`);
+    const rowCount = s.oversizedRowCount || s.rows.length;
+    if (rowCount > MAX_UPLOAD_ROWS) {
+      localWarnings.push(`Sheet "${s.name}" có ${rowCount} dòng (vượt giới hạn ${MAX_UPLOAD_ROWS} dòng) → đã bỏ qua.`);
       return false;
     }
     return true;
@@ -616,7 +929,7 @@ export function createSmartRosterSession({ fileName = "", sheets = [], warnings 
     mapping: { ...det.mapping },
     autoMapping: { ...det.mapping },
     groupSize: SMART_DEFAULT_GROUP_SIZE,
-    warnings: [...warnings],
+    warnings: localWarnings,
     fatalErrors: safeSheets.length === 0 ? ["File không có sheet dữ liệu nào đọc được."] : []
   };
 }
@@ -660,12 +973,13 @@ export function updateSmartRosterGroupSize(session, size) {
 export function getSmartRosterColumns(session) {
   const sheet = session?.sheets?.[session.sheetIdx];
   if (!sheet || session.headerRowIdx < 0) return [];
-  const labels = buildHeaderLabels(sheet, session.headerRowIdx);
+  const colOffset = Number(sheet.colOffset || 0);
+  const labels = buildHeaderLabels(sheet, session.headerRowIdx, session.mode || "stroke");
   const cols = [];
   labels.forEach((label, index) => {
     const hasData = sampleColumn(sheet.rows, index, session.headerRowIdx + 1, 1).length > 0;
     if (!label && !hasData) return;
-    cols.push({ index, letter: columnLetter(index), label: label || "(Không tiêu đề)" });
+    cols.push({ index, letter: columnLetter(index + colOffset), label: label || "(Không tiêu đề)" });
   });
   return cols;
 }
@@ -675,23 +989,43 @@ export function getSmartRosterColumns(session) {
 // ============================================================================
 
 function isFooterText(text) {
-  const lower = String(text || "").normalize("NFC").trim().toLowerCase();
-  if (!lower) return false;
-  if (lower === "btc" || lower.startsWith("btc:")) return true;
-  return FOOTER_PREFIXES.some((p) => lower.startsWith(p));
+  const norm = normalizeHeaderText(text).replace(/\s+/g, " ").trim();
+  if (!norm) return false;
+  if (FOOTER_EXACT_TOKENS.has(norm)) return true;
+  return FOOTER_PATTERNS.some((re) => re.test(norm));
+}
+
+function isCountLikeText(text) {
+  const norm = normalizeHeaderText(text).replace(/\s+/g, " ").trim();
+  if (!norm) return true;
+  return /^\d+(?:[.,]\d+)?\s*(?:golfer|nguoi|vdv|khach|flight|tran|pax|nguoi choi)?$/.test(norm);
+}
+
+function isFooterRow(row, primaryValues = [], maxScanCols = 16) {
+  if (primaryValues.some((v) => isFooterText(v))) return true;
+  const allEmptyOrCount = primaryValues.every((v) => isCountLikeText(v));
+  if (!allEmptyOrCount) return false;
+  const limit = Math.min(Array.isArray(row) ? row.length : 0, maxScanCols);
+  for (let c = 0; c < limit; c++) {
+    const val = String(row[c] == null ? "" : row[c]).trim();
+    if (val && isFooterText(val)) return true;
+  }
+  return false;
 }
 
 function isValidGolferName(name) {
   if (!name || name.length < 2) return false;
   if (/^[-–—_.\s]+$/.test(name)) return false;
   if (isBlankToken(name)) return false;
+  if (/^#(?:ref|value|name|div\/0|num|null|n\/a|calc|spill)[!?]?$/i.test(name.trim())) return false;
   if (/^\d+([.,]\d+)?$/.test(name)) return false;
   return true;
 }
 
 function normalizeSmartHdcCell(raw) {
   const s = String(raw == null ? "" : raw).replace(/^'/, "").trim();
-  if (HDC_BLANK_TOKENS.has(s.toLowerCase())) return "";
+  const norm = normalizeHeaderText(s).replace(/\s+/g, " ").trim();
+  if (HDC_BLANK_TOKENS.has(s.toLowerCase()) || HDC_BLANK_TOKENS.has(norm)) return "";
   // HDC cộng ("+2" = tốt hơn scratch) → HDC âm theo chuẩn tính điểm hiện tại
   const plus = s.match(/^\+\s*(\d+(?:[.,]\d+)?)$/);
   if (plus) return `-${plus[1].replace(",", ".")}`;
@@ -740,6 +1074,7 @@ function invalidResult(importKind, errors, extra = {}) {
 function collectGolferRows(session) {
   const sheet = session.sheets[session.sheetIdx];
   const grid = sheet.rows;
+  const rowOffset = Number(sheet.rowOffset || 0);
   const { mapping, headerRowIdx } = session;
   const mergeIndex = buildMergeIndex(sheet);
   const mergeFillCounts = {};
@@ -754,12 +1089,12 @@ function collectGolferRows(session) {
     if (c < 0) return { value: "", mergeId: null };
     let value = cellText(grid, r, c);
     const m = mergeIndex.get(`${r},${c}`);
-    if (m && m.s.r > headerRowIdx && m.e.r > m.s.r) {
+    if (m && m.s.r > headerRowIdx && (m.e.r > m.s.r || m.e.c > m.s.c)) {
       if (!value && (m.s.r !== r || m.s.c !== c)) {
         value = cellText(grid, m.s.r, m.s.c);
         if (value) mergeFillCounts[field]++;
       }
-      if (field === "startHole" && !holeMergeIds.has(m.id)) {
+      if (field === "startHole" && m.e.r > m.s.r && !holeMergeIds.has(m.id)) {
         holeMergeIds.add(m.id);
         mergeBlocksOnHole++;
       }
@@ -769,13 +1104,12 @@ function collectGolferRows(session) {
   };
   const readCell = (r, field) => (mapping[field] >= 0 ? cellText(grid, r, mapping[field]) : "");
 
-  const nameKeys = new Set(FIELD_RULES.name.exact);
   const golfers = [];
   let skippedRows = 0;
   let repeatedHeaders = 0;
   let footerLine = 0;
-  // Nhãn Fly ghi trên dòng phân cách riêng (không có tên golfer) → áp cho golfer kế tiếp
-  let carriedFlight = "";
+  // Nhãn Fly (kèm Hố/Giờ/Sân/PIN) ghi trên dòng phân cách riêng → áp cho golfer kế tiếp
+  let carriedGroup = null;
 
   for (let r = headerRowIdx + 1; r < grid.length; r++) {
     const row = grid[r];
@@ -786,37 +1120,53 @@ function collectGolferRows(session) {
     const prefix = readCell(r, "namePrefix");
     const rawName = readCell(r, "name");
     const name = [prefix, rawName].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-    const firstText = row.map((v) => String(v == null ? "" : v).trim()).find(Boolean) || "";
 
-    if (isFooterText(rawName) || (!rawName && isFooterText(firstText))) {
-      footerLine = r + 1;
+    if (isFooterRow(row, [rawName])) {
+      footerLine = r + 1 + rowOffset;
       break;
     }
     if (!isValidGolferName(name)) {
       skippedRows++;
       if (mapping.flight >= 0 && !rawName) {
         const sepLabel = readGroupCell(r, "flight").value;
-        if (sepLabel) carriedFlight = sepLabel;
+        const isFlightSep =
+          sepLabel && (normalizeSmartFlightLabel(sepLabel).number !== null || mapping.flight > 0);
+        if (isFlightSep) {
+          carriedGroup = {
+            flight: sepLabel,
+            startHole: readGroupCell(r, "startHole").value,
+            tee: readGroupCell(r, "tee").value,
+            course: readGroupCell(r, "course").value,
+            pin: readGroupCell(r, "pin").value
+          };
+        }
       }
       continue;
     }
-    if (nameKeys.has(normalizeHeaderKey(rawName))) {
+    if (scoreFieldMatch("name", normalizeHeaderKey(rawName)) >= 2.5) {
       repeatedHeaders++;
       continue;
     }
 
-    let flightCell = readGroupCell(r, "flight");
-    if (!flightCell.value && carriedFlight) flightCell = { value: carriedFlight, mergeId: null };
-    carriedFlight = "";
+    const applyCarried = (cell, field) =>
+      !cell.value && carriedGroup && carriedGroup[field]
+        ? { value: carriedGroup[field], mergeId: cell.mergeId }
+        : cell;
+    const flightCell = applyCarried(readGroupCell(r, "flight"), "flight");
+    const startHoleCell = applyCarried(readGroupCell(r, "startHole"), "startHole");
+    const teeCell = applyCarried(readGroupCell(r, "tee"), "tee");
+    const courseCell = applyCarried(readGroupCell(r, "course"), "course");
+    const pinCell = applyCarried(readGroupCell(r, "pin"), "pin");
+    carriedGroup = null;
 
     golfers.push({
       r,
       name: name.slice(0, 120),
       flight: flightCell,
-      startHole: readGroupCell(r, "startHole"),
-      tee: readGroupCell(r, "tee"),
-      course: readGroupCell(r, "course"),
-      pin: readGroupCell(r, "pin"),
+      startHole: startHoleCell,
+      tee: teeCell,
+      course: courseCell,
+      pin: pinCell,
       vga: readCell(r, "vga"),
       hdc: mapping.hdc >= 0 ? cellText(grid, r, mapping.hdc) : "",
       division: readCell(r, "division"),
@@ -837,10 +1187,16 @@ function groupGolfers(golfers, session, meta) {
     const parsed = parseSmartStartHole(g.startHole.value);
     return parsed && parsed.lane;
   });
+  const distinctHoleKeys = new Set(golfers.map((g) => normalizeHeaderText(g.startHole.value)).filter(Boolean));
 
   let mode = "chunk";
   if (mapping.flight >= 0) mode = "flight";
-  else if (mapping.startHole >= 0 && (meta.mergeBlocksOnHole > 0 || hasLaneSuffix)) mode = "hole";
+  else if (
+    mapping.startHole >= 0 &&
+    (meta.mergeBlocksOnHole > 0 || hasLaneSuffix || distinctHoleKeys.size >= 2)
+  ) {
+    mode = "hole";
+  }
 
   const groups = new Map();
   const ensureGroup = (key, init) => {
@@ -864,18 +1220,28 @@ function groupGolfers(golfers, session, meta) {
       ensureGroup(norm.key, { name: norm.name, number: norm.number }).rows.push(g);
     });
   } else if (mode === "hole") {
-    let prevKey = null;
-    let counter = 0;
-    golfers.forEach((g) => {
-      const cell = g.startHole;
-      let key;
-      if (cell.mergeId !== null) key = `m${cell.mergeId}`;
-      else if (cell.value) key = `v${normalizeHeaderText(cell.value)}`;
-      else key = prevKey || "v";
-      if (key !== prevKey) counter++;
-      prevKey = key;
-      ensureGroup(`h${counter}`, { name: "", number: null }).rows.push(g);
-    });
+    if (meta.mergeBlocksOnHole > 0) {
+      let prevKey = null;
+      let counter = 0;
+      golfers.forEach((g) => {
+        const cell = g.startHole;
+        let key;
+        if (cell.mergeId !== null) key = `m${cell.mergeId}`;
+        else if (cell.value) key = `v${normalizeHeaderText(cell.value)}`;
+        else key = prevKey || "v";
+        if (key !== prevKey) counter++;
+        prevKey = key;
+        ensureGroup(`h${counter}`, { name: "", number: null }).rows.push(g);
+      });
+    } else {
+      let prevValKey = "";
+      golfers.forEach((g) => {
+        const rawNorm = normalizeHeaderText(g.startHole.value);
+        const valKey = rawNorm || prevValKey || "__blank";
+        if (rawNorm) prevValKey = rawNorm;
+        ensureGroup(`v_${valKey}`, { name: "", number: null }).rows.push(g);
+      });
+    }
   } else {
     golfers.forEach((g, idx) => {
       ensureGroup(`c${Math.floor(idx / groupSize)}`, { name: "", number: null }).rows.push(g);
@@ -942,15 +1308,22 @@ function parseStrokeSession(service, session, tournament) {
   const divisions = StrokePlayEngine.normalizeDivisions(settings.divisions);
   const guestDivision = findGuestDivision(divisions);
 
-  // PIN nhóm: nếu trong cùng 1 Flight có nhiều mã khác nhau → đây là mã cá nhân, bỏ qua cột PIN
+  // PIN nhóm: chỉ bỏ qua toàn cột nếu đa số nhóm có nhiều mã khác nhau (dấu hiệu mã cá nhân)
   let pinDropped = false;
   if (session.mapping.pin >= 0) {
-    const conflict = grouping.groups.find((grp) => {
+    const multiPlayerGroups = grouping.groups.filter((grp) => grp.rows.length > 1);
+    const conflictGroups = multiPlayerGroups.filter((grp) => {
       const pins = new Set(grp.rows.map((g) => g.pin.value.toUpperCase().replace(/\s+/g, "")).filter(Boolean));
       return pins.size > 1;
     });
-    if (conflict) {
+    if (
+      conflictGroups.length > 0 &&
+      (conflictGroups.length >= 2 ||
+        multiPlayerGroups.length <= 2 ||
+        conflictGroups.length / multiPlayerGroups.length >= 0.5)
+    ) {
       pinDropped = true;
+      const conflict = conflictGroups[0];
       const sample = conflict.rows
         .map((g) => g.pin.value)
         .filter(Boolean)
@@ -980,41 +1353,94 @@ function parseStrokeSession(service, session, tournament) {
   const holeLabels = new Map();
   let sys36Count = 0;
   let guestTagCount = 0;
+  let guestClubReplacedTotal = 0;
+  const guestClubReplacedSamples = [];
+  let guestTeamConflictTotal = 0;
+  const guestTeamConflictSamples = [];
   let invalidCourseCount = 0;
 
   grouping.groups.forEach((grp) => {
     const rawHole = firstGroupValue(grp.rows, "startHole");
     const parsedHole = parseSmartStartHole(rawHole);
-    const rawCourse = firstGroupValue(grp.rows, "course");
-    let course = "";
-    if (rawCourse) {
-      course = parseCourseComboInput(rawCourse) || "";
-      if (!course) invalidCourseCount++;
+    const distinctHoles = new Map();
+    grp.rows.forEach((g) => {
+      if (!g.startHole.value) return;
+      const p = parseSmartStartHole(g.startHole.value);
+      const key = p ? String(p.hole) : normalizeHeaderText(g.startHole.value);
+      if (!distinctHoles.has(key)) distinctHoles.set(key, g.startHole.value);
+    });
+    if (distinctHoles.size > 1) {
+      warnings.push(
+        `Nhóm "${grp.name}" có nhiều Hố xuất phát khác nhau (${Array.from(distinctHoles.values()).join(", ")}) → đang dùng Hố ${parsedHole ? parsedHole.hole : rawHole}. Kiểm tra lại cột Fly/Hố (có thể thiếu nhãn Fly mới).`
+      );
+    }
+
+    let groupCourse = "";
+    for (const g of grp.rows) {
+      if (g.course.value) {
+        const parsedCourse = parseCourseComboInput(g.course.value);
+        if (parsedCourse) {
+          groupCourse = parsedCourse;
+          break;
+        }
+      }
     }
     const tee = firstGroupValue(grp.rows, "tee");
-    const pin = pinDropped ? "" : firstGroupValue(grp.rows, "pin").toUpperCase().replace(/\s+/g, "");
+    const groupPin = pinDropped ? "" : firstGroupValue(grp.rows, "pin").toUpperCase().replace(/\s+/g, "");
+    const rowOffset = Number(sheet.rowOffset || 0);
     if (rawHole) holeLabels.set(grp.name, rawHole);
 
     grp.rows.forEach((g) => {
+      const rowPin = pinDropped
+        ? ""
+        : g.pin.value
+          ? g.pin.value.toUpperCase().replace(/\s+/g, "")
+          : groupPin;
       const hdc = normalizeSmartHdcCell(g.hdc);
       if (!hdc) sys36Count++;
+      let rowCourse = groupCourse;
+      if (g.course.value) {
+        const parsedRowCourse = parseCourseComboInput(g.course.value);
+        if (parsedRowCourse) {
+          rowCourse = parsedRowCourse;
+        } else {
+          invalidCourseCount++;
+        }
+      }
       let division = g.division;
       let club = g.club.slice(0, 80);
       if (division && isGuestClubTag(division)) {
-        guestTagCount++;
         if (guestDivision) {
+          guestTagCount++;
           division = guestDivision.name;
         } else {
           division = "";
-          if (!club) club = "KM";
+          if (isGuestClubTag(club)) {
+            guestTagCount++;
+          } else if (!club) {
+            club = "KM";
+            guestTagCount++;
+          } else if (g.teamDivision) {
+            guestTeamConflictTotal++;
+            if (guestTeamConflictSamples.length < 5) {
+              guestTeamConflictSamples.push(`${g.name} (${club})`);
+            }
+          } else {
+            guestClubReplacedTotal++;
+            if (guestClubReplacedSamples.length < 5) {
+              guestClubReplacedSamples.push(`${g.name}: "${club}" → "KM"`);
+            }
+            club = "KM";
+            guestTagCount++;
+          }
         }
       }
       rows.push([
         grp.name,
-        course,
+        rowCourse,
         tee,
         parsedHole ? String(parsedHole.hole) : rawHole,
-        pin,
+        rowPin,
         g.name,
         g.vga,
         hdc,
@@ -1022,12 +1448,12 @@ function parseStrokeSession(service, session, tournament) {
         club,
         g.teamDivision
       ]);
-      lineMap.set(rows.length, g.r + 1);
+      lineMap.set(rows.length, g.r + 1 + rowOffset);
     });
   });
 
   if (invalidCourseCount > 0) {
-    warnings.push(`${invalidCourseCount} Flight có Cụm sân không hợp lệ (chỉ nhận AB, BC, CA) → tự suy ra theo Hố xuất phát.`);
+    warnings.push(`${invalidCourseCount} dòng có Cụm sân không hợp lệ (chỉ nhận AB, BC, CA) → tự suy ra theo Hố xuất phát.`);
   }
   if (grouping.mode === "chunk") {
     warnings.push(
@@ -1043,6 +1469,24 @@ function parseStrokeSession(service, session, tournament) {
   if (guestTagCount > 0 && !guestDivision) {
     warnings.push(
       `${guestTagCount} golfer ghi "KM" ở cột Bảng → đã gắn thẻ Khách mời (KM) vào CLB và tự phân bảng theo HDC / Sys36.`
+    );
+  }
+  if (guestClubReplacedTotal > 0) {
+    const more =
+      guestClubReplacedTotal > guestClubReplacedSamples.length
+        ? ` (+${guestClubReplacedTotal - guestClubReplacedSamples.length} khác)`
+        : "";
+    warnings.push(
+      `${guestClubReplacedTotal} golfer ghi "KM" ở cột Bảng kèm tên CLB riêng → đã chuyển CLB thành "KM" để áp dụng đúng quy chế Khách mời (${guestClubReplacedSamples.join("; ")}${more}).`
+    );
+  }
+  if (guestTeamConflictTotal > 0) {
+    const more =
+      guestTeamConflictTotal > guestTeamConflictSamples.length
+        ? ` (+${guestTeamConflictTotal - guestTeamConflictSamples.length} khác)`
+        : "";
+    warnings.push(
+      `${guestTeamConflictTotal} golfer vừa ghi "KM" ở cột Bảng vừa đánh dấu Đồng Đội → giữ nguyên tên CLB để không lệch đội hình Đồng Đội, chưa gắn cờ Khách mời (${guestTeamConflictSamples.join("; ")}${more}).`
     );
   }
 
@@ -1088,49 +1532,86 @@ function parseMatchSession(service, session, tournament) {
     ]);
   }
   const grid = sheet.rows;
+  const rowOffset = Number(sheet.rowOffset || 0);
   const headerRowIdx = session.headerRowIdx;
-  const labels = buildHeaderLabels(sheet, headerRowIdx);
-  const headers = labels.map(normalizeHeaderText);
-  const cols = findMatchTeamColumns(headers, settings);
-  const playerCols = new Set([cols.teamACol, cols.teamBCol, cols.hdcACol, cols.hdcBCol].filter((c) => c >= 0));
-  const dayCol = headers.findIndex((h) => h.includes("ngay") || h === "day");
+  const labels = buildHeaderLabels(sheet, headerRowIdx, "match");
+  const cols = detectMatchColumnMapping(labels, grid, headerRowIdx + 1, settings);
+  if (cols.teamACol === -1 || cols.teamBCol === -1) {
+    return invalidResult("match_roster", [
+      "Không tìm thấy cột 'Golfer Đội A' và 'Golfer Đội B' (hoặc tên 2 đội) trong dòng tiêu đề."
+    ]);
+  }
+
   const mergeIndex = buildMergeIndex(sheet);
   const warnings = [...(session.warnings || [])];
-
-  const rows = [labels];
+  const canonicalHeaders = [
+    "Ngày",
+    "Số Trận",
+    "Cụm Sân",
+    "Thể Thức",
+    "Giờ Tee",
+    "Hố Xuất Phát",
+    "Mã PIN",
+    "Golfer Đội A",
+    "HDC A",
+    "Golfer Đội B",
+    "HDC B",
+    "UP Chấp"
+  ];
+  const rows = [canonicalHeaders];
   const lineMap = new Map();
   let prevDay = "";
   let footerLine = 0;
+
+  const readMatchCell = (r, c, isGroupLevel) => {
+    if (c < 0) return "";
+    let v = cellText(grid, r, c);
+    if (!v && isGroupLevel) {
+      const m = mergeIndex.get(`${r},${c}`);
+      if (m && m.s.r > headerRowIdx) v = cellText(grid, m.s.r, m.s.c);
+    }
+    return v;
+  };
+
   for (let r = headerRowIdx + 1; r < grid.length; r++) {
     const row = grid[r];
     if (!Array.isArray(row)) continue;
-    const out = labels.map((_, c) => {
-      let v = cellText(grid, r, c);
-      if (!v && !playerCols.has(c)) {
-        const m = mergeIndex.get(`${r},${c}`);
-        if (m && m.s.r > headerRowIdx) v = cellText(grid, m.s.r, m.s.c);
-      }
-      return v;
-    });
-    const a = out[cols.teamACol] || "";
-    const b = out[cols.teamBCol] || "";
-    const firstText = out.find(Boolean) || "";
-    if (isFooterText(a) || (!a && !b && isFooterText(firstText))) {
-      footerLine = r + 1;
+    const nonEmpty = row.some((v) => String(v == null ? "" : v).trim() !== "");
+    if (!nonEmpty) continue;
+
+    const a = readMatchCell(r, cols.teamACol, false);
+    const b = readMatchCell(r, cols.teamBCol, false);
+    if (isFooterRow(row, [a, b])) {
+      footerLine = r + 1 + rowOffset;
       break;
     }
     if (!a && !b) continue;
-    if (nameIsHeaderRepeat(a)) continue;
-    if (dayCol >= 0) {
-      if (out[dayCol]) prevDay = out[dayCol];
-      else if (prevDay) out[dayCol] = prevDay;
+    if (nameIsHeaderRepeat(a) || nameIsHeaderRepeat(b)) continue;
+
+    let day = readMatchCell(r, cols.dayCol, true);
+    if (cols.dayCol >= 0) {
+      if (day) prevDay = day;
+      else if (prevDay) day = prevDay;
     }
-    rows.push(out);
-    lineMap.set(rows.length, r + 1);
+    const matchNum = readMatchCell(r, cols.numCol, true);
+    const rawCourse = readMatchCell(r, cols.courseCol, true);
+    const parsedCourse = rawCourse ? parseCourseComboInput(rawCourse) || rawCourse : "";
+    const format = readMatchCell(r, cols.fmtCol, true);
+    const tee = readMatchCell(r, cols.teeCol, true);
+    const rawHole = readMatchCell(r, cols.startCol, true);
+    const parsedHole = parseSmartStartHole(rawHole);
+    const holeCell = parsedHole ? String(parsedHole.hole) : rawHole;
+    const pin = readMatchCell(r, cols.pinCol, true);
+    const hdcA = readMatchCell(r, cols.hdcACol, false);
+    const hdcB = readMatchCell(r, cols.hdcBCol, false);
+    const up = readMatchCell(r, cols.upCol, true);
+
+    rows.push([day, matchNum, parsedCourse, format, tee, holeCell, pin, a, hdcA, b, hdcB, up]);
+    lineMap.set(rows.length, r + 1 + rowOffset);
   }
   if (footerLine > 0) warnings.push(`Dừng đọc tại dòng ${footerLine} (dòng tổng kết / ghi chú cuối bảng).`);
 
-  const parsed = service._parseMatchRosterSheet(rows, 0, headers, tournament);
+  const parsed = service._parseMatchRosterSheet(rows, 0, canonicalHeaders.map(normalizeHeaderText), tournament);
   return {
     ...parsed,
     errors: remapLineNumbers(parsed.errors, lineMap),

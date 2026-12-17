@@ -573,13 +573,17 @@ export function applyAdminBrandingWrappers(target) {
   if (typeof _origApplyPendingExcelImport === "function") {
     target.applyPendingExcelImport = async function (...args) {
       const pending = this.state.pendingExcelImport;
+      const isAppend = args[0] === "append";
+      const existingFlightIds = isAppend
+        ? new Set((this.state.tournament?.flights || []).map((f) => f?.id).filter(Boolean))
+        : null;
       let clubsSnapshot = null;
       if (pending && pending.importKind === "stroke_roster" && Array.isArray(pending.flights)) {
         const allPendingPlayers = pending.flights.flatMap((fl) => fl.players || []);
         clubsSnapshot = buildPendingClubsSnapshotFromPlayers(allPendingPlayers, "");
       }
       const seqBefore = DataService._writeMutationSeq || 0;
-      DataService._pendingFlightClubsMap = clubsSnapshot;
+      DataService._pendingFlightClubsMap = isAppend ? null : clubsSnapshot;
       try {
         const res = await _origApplyPendingExcelImport.apply(this, args);
         if (
@@ -589,6 +593,7 @@ export function applyAdminBrandingWrappers(target) {
         ) {
           const flightsToPatch = [];
           this.state.tournament.flights.forEach((fl) => {
+            if (isAppend && existingFlightIds?.has(fl.id)) return;
             let needsPatch = false;
             const nextPlayers = (fl.players || []).map((p) => {
               const normName = String(p?.name || "").trim().toLowerCase();

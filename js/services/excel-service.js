@@ -9,7 +9,7 @@
  * - `smart-roster.js` : Upload danh sách golfer gốc của BTC (nhận diện cột, ô merge Fly/Hố, Sys36)
  */
 
-import { ensureSheetJsLoaded, normalizeTeeTimeCell } from "./excel/schema.js";
+import { ensureSheetJsLoaded, fillSequentialPins, normalizeTeeTimeCell } from "./excel/schema.js";
 import { excelExportMixin } from "./excel/export.js";
 import { excelImportMixin } from "./excel/import.js";
 import { smartRosterMixin } from "./excel/smart-roster.js";
@@ -18,6 +18,7 @@ export { normalizeTeeTimeCell };
 
 export const ExcelService = {
   ensureSheetJsLoaded,
+  fillSequentialPins,
   ...excelExportMixin,
   ...excelImportMixin,
   ...smartRosterMixin
