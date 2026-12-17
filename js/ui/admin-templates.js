@@ -174,6 +174,16 @@ export const ADMIN_VIEW_INNER_HTML = `
             </div>
           </button>
           <div id="acc-panel-excel" class="hidden px-4 pb-4 pt-3 border-t border-slate-100 space-y-3">
+            <label for="smart-golfer-roster-upload" id="btn-excel-smart-roster-upload" class="cursor-pointer w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-sm font-extrabold shadow-xs transition text-left">
+              <div>
+                <div>📤 Upload danh sách golfer</div>
+                <div class="text-[11px] font-normal text-indigo-100">Tải thẳng file danh sách gốc từ BTC — tự nhận diện cột, đọc ô gộp Fly/Hố, trống HDC → Sys36</div>
+              </div>
+              <svg class="w-5 h-5 text-white shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+              </svg>
+            </label>
+            <input id="smart-golfer-roster-upload" type="file" accept=".xlsx,.xls,.csv" onchange="App.handleSmartRosterUpload(event)" class="hidden" />
             <p class="text-xs text-slate-600 leading-relaxed">
               Xuất <strong>File Excel Mẫu (.xlsx)</strong> hoặc tải danh sách Golfer hiện tại xuống sửa rồi nạp lại vào giải.
             </p>
@@ -406,6 +416,9 @@ export const ADMIN_VIEW_INNER_HTML = `
                 <button type="button" id="btn-roster-export-flights" data-action="export-roster-excel" onclick="App.exportGolferRosterExcel({ includePins: true })" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold">
                   <span>📥 Tải DS Golfer (.xlsx)</span>
                 </button>
+                <button type="button" id="btn-roster-smart-upload-flights" onclick="App.triggerSmartRosterUpload()" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-extrabold transition">
+                  <span>📤 Upload danh sách golfer</span>
+                </button>
                 <button type="button" id="btn-open-swap-golfers" onclick="App.openSwapGolfersModal()" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-extrabold transition">
                   ⇄ Đổi Golfer 2 Flight
                 </button>
@@ -454,6 +467,9 @@ export const ADMIN_VIEW_INNER_HTML = `
                 </button>
                 <button type="button" id="btn-roster-export-matches" data-action="export-roster-excel" onclick="App.exportGolferRosterExcel({ includePins: true })" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold">
                   <span>📥 Tải DS Golfer (.xlsx)</span>
+                </button>
+                <button type="button" id="btn-roster-smart-upload-matches" onclick="App.triggerSmartRosterUpload()" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-extrabold transition">
+                  <span>📤 Upload danh sách golfer</span>
                 </button>
               </div>
               <div class="inline-flex p-1 rounded-xl bg-slate-100 text-xs font-bold" id="admin-day-tabs">
@@ -760,6 +776,21 @@ export const ADMIN_MODALS_HTML = `
         <button type="button" onclick="App.closeSwapGolfersModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition shrink-0">✕</button>
       </div>
       <div id="modal-swap-golfers-body" class="p-4 sm:p-5 overflow-y-auto bg-slate-50/70 space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: UPLOAD DANH SÁCH GOLFER THÔNG MINH (NHẬN DIỆN CỘT & Ô MERGE) -->
+  <div id="modal-smart-roster-upload" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeSmartRosterUploadModal()">
+    <div class="modal-panel w-full max-w-4xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[94vh] flex flex-col">
+      <div class="bg-[#051814] px-5 sm:px-6 py-4 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
+        <div class="min-w-0">
+          <span class="text-[10px] font-black uppercase tracking-wider text-emerald-300">FILE GỐC BTC • KHÔNG CẦN FILE MẪU</span>
+          <h3 class="text-base sm:text-lg font-black mt-0.5 truncate">📤 Upload danh sách golfer</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">Tự nhận diện cột, đọc ô gộp Fly/Hố, trống HDC → Sys36. Kiểm tra kỹ bản xem trước rồi xác nhận nạp.</p>
+        </div>
+        <button type="button" onclick="App.closeSmartRosterUploadModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition shrink-0">✕</button>
+      </div>
+      <div id="modal-smart-roster-upload-body" class="p-4 sm:p-5 overflow-y-auto bg-slate-50/70 space-y-4"></div>
     </div>
   </div>
 

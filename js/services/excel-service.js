@@ -6,16 +6,19 @@
  * - `schema.js` : Sanitization, chuẩn hóa giờ Tee-off, CSV parser & SheetJS loader
  * - `export.js` : Xuất file Excel/CSV mẫu động Stroke Play & Match Play
  * - `import.js` : Đọc file upload, validate Roster & cập nhật riêng Mã PIN
+ * - `smart-roster.js` : Upload danh sách golfer gốc của BTC (nhận diện cột, ô merge Fly/Hố, Sys36)
  */
 
 import { ensureSheetJsLoaded, normalizeTeeTimeCell } from "./excel/schema.js";
 import { excelExportMixin } from "./excel/export.js";
 import { excelImportMixin } from "./excel/import.js";
+import { smartRosterMixin } from "./excel/smart-roster.js";
 
 export { normalizeTeeTimeCell };
 
 export const ExcelService = {
   ensureSheetJsLoaded,
   ...excelExportMixin,
-  ...excelImportMixin
+  ...excelImportMixin,
+  ...smartRosterMixin
 };

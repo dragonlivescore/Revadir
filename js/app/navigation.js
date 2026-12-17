@@ -198,6 +198,7 @@ export const navigationMixin = {
     this.state.serverBackups = [];
     this.state.serverBackupsLoadedOnce = false;
     this.state.pendingExcelImport = null;
+    this.state.smartRosterUpload = null;
     this.state.pendingBackupRestore = null;
     this.state.setupDraft = null;
     this.state.flightFormDraft = null;

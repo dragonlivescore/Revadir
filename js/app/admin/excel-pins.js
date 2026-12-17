@@ -227,6 +227,109 @@ export const adminExcelPinsMixin = {
     }
   },
 
+  // ==========================================================================
+  // 6. UPLOAD DANH SÁCH GOLFER THÔNG MINH (FILE GỐC BTC — NHẬN DIỆN CỘT & Ô MERGE)
+  // ==========================================================================
+  triggerSmartRosterUpload() {
+    if (typeof document === "undefined") return;
+    const input = document.getElementById("smart-golfer-roster-upload");
+    if (input) input.click();
+  },
+
+  async handleSmartRosterUpload(event) {
+    const input = event?.target;
+    const file = input?.files && input.files[0];
+    if (!file || !this.state.tournament) {
+      if (input) input.value = "";
+      return;
+    }
+    this.showToast("⏳ Đang đọc & nhận diện danh sách golfer...");
+    try {
+      const [excelSvc, ui] = await Promise.all([loadExcelService(), loadAdminUI()]);
+      const session = await excelSvc.readSmartRosterFile(file, this.state.tournament);
+      input.value = "";
+      this.state.smartRosterUpload = {
+        ...session,
+        submitting: false,
+        result: excelSvc.parseSmartRosterSession(session, this.state.tournament)
+      };
+      ui.renderSmartRosterUploadModal(this);
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { action: "handleSmartRosterUpload" } });
+      if (input) input.value = "";
+      this.showToast("⚠️ Lỗi nạp module đọc file Excel. Kiểm tra kết nối mạng!");
+    }
+  },
+
+  async _updateSmartRosterSession(mutator) {
+    const st = this.state.smartRosterUpload;
+    if (!st || st.submitting || !this.state.tournament) return;
+    try {
+      const excelSvc = await loadExcelService();
+      const next = mutator(excelSvc, st);
+      if (!next || this.state.smartRosterUpload !== st) return;
+      this.state.smartRosterUpload = {
+        ...next,
+        submitting: false,
+        result: excelSvc.parseSmartRosterSession(next, this.state.tournament)
+      };
+      getAdminUI()?.renderSmartRosterUploadModal(this);
+    } catch (err) {
+      log.logError(err, { code: ERROR_CODES.MODULE_LOAD_FAILED, details: { action: "updateSmartRosterSession" } });
+      this.showToast("⚠️ Không cập nhật được bản xem trước. Kiểm tra kết nối mạng!");
+    }
+  },
+
+  selectSmartRosterSheet(sheetIdx) {
+    return this._updateSmartRosterSession((svc, st) =>
+      svc.selectSmartRosterSheet(st, Number(sheetIdx), this.state.tournament)
+    );
+  },
+
+  updateSmartRosterColumnMap(field, colIdx) {
+    return this._updateSmartRosterSession((svc, st) => svc.updateSmartRosterMapping(st, field, Number(colIdx)));
+  },
+
+  updateSmartRosterDefaultGroupSize(size) {
+    return this._updateSmartRosterSession((svc, st) => svc.updateSmartRosterGroupSize(st, Number(size)));
+  },
+
+  async applySmartRosterImport(mode = "replace") {
+    const st = this.state.smartRosterUpload;
+    if (!st || st.submitting || !st.result?.valid || !this.state.tournament) return;
+    st.submitting = true;
+    getAdminUI()?.renderSmartRosterUploadModal(this);
+
+    const prevPending = this.state.pendingExcelImport;
+    const smartPending = { ...st.result, fileName: st.fileName };
+    this.state.pendingExcelImport = smartPending;
+    try {
+      // Tái sử dụng trọn vẹn pipeline lưu an toàn (tự tạo Snapshot trước khi ghi) của luồng Import cũ
+      await this.applyPendingExcelImport(mode);
+    } finally {
+      const succeeded = this.state.pendingExcelImport === null;
+      if (succeeded) {
+        this.closeSmartRosterUploadModal();
+        getAdminUI()?.renderExcelImportPreview(this);
+      } else {
+        if (this.state.pendingExcelImport === smartPending) this.state.pendingExcelImport = prevPending;
+        if (this.state.smartRosterUpload === st) {
+          st.submitting = false;
+          getAdminUI()?.renderSmartRosterUploadModal(this);
+        }
+      }
+    }
+  },
+
+  closeSmartRosterUploadModal() {
+    this.state.smartRosterUpload = null;
+    if (typeof document === "undefined") return;
+    const modal = document.getElementById("modal-smart-roster-upload");
+    if (modal) modal.classList.add("hidden");
+    const body = document.getElementById("modal-smart-roster-upload-body");
+    if (body) body.innerHTML = "";
+  },
+
   async randomizeAllPins() {
     if (!this.state.tournament) return;
     const isStroke = isStrokePlayFormat(this.state.tournament.settings.formatType);

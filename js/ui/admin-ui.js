@@ -34,6 +34,7 @@ import { adminAuditMixin } from "./admin/audit-view.js";
 import { adminExportMixin } from "./admin/export-view.js";
 import { adminScoreEntryMixin } from "./admin/score-entry-view.js";
 import { adminTeamRosterMixin } from "./admin/team-roster-view.js";
+import { adminSmartUploadMixin } from "./admin/smart-upload-view.js";
 import { createLogger } from "../utils/logger.js";
 
 const log = createLogger("admin-ui");
@@ -216,5 +217,6 @@ export const AdminUI = {
   ...adminAuditMixin,
   ...adminExportMixin,
   ...adminScoreEntryMixin,
-  ...adminTeamRosterMixin
+  ...adminTeamRosterMixin,
+  ...adminSmartUploadMixin
 };

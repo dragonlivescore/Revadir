@@ -143,6 +143,7 @@ export const App = {
     teamRosterDraft: {},
     scoreEntry: null, // Trang Nhập / Sửa Điểm Thủ Công toàn màn hình (app/admin/score-entry-actions.js)
     pendingExcelImport: null,
+    smartRosterUpload: null, // Phiên "Upload danh sách golfer" thông minh (app/admin/excel-pins.js)
     pendingBackupRestore: null,
     serverBackups: [],
     serverBackupsLoadedOnce: false,
@@ -272,6 +273,9 @@ export const App = {
         }
         if (this.state.swapGolfersModal?.open || isModalVisible("modal-swap-golfers")) {
           this.closeSwapGolfersModal?.();
+        }
+        if (this.state.smartRosterUpload || isModalVisible("modal-smart-roster-upload")) {
+          this.closeSmartRosterUploadModal?.();
         }
         this.closePinModal();
         this.closeScorecardModal();
@@ -413,6 +417,11 @@ bindLazyMethodStubs(
     "disableMarqueeSettings",
     "downloadDynamicExcelTemplate",
     "handleExcelUpload",
+    "handleSmartRosterUpload",
+    "selectSmartRosterSheet",
+    "updateSmartRosterColumnMap",
+    "updateSmartRosterDefaultGroupSize",
+    "applySmartRosterImport",
     "randomizeAllPins",
     "toggleDay2Public",
     "saveManualServerBackup",
@@ -514,6 +523,7 @@ bindLazyMethodStubs(
   "closeHtmlExportModal",
   "closePreflightModal",
   "closeSwapGolfersModal",
+  "closeSmartRosterUploadModal",
   "closeBannerDesignerModal",
   "_clearPeriodicBackupTimer"
 ].forEach((name) => {
@@ -522,6 +532,13 @@ bindLazyMethodStubs(
     return undefined;
   };
 });
+
+// Mở hộp chọn file đồng bộ (giữ user-gesture) cho nút "Upload danh sách golfer" trước khi chunk admin được nạp
+App.triggerSmartRosterUpload = function () {
+  if (typeof document === "undefined") return;
+  const input = document.getElementById("smart-golfer-roster-upload");
+  if (input) input.click();
+};
 
 bindLazyMethodStubs(
   App,
