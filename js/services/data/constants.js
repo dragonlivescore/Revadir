@@ -15,10 +15,13 @@ import {
   getDefaultGuestConfig,
   normalizeGuestConfig,
   normalizeManualPrizes,
+  normalizeNegCutLimitValue,
   getDefaultTeamCompetitionConfig,
   normalizeTeamCompetitionConfig,
   resolvePreferLowerHdcOnTie,
-  isStrokePlayFormat
+  isStrokePlayFormat,
+  getDefaultPeoriaConfigForFormat,
+  normalizePeoriaConfig
 } from "../../engines/stroke-play-engine.js";
 import { normalizeResultStatus } from "../audit-service.js";
 import { ERROR_CODES } from "../../utils/errors.js";
@@ -85,6 +88,7 @@ export const DEFAULT_TOURNAMENT_SETTINGS = Object.freeze({
   autoLockEnabled: true,
   autoLockDelaySeconds: 60,
   sys36MaxHdc: 36,
+  peoriaConfig: getDefaultPeoriaConfigForFormat("stroke_double_peoria"),
   teamAName: "ĐỘI A",
   teamAShort: "",
   captainA: "",
@@ -111,6 +115,8 @@ export const DEFAULT_TOURNAMENT_SETTINGS = Object.freeze({
   clubs: [],
   guestConfig: getDefaultGuestConfig(),
   manualPrizes: {},
+  noDivisions: false,
+  noDivisionNegCutLimit: null,
   teamCompetition: getDefaultTeamCompetitionConfig(),
   hasAdminPin: true,
   showDay2Public: false,
@@ -338,7 +344,10 @@ export function createBlankTournament(customSettings = {}) {
       autoLockDelaySeconds:
         customSettings.autoLockDelaySeconds !== undefined ? Number(customSettings.autoLockDelaySeconds) : 60,
       sys36MaxHdc: Math.max(0, Number(customSettings.sys36MaxHdc) || 36),
+      peoriaConfig: normalizePeoriaConfig(customSettings.peoriaConfig, formatType),
       divisions: StrokePlayEngine.normalizeDivisions(customSettings.divisions),
+      noDivisions: Boolean(customSettings.noDivisions === true),
+      noDivisionNegCutLimit: normalizeNegCutLimitValue(customSettings.noDivisionNegCutLimit),
       prizeConfig: {
         ...getDefaultPrizeConfig(),
         ...(customSettings.prizeConfig || {}),

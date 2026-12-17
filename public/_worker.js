@@ -137,6 +137,23 @@ function shouldHideMatchPlayLaterDays(settings) {
   return Boolean(settings.multiDayMatchPlay && !settings.showDay2Public);
 }
 
+export function isPeoriaFormat(formatType) {
+  const fmt = String(formatType || "").trim().toLowerCase();
+  return (
+    fmt === "stroke_peoria" ||
+    fmt === "stroke_double_peoria" ||
+    fmt === "stroke_modified_peoria"
+  );
+}
+
+export function shouldHidePeoriaResults(settings) {
+  if (!settings || typeof settings !== "object") return false;
+  if (!isPeoriaFormat(settings.formatType)) return false;
+  if (settings.peoriaConfig && settings.peoriaConfig.revealPublic) return false;
+  const status = String(settings.resultStatus || "").trim().toUpperCase();
+  return status !== "OFFICIAL" && status !== "ARCHIVED";
+}
+
 function redactMatchForPrivacy(match) {
   const copy = { ...match };
   delete copy.pin;
@@ -164,7 +181,8 @@ function sanitizeSlug(raw) {
 export function sanitizePublicTournamentPayload(raw, projection = "full") {
   if (!raw || typeof raw !== "object") return null;
   const proj = normalizeProjection(projection);
-  const settings = raw.settings && typeof raw.settings === "object" ? { ...raw.settings } : {};
+  const rawSettings = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
+  const settings = { ...rawSettings };
   const hasAdminPin = Boolean(settings.adminPin || settings.hasAdminPin);
   delete settings.adminPin;
   delete settings.pin;
@@ -184,7 +202,16 @@ export function sanitizePublicTournamentPayload(raw, projection = "full") {
     }
   }
 
-  const hideLaterDays = shouldHideMatchPlayLaterDays(settings);
+  const hideLaterDays = shouldHideMatchPlayLaterDays(rawSettings);
+  const hidePeoria = shouldHidePeoriaResults(rawSettings);
+  if (hidePeoria) {
+    const prevPeoria =
+      settings.peoriaConfig && typeof settings.peoriaConfig === "object"
+        ? settings.peoriaConfig
+        : {};
+    settings.peoriaConfig = { ...prevPeoria, hiddenHolesByCombo: {} };
+    settings.peoriaHiddenByPrivacy = true;
+  }
 
   const cleanEntityMapOrArray = (collection, isMatch) => {
     const result = {};
@@ -203,6 +230,9 @@ export function sanitizePublicTournamentPayload(raw, projection = "full") {
       if (isMatch && hideLaterDays && Number(copy.day || 1) >= 2) {
         // Ẩn danh tính cặp đấu Ngày 2/3 trên API công khai khi BTC chưa bật showDay2Public
         copy = redactMatchForPrivacy(copy);
+      } else if (!isMatch && hidePeoria) {
+        // Ẩn điểm từng hố trên API công khai khi Peoria chưa công bố kết quả
+        copy.scores = {};
       }
 
       if (proj !== "full") {
@@ -309,9 +339,38 @@ async function loadScorecardFromPocketBase(pbUrl, slug, entityId, entityType) {
   if (resp.status === 404) return { notFound: true };
   if (resp.status === 403) {
     const errJson = await resp.json().catch(() => ({}));
+    const respType = normalizeScorecardType(errJson?.entityType || entityType) || "match";
+    if (respType === "flight") {
+      const flightData =
+        errJson?.data && typeof errJson.data === "object"
+          ? { ...errJson.data, scores: {} }
+          : { id: entityId, scores: {} };
+      delete flightData.pin;
+      delete flightData.pinHash;
+      return {
+        hiddenByPrivacy: false,
+        peoriaHiddenByPrivacy: true,
+        entityType: "flight",
+        entityId: errJson?.entityId || entityId,
+        data: flightData,
+        settings:
+          errJson?.settings && typeof errJson.settings === "object"
+            ? {
+                ...errJson.settings,
+                peoriaConfig: {
+                  ...(errJson.settings.peoriaConfig && typeof errJson.settings.peoriaConfig === "object"
+                    ? errJson.settings.peoriaConfig
+                    : {}),
+                  hiddenHolesByCombo: {}
+                },
+                peoriaHiddenByPrivacy: true
+              }
+            : undefined
+      };
+    }
     return {
       hiddenByPrivacy: true,
-      entityType: errJson?.entityType || "match",
+      entityType: respType,
       entityId: errJson?.entityId || entityId,
       data: redactMatchForPrivacy(errJson?.data || { id: entityId })
     };
@@ -323,13 +382,31 @@ async function loadScorecardFromPocketBase(pbUrl, slug, entityId, entityType) {
   const upstreamRevHeader = resp.headers?.get?.("X-Tournament-Revision") || "";
   const json = await resp.json();
   if (!json?.ok || !json?.data || typeof json.data !== "object") return { notFound: true };
+  const resolvedType = normalizeScorecardType(json.entityType || entityType) || "flight";
+  const redactedSettings =
+    json.settings && typeof json.settings === "object"
+      ? shouldHidePeoriaResults(json.settings)
+        ? {
+            ...json.settings,
+            peoriaConfig: {
+              ...(json.settings.peoriaConfig && typeof json.settings.peoriaConfig === "object"
+                ? json.settings.peoriaConfig
+                : {}),
+              hiddenHolesByCombo: {}
+            },
+            peoriaHiddenByPrivacy: true
+          }
+        : json.settings
+      : undefined;
   return {
-    entityType: json.entityType || entityType || "flight",
+    entityType: resolvedType,
     entityId: json.entityId || entityId,
     data: json.data,
+    settings: redactedSettings,
+    peoriaHiddenByPrivacy: Boolean(json.peoriaHiddenByPrivacy || redactedSettings?.peoriaHiddenByPrivacy),
     etag: upstreamEtag || String(json.etag || ""),
     revision: Number(json.revision ?? upstreamRevHeader) || 0,
-    hiddenByPrivacy: Boolean(json.data.hiddenByPrivacy)
+    hiddenByPrivacy: Boolean(resolvedType === "match" && json.data.hiddenByPrivacy)
   };
 }
 
@@ -633,6 +710,8 @@ async function handleScorecardRequest(request, env, ctx, url) {
           entityType: t,
           entityId,
           data: entity,
+          settings: sanitized.settings,
+          peoriaHiddenByPrivacy: Boolean(t === "flight" && sanitized.settings?.peoriaHiddenByPrivacy),
           revision: sanitized.revision || 0,
           etag: "",
           hiddenByPrivacy: Boolean(t === "match" && entity.hiddenByPrivacy)
@@ -692,7 +771,7 @@ async function handleScorecardRequest(request, env, ctx, url) {
     );
   }
 
-  if (result.hiddenByPrivacy) {
+  if (result.hiddenByPrivacy && result.entityType !== "flight") {
     return jsonResponse(
       {
         ok: false,
@@ -711,11 +790,15 @@ async function handleScorecardRequest(request, env, ctx, url) {
   const cleanEntity = { ...result.data };
   delete cleanEntity.pin;
   delete cleanEntity.pinHash;
+  if (result.peoriaHiddenByPrivacy && result.entityType === "flight") {
+    cleanEntity.scores = {};
+  }
 
   const revision = Number(result.revision) || 0;
   const etag = result.etag || computeWeakEtag(`${slug}-${entityId}`, {
     entityType: result.entityType,
     revision,
+    peoriaHiddenByPrivacy: Boolean(result.peoriaHiddenByPrivacy),
     data: cleanEntity
   });
 
@@ -735,6 +818,12 @@ async function handleScorecardRequest(request, env, ctx, url) {
     cachedAt: Date.now(),
     data: cleanEntity
   };
+  if (result.peoriaHiddenByPrivacy) {
+    bodyPayload.peoriaHiddenByPrivacy = true;
+  }
+  if (result.settings && typeof result.settings === "object") {
+    bodyPayload.settings = result.settings;
+  }
 
   const response = jsonResponse(bodyPayload, 200, {
     "Cache-Control": cacheControlHeader,
@@ -1050,6 +1139,9 @@ function formatFormatTypeForOg(formatType) {
   if (fmt === "stroke_gross") return "Đấu gậy (Best Gross)";
   if (fmt === "stroke_sys36" || fmt === "stroke_system36") return "Đấu gậy (System 36)";
   if (fmt === "stroke_stableford") return "Đấu gậy (Stableford)";
+  if (fmt === "stroke_peoria") return "Đấu Gậy (Peoria)";
+  if (fmt === "stroke_double_peoria") return "Đấu Gậy (Double Peoria)";
+  if (fmt === "stroke_modified_peoria") return "Đấu Gậy (Modified Peoria)";
   if (fmt.startsWith("stroke_")) return "Đấu gậy (Stroke Play • Net HDC)";
   return "";
 }

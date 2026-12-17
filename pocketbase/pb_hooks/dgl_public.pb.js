@@ -121,6 +121,8 @@ routerAdd("GET", "/api/dgl/public/{slug}/scorecard/{entityId}", (e) => {
     entityId: detail.entityId,
     revision: detail.revision,
     etag: detail.etag,
+    peoriaHiddenByPrivacy: Boolean(detail.peoriaHiddenByPrivacy),
+    settings: detail.settings,
     serverTime: Date.now(),
     data: detail.entity
   });
@@ -587,6 +589,76 @@ if (typeof onRecordEnrich === "function") {
 
     return e.next();
   }, "matches");
+
+  onRecordEnrich((e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const app = (e && e.app) || $app;
+    const rec = e && e.record;
+    if (!rec || !app) {
+      return e.next();
+    }
+
+    const rawSettings = lib.readJsonField(rec, "settings", {});
+    if (!lib.shouldHidePeoriaResults(rawSettings)) {
+      return e.next();
+    }
+
+    const slug = String(
+      (typeof rec.getString === "function" ? rec.getString("slug") : rec.get("slug")) || ""
+    ).trim();
+    const authRecord = (e.requestInfo && e.requestInfo.auth) || e.auth || null;
+    if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+      return e.next();
+    }
+
+    rec.set("settings", lib.redactPeoriaSettingsForPublic(rawSettings));
+    return e.next();
+  }, "tournaments");
+
+  onRecordEnrich((e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const app = (e && e.app) || $app;
+    const rec = e && e.record;
+    if (!rec || !app) {
+      return e.next();
+    }
+
+    let slug = String(
+      (typeof rec.getString === "function" ? rec.getString("slug") : rec.get("slug")) || ""
+    ).trim();
+    let tourn = slug ? lib.findTournamentBySlug(app, slug) : null;
+    if (!tourn) {
+      const tid = String(
+        (typeof rec.getString === "function" ? rec.getString("tournament") : rec.get("tournament")) || ""
+      ).trim();
+      if (tid) {
+        try {
+          tourn = app.findRecordById("tournaments", tid);
+          if (tourn && !slug) {
+            slug = String(tourn.getString("slug") || "").trim();
+          }
+        } catch (_) {
+          tourn = null;
+        }
+      }
+    }
+    if (!tourn) {
+      return e.next();
+    }
+
+    const rawSettings = lib.readJsonField(tourn, "settings", {});
+    if (!lib.shouldHidePeoriaResults(rawSettings)) {
+      return e.next();
+    }
+
+    const authRecord = (e.requestInfo && e.requestInfo.auth) || e.auth || null;
+    if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+      return e.next();
+    }
+
+    rec.set("scores", {});
+    return e.next();
+  }, "flights");
 }
 
 if (typeof onRealtimeMessageSend === "function") {
@@ -602,6 +674,14 @@ if (typeof onRealtimeMessageSend === "function") {
       topic === "matches" ||
       topic.indexOf("matches/") === 0 ||
       topic.indexOf("matches?") === 0;
+    const isFlightsTopic =
+      topic === "flights" ||
+      topic.indexOf("flights/") === 0 ||
+      topic.indexOf("flights?") === 0;
+    const isTournamentsTopic =
+      topic === "tournaments" ||
+      topic.indexOf("tournaments/") === 0 ||
+      topic.indexOf("tournaments?") === 0;
 
     let rawText = "";
     try {
@@ -619,7 +699,14 @@ if (typeof onRealtimeMessageSend === "function") {
     if (!rawText) {
       return e.next();
     }
-    if (!isMatchesTopic && rawText.indexOf('"matches"') === -1) {
+    if (
+      !isMatchesTopic &&
+      !isFlightsTopic &&
+      !isTournamentsTopic &&
+      rawText.indexOf('"matches"') === -1 &&
+      rawText.indexOf('"flights"') === -1 &&
+      rawText.indexOf('"tournaments"') === -1
+    ) {
       return e.next();
     }
 
@@ -634,18 +721,63 @@ if (typeof onRealtimeMessageSend === "function") {
     if (!rec) {
       return e.next();
     }
-    if (!isMatchesTopic && rec.collectionName !== "matches") {
-      return e.next();
-    }
 
-    const day = Number(rec.day) || 1;
-    if (day < 2) {
+    const colName = String(rec.collectionName || "").trim();
+    let targetCol = "";
+    if (colName === "matches" || colName === "flights" || colName === "tournaments") {
+      targetCol = colName;
+    } else if (isMatchesTopic) {
+      targetCol = "matches";
+    } else if (isFlightsTopic) {
+      targetCol = "flights";
+    } else if (isTournamentsTopic) {
+      targetCol = "tournaments";
+    }
+    if (!targetCol) {
       return e.next();
     }
 
     const app = (e && e.app) || $app;
     if (!app) {
       return e.next();
+    }
+
+    const authRecord =
+      (e.client && typeof e.client.get === "function" ? e.client.get("auth") : null) ||
+      (e.requestInfo && e.requestInfo.auth) ||
+      null;
+
+    if (targetCol === "tournaments") {
+      let rawSettings = rec.settings;
+      if (typeof rawSettings === "string") {
+        try {
+          rawSettings = JSON.parse(rawSettings);
+        } catch (_) {
+          rawSettings = {};
+        }
+      }
+      if (!rawSettings || typeof rawSettings !== "object") {
+        rawSettings = {};
+      }
+      if (!lib.shouldHidePeoriaResults(rawSettings)) {
+        return e.next();
+      }
+      const slug = String(rec.slug || "").trim();
+      if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+        return e.next();
+      }
+      const nextRec = Object.assign({}, rec);
+      nextRec.settings = lib.redactPeoriaSettingsForPublic(rawSettings);
+      parsed.record = nextRec;
+      msg.data = JSON.stringify(parsed);
+      return e.next();
+    }
+
+    if (targetCol === "matches") {
+      const day = Number(rec.day) || 1;
+      if (day < 2) {
+        return e.next();
+      }
     }
 
     let slug = String(rec.slug || "").trim();
@@ -665,22 +797,31 @@ if (typeof onRealtimeMessageSend === "function") {
     }
 
     const rawSettings = lib.readJsonField(tourn, "settings", {});
-    if (!lib.shouldHideMatchPlayLaterDays(rawSettings)) {
+    if (targetCol === "matches") {
+      if (!lib.shouldHideMatchPlayLaterDays(rawSettings)) {
+        return e.next();
+      }
+      if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+        return e.next();
+      }
+      const redacted = lib.redactMatchForPrivacy(rec);
+      redacted.startingUp = 0;
+      parsed.record = redacted;
+      msg.data = JSON.stringify(parsed);
       return e.next();
     }
 
-    const authRecord =
-      (e.client && typeof e.client.get === "function" ? e.client.get("auth") : null) ||
-      (e.requestInfo && e.requestInfo.auth) ||
-      null;
-    if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+    if (targetCol === "flights") {
+      if (!lib.shouldHidePeoriaResults(rawSettings)) {
+        return e.next();
+      }
+      if (lib.isAuthorizedTournamentAdmin(app, authRecord, slug)) {
+        return e.next();
+      }
+      parsed.record = lib.redactFlightForPeoriaPrivacy(rec);
+      msg.data = JSON.stringify(parsed);
       return e.next();
     }
-
-    const redacted = lib.redactMatchForPrivacy(rec);
-    redacted.startingUp = 0;
-    parsed.record = redacted;
-    msg.data = JSON.stringify(parsed);
 
     return e.next();
   });

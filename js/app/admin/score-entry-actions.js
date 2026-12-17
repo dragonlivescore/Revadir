@@ -781,6 +781,15 @@ export const adminScoreEntryActionsMixin = {
     }
   },
 
+  async scoreEntryOpenSetup() {
+    const closed = await this.closeScoreEntry("admin");
+    if (!closed) return;
+    this.state.openAdminAccordion = "setup";
+    getAdminUI()?.renderAccordionsState?.(this);
+    const el = document.getElementById("admin-setup-card");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  },
+
   _scoreEntryScrollSelectedIntoView() {
     const st = this.state.scoreEntry;
     if (!st?.flightId) return;

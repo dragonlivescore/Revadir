@@ -8,6 +8,7 @@ import {
   getSharedNineCode
 } from "../../config/courses.js";
 import { resolvePreferLowerHdcOnTie } from "./config.js";
+import { isPeoriaFormat } from "./peoria.js";
 
 export const strokeCountbackMixin = {
   /**
@@ -130,7 +131,7 @@ export const strokeCountbackMixin = {
 
     const hdcA = Number(a.numericHdc) || 0;
     const hdcB = Number(b.numericHdc) || 0;
-    if (hdcA !== hdcB) {
+    if (Math.abs(hdcA - hdcB) > 1e-6) {
       return hdcA - hdcB;
     }
     return a.flightNumber - b.flightNumber;
@@ -138,6 +139,7 @@ export const strokeCountbackMixin = {
 
   rankGolfers(golfers, rankingMode, settings) {
     const formatType = settings.formatType || "stroke_net";
+    const isPeoria = isPeoriaFormat(formatType);
     const isBestNetScope = rankingMode === "raw_net" || rankingMode === "best_stableford";
     // Phân tách ưu tiên HDC thấp hơn khi bằng điểm riêng giữa Giải Best Net và Các Bảng đấu (không áp dụng cho Best Gross)
     const preferLowerHdc =
@@ -155,41 +157,85 @@ export const strokeCountbackMixin = {
       }
 
       if (rankingMode === "gross") {
-        if (a.grossToPar !== b.grossToPar) return a.grossToPar - b.grossToPar;
+        if (Math.abs((a.grossToPar ?? 0) - (b.grossToPar ?? 0)) > 1e-6) return a.grossToPar - b.grossToPar;
         if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
         if (a.played !== b.played) return b.played - a.played;
         return this.compareByCountback(a, b, "gross", settings);
       }
 
       if (formatType === "stroke_stableford" || rankingMode === "stableford" || rankingMode === "best_stableford") {
-        if (a.stablefordTotal !== b.stablefordTotal) return b.stablefordTotal - a.stablefordTotal;
+        if (Math.abs(a.stablefordTotal - b.stablefordTotal) > 1e-6) return b.stablefordTotal - a.stablefordTotal;
         if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
         if (a.played !== b.played) return b.played - a.played;
-        if (preferLowerHdc && a.numericHdc !== b.numericHdc) return a.numericHdc - b.numericHdc;
+        const hdcA = Number(a.numericHdc) || 0;
+        const hdcB = Number(b.numericHdc) || 0;
+        if (preferLowerHdc && Math.abs(hdcA - hdcB) > 1e-6) return hdcA - hdcB;
         return this.compareByCountback(a, b, "stableford", settings);
       }
 
       if (rankingMode === "raw_net") {
         const netParA = a.rawNetToPar ?? a.officialNetToPar;
         const netParB = b.rawNetToPar ?? b.officialNetToPar;
-        if (netParA !== netParB) return netParA - netParB;
+        const hasNetA = Number.isFinite(netParA);
+        const hasNetB = Number.isFinite(netParB);
+        if (hasNetA !== hasNetB) return hasNetA ? -1 : 1;
+        if (!hasNetA && !hasNetB) {
+          if (a.played !== b.played) return b.played - a.played;
+          const gA = Number.isFinite(a.grossToPar) ? a.grossToPar : 999;
+          const gB = Number.isFinite(b.grossToPar) ? b.grossToPar : 999;
+          if (Math.abs(gA - gB) > 1e-6) return gA - gB;
+          return a.flightNumber - b.flightNumber;
+        }
+        if (Math.abs(netParA - netParB) > 1e-6) return netParA - netParB;
         if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
         if (a.played !== b.played) return b.played - a.played;
-        if (preferLowerHdc && a.numericHdc !== b.numericHdc) return a.numericHdc - b.numericHdc;
+        const hdcA = Number(a.numericHdc) || 0;
+        const hdcB = Number(b.numericHdc) || 0;
+        if (preferLowerHdc && Math.abs(hdcA - hdcB) > 1e-6) return hdcA - hdcB;
         return this.compareByCountback(a, b, "net", settings);
       }
 
-      if (a.officialNetToPar !== b.officialNetToPar) return a.officialNetToPar - b.officialNetToPar;
+      const netParA = a.officialNetToPar;
+      const netParB = b.officialNetToPar;
+      const hasNetA = Number.isFinite(netParA);
+      const hasNetB = Number.isFinite(netParB);
+      if (hasNetA !== hasNetB) return hasNetA ? -1 : 1;
+      if (!hasNetA && !hasNetB) {
+        if (a.played !== b.played) return b.played - a.played;
+        const gA = Number.isFinite(a.grossToPar) ? a.grossToPar : 999;
+        const gB = Number.isFinite(b.grossToPar) ? b.grossToPar : 999;
+        if (Math.abs(gA - gB) > 1e-6) return gA - gB;
+        return a.flightNumber - b.flightNumber;
+      }
+      if (Math.abs(netParA - netParB) > 1e-6) return netParA - netParB;
       if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
       if (a.played !== b.played) return b.played - a.played;
-      if (preferLowerHdc && a.numericHdc !== b.numericHdc) return a.numericHdc - b.numericHdc;
+      const hdcA = Number(a.numericHdc) || 0;
+      const hdcB = Number(b.numericHdc) || 0;
+      if (preferLowerHdc && Math.abs(hdcA - hdcB) > 1e-6) return hdcA - hdcB;
       return this.compareByCountback(a, b, "net", settings);
     });
 
-    return list.map((g, idx) => ({
-      ...g,
-      rank: g.played > 0 ? idx + 1 : null,
-      rankLabel: g.played > 0 ? String(idx + 1) : "-"
-    }));
+    const isNonGrossPeoria =
+      isPeoria &&
+      rankingMode !== "gross" &&
+      rankingMode !== "stableford" &&
+      rankingMode !== "best_stableford";
+    let netRankSeq = 0;
+
+    return list.map((g, idx) => {
+      if (g.played <= 0) {
+        return { ...g, rank: null, rankLabel: "-" };
+      }
+      if (isNonGrossPeoria && !Number.isFinite(g.officialNet)) {
+        return { ...g, rank: null, rankLabel: "-" };
+      }
+      const rankVal = isNonGrossPeoria ? ++netRankSeq : idx + 1;
+      return {
+        ...g,
+        rank: rankVal,
+        rankLabel: String(rankVal)
+      };
+    });
   }
 };

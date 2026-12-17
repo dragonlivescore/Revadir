@@ -2,7 +2,17 @@
  * Hằng số màu sắc đội, hàm định dạng dùng chung & trình chọn/nén ảnh Logo/CLB cho Admin UI.
  */
 
-import { TOURNAMENT_FORMATS } from "../../engines/stroke-play-engine.js";
+import {
+  TOURNAMENT_FORMATS,
+  isStrokePlayFormat,
+  isPeoriaFormat,
+  normalizePeoriaConfig,
+  PEORIA_ROUNDING_OPTIONS,
+  PEORIA_CAP_SCOPE_OPTIONS,
+  roundPeoriaValue,
+  formatPeoriaNumber
+} from "../../engines/stroke-play-engine.js";
+import { getCourseData, normalizeActiveCourseCombos } from "../../config/courses.js";
 import {
   MatchPlayEngine,
   MATCH_UP_ROUNDING_OPTIONS,
@@ -24,7 +34,6 @@ import {
   resolveEffectiveBannerLayout,
   normalizeTournamentLogoUrls
 } from "../../services/data-service.js";
-import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 
 const PREVIEW_HDC_DIFFS = [1, 2, 3, 4, 5, 6, 8, 10];
@@ -202,6 +211,270 @@ export function renderMatchHandicapFormulaToolHTML({
       </div>
 
       ${recalcSectionHtml}
+    </div>
+  `;
+}
+
+function buildPeoriaPreviewText(formatType, rawConfig) {
+  const cfg = normalizePeoriaConfig(rawConfig, formatType);
+  const mult = cfg.autoMultiplier ? 18 / cfg.hiddenHoleCount : cfg.multiplier;
+  const multText = Number.isInteger(mult) ? String(mult) : mult.toFixed(2).replace(/\.?0+$/, "");
+  const sampleOver = 10;
+  const rawHdc = sampleOver * mult * (cfg.allowancePct / 100);
+  const rounded = roundPeoriaValue(rawHdc, cfg.roundingMode);
+  const clamped = Math.min(cfg.maxHdc, Math.max(cfg.minHdc, rounded ?? 0));
+  const formatted = formatPeoriaNumber(clamped, cfg.roundingMode);
+  return `Ví dụ minh họa: Tổng Over các hố ẩn = +${sampleOver} → (+${sampleOver} × ${multText} × ${cfg.allowancePct}%) = ${formatted} HDC (chặn [${cfg.minHdc}..${cfg.maxHdc}])`;
+}
+
+function formatPeoriaFormulaSummary(cfg) {
+  const mult = cfg.autoMultiplier ? 18 / cfg.hiddenHoleCount : cfg.multiplier;
+  const multText = Number.isInteger(mult) ? `${mult}.0` : mult.toFixed(2).replace(/0+$/, "").replace(/\.$/, ".0");
+  return `${cfg.hiddenHoleCount} hố ẩn × ${multText} × ${cfg.allowancePct}%`;
+}
+
+export function updatePeoriaPreviewDOM(prefix, formatType, rawConfig) {
+  if (typeof document === "undefined") return;
+  const cfg = normalizePeoriaConfig(rawConfig, formatType);
+  const pill = document.getElementById(`${prefix}-peoria-summary-pill`);
+  if (pill) pill.textContent = formatPeoriaFormulaSummary(cfg);
+  const multInput = document.getElementById(`${prefix}-peoria-multiplier-input`);
+  if (multInput && cfg.autoMultiplier) {
+    multInput.value = String(cfg.multiplier);
+  }
+  const previewEl = document.getElementById(`${prefix}-peoria-preview`);
+  if (previewEl) {
+    previewEl.textContent = buildPeoriaPreviewText(formatType, cfg);
+  }
+}
+
+export function renderPeoriaConfigToolHTML({
+  draftKey = "setupDraft",
+  formatType = "stroke_net",
+  peoriaConfig = null,
+  activeCourseCombos = ["AB"],
+  maxScoreCap = "double_par",
+  isExistingTournament = false
+} = {}) {
+  if (!isPeoriaFormat(formatType)) return "";
+
+  const isSetup = draftKey === "setupDraft";
+  const prefix = isSetup ? "setup" : "ct";
+  const fieldMethod = isSetup ? "updateSetupPeoriaField" : "updateCreatePeoriaField";
+  const toggleMethod = isSetup ? "toggleSetupPeoriaHole" : "toggleCreatePeoriaHole";
+  const drawMethod = isSetup ? "drawSetupPeoriaHoles" : "drawCreatePeoriaHoles";
+  const clearMethod = isSetup ? "clearSetupPeoriaHoles" : "clearCreatePeoriaHoles";
+
+  const cfg = normalizePeoriaConfig(peoriaConfig, formatType);
+  const combos = normalizeActiveCourseCombos(activeCourseCombos, "AB");
+  const isModified = formatType === "stroke_modified_peoria";
+  const summaryText = formatPeoriaFormulaSummary(cfg);
+
+  const roundingOptionsHtml = PEORIA_ROUNDING_OPTIONS.map(
+    (opt) => `<option value="${opt.id}" ${opt.id === cfg.roundingMode ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
+  ).join("");
+
+  const capScopeOptionsHtml = PEORIA_CAP_SCOPE_OPTIONS.map(
+    (opt) => `<option value="${opt.id}" ${opt.id === cfg.holeCapScope ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
+  ).join("");
+
+  const modifiedControlsHtml = isModified
+    ? `
+      <div class="space-y-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Số hố ẩn (1–18)</label>
+            <input type="number" min="1" max="18" step="1" value="${escapeHtml(cfg.hiddenHoleCount)}"
+              oninput="App.${fieldMethod}('hiddenHoleCount', this.value, false)"
+              onchange="App.${fieldMethod}('hiddenHoleCount', this.value, true)"
+              class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-amber-500" />
+            <div class="flex items-center gap-1 mt-1">
+              ${[6, 9, 12]
+                .map(
+                  (presetCount) => `
+                    <button type="button" onclick="App.${fieldMethod}('hiddenHoleCount', ${presetCount}, true)"
+                      class="flex-1 px-1.5 py-0.5 rounded border text-[10px] font-extrabold transition ${
+                        cfg.hiddenHoleCount === presetCount
+                          ? "bg-amber-600 border-amber-600 text-white"
+                          : "bg-white border-amber-300 text-amber-950 hover:bg-amber-50"
+                      }">${presetCount} hố</button>
+                  `
+                )
+                .join("")}
+            </div>
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Hệ số nhân (Multiplier)</label>
+            <input id="${prefix}-peoria-multiplier-input" type="number" step="0.1" min="0.1" max="6" value="${escapeHtml(cfg.multiplier)}"
+              ${cfg.autoMultiplier ? "disabled readonly" : ""}
+              oninput="App.${fieldMethod}('multiplier', this.value, false)"
+              onchange="App.${fieldMethod}('multiplier', this.value, true)"
+              class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-amber-500 disabled:bg-slate-100 disabled:text-slate-500" />
+            <label class="inline-flex items-center gap-1.5 mt-1 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+              <input type="checkbox" ${cfg.autoMultiplier ? "checked" : ""}
+                onchange="App.${fieldMethod}('autoMultiplier', this.checked, true)"
+                class="w-3.5 h-3.5 rounded accent-amber-600" />
+              <span>Tự động (18 / số hố)</span>
+            </label>
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Hệ số % Allowance</label>
+            <input type="number" min="10" max="150" step="5" value="${escapeHtml(cfg.allowancePct)}"
+              oninput="App.${fieldMethod}('allowancePct', this.value, false)"
+              onchange="App.${fieldMethod}('allowancePct', this.value, true)"
+              class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-amber-500" />
+            <div class="text-[10px] text-slate-500 mt-1">Mặc định chuẩn: 80%</div>
+          </div>
+        </div>
+      </div>
+    `
+    : `
+      <div class="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+        <span class="text-[11px] font-bold text-amber-950">Công thức chuẩn áp dụng:</span>
+        <span class="px-2.5 py-0.5 rounded-full bg-white border border-amber-300 text-xs font-black text-amber-900 tabular-nums">${escapeHtml(summaryText)}</span>
+      </div>
+    `;
+
+  const combosHtml = combos
+    .map((comboId) => {
+      const course = getCourseData(comboId);
+      const selectedSet = new Set(cfg.hiddenHolesByCombo[comboId] || []);
+      const selectedCount = selectedSet.size;
+      const hiddenParTotal = course.holes.reduce(
+        (sum, h) => sum + (selectedSet.has(h.holeNumber) ? h.par : 0),
+        0
+      );
+      const isComplete = selectedCount === cfg.hiddenHoleCount;
+
+      const renderNineGrid = (title, holes) => `
+        <div class="space-y-1">
+          <div class="text-[10px] font-black uppercase tracking-wide text-slate-500">${escapeHtml(title)}</div>
+          <div class="grid grid-cols-3 sm:grid-cols-9 gap-1.5">
+            ${holes
+              .map((h) => {
+                const active = selectedSet.has(h.holeNumber);
+                return `
+                  <button type="button" onclick="App.${toggleMethod}('${comboId}', ${h.holeNumber})"
+                    class="px-1.5 py-1.5 rounded-lg border text-center transition ${
+                      active
+                        ? "bg-amber-500 border-amber-600 text-slate-950 shadow-xs"
+                        : "bg-white border-slate-300 text-slate-700 hover:border-amber-400 hover:bg-amber-50/60"
+                    }">
+                    <div class="text-[11px] font-black leading-tight tabular-nums">Hố #${h.holeNumber}</div>
+                    <div class="text-[9.5px] font-bold opacity-80 leading-tight">Par ${h.par}</div>
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `;
+
+      return `
+        <div class="rounded-xl bg-slate-50/80 border border-slate-200 p-2.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-black tabular-nums ${
+              isComplete
+                ? "bg-emerald-100 border-emerald-300 text-emerald-900"
+                : "bg-amber-100 border-amber-300 text-amber-950"
+            }">
+              Sân ${escapeHtml(comboId)}: Đã chọn ${selectedCount}/${cfg.hiddenHoleCount} hố • Tổng Par ẩn: ${hiddenParTotal}
+            </span>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="App.${drawMethod}('${comboId}')"
+                class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition">
+                🎲 Rút ngẫu nhiên cân bằng Par
+              </button>
+              <button type="button" onclick="App.${clearMethod}('${comboId}')"
+                class="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-bold transition">
+                Xóa chọn
+              </button>
+            </div>
+          </div>
+
+          ${renderNineGrid(`9 Hố Đầu (${course.frontNine.shortLabel})`, course.frontNine.holes)}
+          ${renderNineGrid(`9 Hố Sau (${course.backNine.shortLabel})`, course.backNine.holes)}
+        </div>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="rounded-xl bg-white border border-amber-300 p-3 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="text-xs font-black text-amber-950">🎯 Cấu Hình Hố Ẩn &amp; Công Thức Peoria</div>
+        <span id="${prefix}-peoria-summary-pill" class="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10.5px] font-black text-amber-950 tabular-nums">${escapeHtml(summaryText)}</span>
+      </div>
+
+      <div class="rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 text-[11.5px] font-bold text-sky-950 leading-snug">
+        📋 Chế độ tính điểm sau trận (Không cần Live Score / Caddie) — BTC nhập thẻ điểm 18 hố tại màn Nhập Điểm Tay.
+      </div>
+
+      ${modifiedControlsHtml}
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Làm tròn Peoria HDC</label>
+          <select onchange="App.${fieldMethod}('roundingMode', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none focus:border-amber-500">
+            ${roundingOptionsHtml}
+          </select>
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Phạm vi áp dụng trần hố (${escapeHtml(maxScoreCap || "none")})</label>
+          <select onchange="App.${fieldMethod}('holeCapScope', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none focus:border-amber-500">
+            ${capScopeOptionsHtml}
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">HDC tối thiểu (Min HDC)</label>
+          <input type="number" min="-18" max="36" step="0.5" value="${escapeHtml(cfg.minHdc)}"
+            oninput="App.${fieldMethod}('minHdc', this.value, false)"
+            onchange="App.${fieldMethod}('minHdc', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-center outline-none focus:border-amber-500" />
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">HDC tối đa (Max HDC)</label>
+          <input type="number" min="0" max="54" step="0.5" value="${escapeHtml(cfg.maxHdc)}"
+            oninput="App.${fieldMethod}('maxHdc', this.value, false)"
+            onchange="App.${fieldMethod}('maxHdc', this.value, true)"
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-center outline-none focus:border-amber-500" />
+        </div>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+          <input type="checkbox" ${cfg.autoAssignDivision !== false ? "checked" : ""}
+            onchange="App.${fieldMethod}('autoAssignDivision', this.checked, true)"
+            class="w-4 h-4 rounded accent-emerald-600 shrink-0" />
+          <span>Tự động chia bảng theo Peoria HDC sau khi đủ 18 hố</span>
+        </label>
+        ${
+          isExistingTournament
+            ? `
+              <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" ${cfg.revealPublic ? "checked" : ""}
+                  onchange="App.${fieldMethod}('revealPublic', this.checked, true)"
+                  class="w-4 h-4 rounded accent-amber-600 shrink-0" />
+                <span>Công bố kết quả &amp; Hố ẩn công khai</span>
+              </label>
+            `
+            : ""
+        }
+      </div>
+
+      <div id="${prefix}-peoria-preview" class="rounded-lg bg-amber-50/70 border border-amber-200 px-3 py-2 text-[11px] font-bold text-amber-950 tabular-nums">
+        ${escapeHtml(buildPeoriaPreviewText(formatType, cfg))}
+      </div>
+
+      <div class="space-y-2.5 pt-1 border-t border-slate-200">
+        <div class="text-[11px] font-black uppercase text-slate-700">Chọn danh sách Hố Ẩn theo từng cụm sân</div>
+        ${combosHtml}
+      </div>
     </div>
   `;
 }

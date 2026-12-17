@@ -3,7 +3,12 @@
  */
 
 import { getCourseData } from "../../config/courses.js";
-import { getDefaultDivisions, normalizeSearchKey } from "./config.js";
+import {
+  getDefaultDivisions,
+  getNoDivisionFallback,
+  normalizeNegCutLimitValue,
+  normalizeSearchKey
+} from "./config.js";
 
 export const strokeHandicapMixin = {
   normalizeDivisions(rawDivisions) {
@@ -12,23 +17,23 @@ export const strokeHandicapMixin = {
     return arr.map((d, idx) => {
       const minHdc = Number.isFinite(Number(d.minHdc)) ? Number(d.minHdc) : 0;
       const maxHdc = Number.isFinite(Number(d.maxHdc)) ? Number(d.maxHdc) : 36;
-      let negCutLimit = null;
-      if (d.negCutLimit !== null && d.negCutLimit !== undefined && d.negCutLimit !== "" && d.negCutLimit !== "none") {
-        const parsed = Number(d.negCutLimit);
-        if (Number.isFinite(parsed) && parsed !== 0) {
-          negCutLimit = -Math.abs(Math.round(parsed));
-        } else if (parsed === 0) {
-          negCutLimit = 0;
-        }
-      }
+      const negCutLimit = normalizeNegCutLimitValue(d.negCutLimit);
       return {
         id: String(d.id || `div_${idx + 1}`).trim(),
         name: String(d.name || String.fromCharCode(65 + idx)).trim(),
         minHdc: Math.min(minHdc, maxHdc),
         maxHdc: Math.max(minHdc, maxHdc),
-        negCutLimit
+        negCutLimit,
+        ...(d.isNoDivision ? { isNoDivision: true } : {})
       };
     });
+  },
+
+  getEffectiveDivisions(settings = {}) {
+    if (settings && settings.noDivisions === true) {
+      return [getNoDivisionFallback(settings)];
+    }
+    return this.normalizeDivisions(settings?.divisions);
   },
 
   getHandicapStrokesOnHole(courseHdc, strokeIndex) {
@@ -162,6 +167,10 @@ export const strokeHandicapMixin = {
     const numHdc = Number.isFinite(Number(hdcValue)) && Number(hdcValue) > -900 ? Number(hdcValue) : 0;
     const matched = divs.find((d) => numHdc >= d.minHdc && numHdc <= d.maxHdc);
     if (matched) return { division: matched, isAuto: true };
+
+    const floored = Math.floor(numHdc);
+    const matchedFloored = divs.find((d) => floored >= d.minHdc && floored <= d.maxHdc);
+    if (matchedFloored) return { division: matchedFloored, isAuto: true };
 
     const sorted = [...divs].sort((a, b) => a.minHdc - b.minHdc);
     if (numHdc < sorted[0].minHdc) return { division: sorted[0], isAuto: true };

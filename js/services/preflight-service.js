@@ -12,7 +12,13 @@ import {
   normalizeActiveCourseCombos,
   parseCourseComboInput
 } from "../config/courses.js";
-import { isAutoSys36Hdc, isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import {
+  isAutoSys36Hdc,
+  isStrokePlayFormat,
+  isPeoriaFormat,
+  isNoLiveScoreFormat,
+  normalizePeoriaConfig
+} from "../engines/stroke-play-engine.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../engines/match-play-engine.js";
 import { getResultStatusMeta, normalizeResultStatus } from "./audit-service.js";
 
@@ -94,6 +100,18 @@ function extractBackupTimestamp(item) {
 function checkMissingHandicap(tournament, isStroke) {
   const settings = tournament?.settings || {};
   const formatType = settings.formatType || "stroke_net";
+  if (isPeoriaFormat(formatType)) {
+    return {
+      id: "missing_handicap",
+      title: "Handicap (HDC) Golfer",
+      status: PREFLIGHT_STATUS.OK,
+      summary: "Thể thức Peoria tự tính Handicap từ các hố ẩn — không cần nhập HDC trước.",
+      details: [],
+      actionLabel: "Xem danh sách",
+      jumpAction: "setAdminFlightSearch",
+      jumpArg: ""
+    };
+  }
   const invalidList = [];
   const missingList = [];
   const sys36List = [];
@@ -521,6 +539,18 @@ function checkInvalidCourseCombo(tournament, isStroke) {
 
 function checkUnsyncedPins(tournament, isStroke, privateVault) {
   const settings = tournament?.settings || {};
+  if (isNoLiveScoreFormat(settings.formatType)) {
+    return {
+      id: "unsynced_pins",
+      title: "Mã PIN Caddie & Kho PIN",
+      status: PREFLIGHT_STATUS.OK,
+      summary: "Giải không dùng Caddie Live Score — không yêu cầu mã PIN Caddie.",
+      details: [],
+      actionLabel: "Quản lý PIN",
+      jumpAction: "toggleAdminAccordion",
+      jumpArg: "excel"
+    };
+  }
   const entities = isStroke
     ? Array.isArray(tournament?.flights)
       ? tournament.flights
@@ -1072,6 +1102,73 @@ function checkResultStatus(tournament) {
   };
 }
 
+function checkPeoriaHiddenHoles(tournament) {
+  const settings = tournament?.settings || {};
+  const formatType = settings.formatType || "stroke_double_peoria";
+  const peoriaCfg = normalizePeoriaConfig(settings.peoriaConfig, formatType);
+  const activeCombos = normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo);
+  const comboSet = new Set(activeCombos);
+  const flights = Array.isArray(tournament?.flights) ? tournament.flights : [];
+  flights.forEach((fl) => {
+    const parsed = parseCourseComboInput(fl?.courseCombo);
+    if (parsed && COURSE_COMBINATIONS[parsed]) {
+      comboSet.add(parsed);
+    }
+  });
+
+  const combos = Array.from(comboSet);
+  const emptyCombos = [];
+  const mismatchCombos = [];
+
+  combos.forEach((comboId) => {
+    const list = Array.isArray(peoriaCfg.hiddenHolesByCombo?.[comboId])
+      ? peoriaCfg.hiddenHolesByCombo[comboId]
+      : [];
+    if (list.length === 0) {
+      emptyCombos.push(`Cụm sân ${comboId}: chưa chọn hố ẩn (0/${peoriaCfg.hiddenHoleCount})`);
+    } else if (list.length !== peoriaCfg.hiddenHoleCount) {
+      mismatchCombos.push(`Cụm sân ${comboId}: đã chọn ${list.length}/${peoriaCfg.hiddenHoleCount} hố ẩn`);
+    }
+  });
+
+  if (emptyCombos.length > 0) {
+    return {
+      id: "peoria_hidden_holes",
+      title: "Hố ẩn Peoria",
+      status: PREFLIGHT_STATUS.BLOCKED,
+      summary: `Có ${emptyCombos.length} cụm sân chưa thiết lập hố ẩn Peoria.`,
+      details: [...emptyCombos, ...mismatchCombos].slice(0, 12),
+      actionLabel: "Thiết lập hố ẩn",
+      jumpAction: "toggleAdminAccordion",
+      jumpArg: "setup"
+    };
+  }
+
+  if (mismatchCombos.length > 0) {
+    return {
+      id: "peoria_hidden_holes",
+      title: "Hố ẩn Peoria",
+      status: PREFLIGHT_STATUS.WARNING,
+      summary: `Số lượng hố ẩn trên ${mismatchCombos.length} cụm sân chưa khớp cấu hình (${peoriaCfg.hiddenHoleCount} hố).`,
+      details: mismatchCombos.slice(0, 12),
+      actionLabel: "Kiểm tra hố ẩn",
+      jumpAction: "toggleAdminAccordion",
+      jumpArg: "setup"
+    };
+  }
+
+  return {
+    id: "peoria_hidden_holes",
+    title: "Hố ẩn Peoria",
+    status: PREFLIGHT_STATUS.OK,
+    summary: `Đã cấu hình đủ ${peoriaCfg.hiddenHoleCount} hố ẩn cho ${combos.length} cụm sân (${combos.join(", ")}).`,
+    details: [],
+    actionLabel: "Xem cấu hình hố ẩn",
+    jumpAction: "toggleAdminAccordion",
+    jumpArg: "setup"
+  };
+}
+
 /**
  * Đánh giá toàn diện 10 hạng mục Preflight trước khi bắt đầu hoặc phát hành giải đấu.
  */
@@ -1093,6 +1190,10 @@ export function evaluateTournamentPreflight(context = {}) {
     checkServiceWorkerVersion(safeCtx.swStatus),
     checkResultStatus(tournament)
   ];
+
+  if (isPeoriaFormat(tournament?.settings?.formatType)) {
+    checks.push(checkPeoriaHiddenHoles(tournament));
+  }
 
   let ok = 0;
   let warning = 0;

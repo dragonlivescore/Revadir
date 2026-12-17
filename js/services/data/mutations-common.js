@@ -14,9 +14,12 @@ import {
   getDefaultPrizeConfig,
   normalizeGuestConfig,
   normalizeManualPrizes,
+  normalizeNegCutLimitValue,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode,
-  resolvePreferLowerHdcOnTie
+  resolvePreferLowerHdcOnTie,
+  normalizePeoriaConfig,
+  isPeoriaPublicRevealed
 } from "../../engines/stroke-play-engine.js";
 import {
   sanitizeClubName,
@@ -200,7 +203,11 @@ export const mutationsCommonMixin = {
       countbackShotgunMode: rawSettings.countbackShotgunMode || "course_card",
       caddieScoringMode: rawSettings.caddieScoringMode === "single_player" ? "single_player" : "flight",
       sys36MaxHdc: Math.max(0, Number(rawSettings.sys36MaxHdc) || 36),
+      peoriaConfig: normalizePeoriaConfig(rawSettings.peoriaConfig, formatType),
+      peoriaHiddenByPrivacy: Boolean(rawSettings.peoriaHiddenByPrivacy === true),
       divisions: StrokePlayEngine.normalizeDivisions(rawSettings.divisions),
+      noDivisions: Boolean(rawSettings.noDivisions === true),
+      noDivisionNegCutLimit: normalizeNegCutLimitValue(rawSettings.noDivisionNegCutLimit),
       prizeConfig: {
         ...getDefaultPrizeConfig(),
         ...(rawSettings.prizeConfig || {}),
@@ -591,6 +598,12 @@ export const mutationsCommonMixin = {
       updatedAt: base.updatedAt
     });
     if (normalizedShell?.settings) {
+      if (
+        !Object.prototype.hasOwnProperty.call(rawSettingsPatch || {}, "peoriaHiddenByPrivacy") &&
+        isPeoriaPublicRevealed(normalizedShell.settings)
+      ) {
+        normalizedShell.settings.peoriaHiddenByPrivacy = false;
+      }
       applyLogoFieldsToSettings(
         normalizedShell.settings,
         mergedRawSettings,

@@ -17,7 +17,8 @@ import {
   normalizeGuestConfig,
   normalizeSearchKey,
   normalizeTeamCompetitionConfig,
-  normalizeTeamDivisionCode
+  normalizeTeamDivisionCode,
+  isNoLiveScoreFormat
 } from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
 import { suggestNextSequentialPin } from "../../services/excel/schema.js";
@@ -313,6 +314,7 @@ export const adminRosterMixin = {
     const allFlights = app.state.evaluation.evaluatedFlights || [];
     const usedCombos = app.state.evaluation.usedCourseCombos || ["AB"];
     const curCourseFilter = app.state.adminFlightCourseFilter || "all";
+    const isNoLive = isNoLiveScoreFormat(app.state.tournament?.settings?.formatType);
 
     if (filterWrap) {
       if (usedCombos.length <= 1) {
@@ -372,6 +374,7 @@ export const adminRosterMixin = {
         : `${flights.length} Flight • ${app.state.evaluation.totalGolfers} Golfer`;
     }
     if (togglePinBtn) {
+      togglePinBtn.classList.toggle("hidden", isNoLive);
       togglePinBtn.innerHTML = app.state.showAdminPins ? `<span>🙈 Ẩn mã PIN</span>` : `<span>👁 Hiện mã PIN</span>`;
     }
 
@@ -398,8 +401,8 @@ export const adminRosterMixin = {
         const safeId = escapeJsStr(fl.id);
         const lockState = StrokePlayEngine.getFlightLockState(fl, s, app.state.tournament.settings, DataService.nowServer());
         const pinBadge = app.state.showAdminPins
-          ? `<span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 font-mono text-xs font-black">PIN: ${escapeHtml(fl.pin)}</span>`
-          : `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 font-mono text-xs font-bold">PIN: ••••</span>`;
+          ? `<span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 font-mono text-xs font-black ${isNoLive ? "hidden" : ""}">PIN: ${escapeHtml(fl.pin)}</span>`
+          : `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 font-mono text-xs font-bold ${isNoLive ? "hidden" : ""}">PIN: ••••</span>`;
 
         const golfersSummary = fl.players
           .map(
@@ -455,7 +458,7 @@ export const adminRosterMixin = {
                 <button type="button" onclick="App.openScoreEntry('${safeId}')" class="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-extrabold transition">
                   ⌨️ Nhập điểm
                 </button>
-                <button type="button" onclick="App.enterCaddieFlight('${safeId}')" class="px-3 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-bold transition">
+                <button type="button" onclick="App.enterCaddieFlight('${safeId}')" class="px-3 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-bold transition ${isNoLive ? "hidden" : ""}">
                   Mở Caddie
                 </button>
                 <button type="button" onclick="App.editAdminFlight('${safeId}')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition">

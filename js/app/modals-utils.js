@@ -2,7 +2,7 @@
  * Modal Scorecard 18 hố, Modal nhập PIN, cập nhật Service Worker & tiện ích giao diện chung.
  */
 
-import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, isNoLiveScoreFormat } from "../engines/stroke-play-engine.js";
 import { DataService } from "../services/data-service.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { escapeHtml, hexToRgbaSafe } from "../utils/dom.js";
@@ -209,6 +209,10 @@ export const modalsUtilsMixin = {
   },
 
   openPinModal(target) {
+    if (target === "caddie" && isNoLiveScoreFormat(this.state.tournament?.settings?.formatType)) {
+      this.showToast("Thể thức Peoria không dùng Caddie Live Score — vui lòng vào Admin → Nhập Điểm Tay.");
+      return;
+    }
     if (target === "admin" && this.state.adminUnlocked) {
       this.navigate("admin");
       return;
@@ -297,6 +301,11 @@ export const modalsUtilsMixin = {
     }
 
     const targetRole = this.state.pinModalTarget === "admin" ? "admin" : "caddie";
+    if (targetRole === "caddie" && isNoLiveScoreFormat(this.state.tournament?.settings?.formatType)) {
+      this.closePinModal();
+      this.showToast("Thể thức Peoria không dùng Caddie Live Score — vui lòng vào Admin → Nhập Điểm Tay.");
+      return;
+    }
     this._pinSubmitting = true;
     errEl.classList.add("hidden");
     inputEl.readOnly = true;

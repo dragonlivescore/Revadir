@@ -15,15 +15,18 @@ import {
   canGolferWinPrize,
   normalizeManualPrizes
 } from "./config.js";
+import { isPeoriaFormat } from "./peoria.js";
 
 export const strokePrizeMixin = {
   evaluateTournament(tournament) {
     const settings = tournament.settings || {};
     const formatType = settings.formatType || "stroke_net";
+    const isPeoria = isPeoriaFormat(formatType);
     const comboId = normalizeCourseComboId(settings.courseCombo || "AB");
     const activeCourseCombos = normalizeActiveCourseCombos(settings.activeCourseCombos, comboId);
     const course = getCourseData(comboId);
-    const divisions = this.normalizeDivisions(settings.divisions);
+    const noDivisions = Boolean(settings.noDivisions === true);
+    const divisions = this.getEffectiveDivisions(settings);
     const prizeConfig = {
       ...getDefaultPrizeConfig(),
       ...(settings.prizeConfig || {})
@@ -118,7 +121,7 @@ export const strokePrizeMixin = {
         ? manualBg.golfer
         : grossRanked.find(
             (g) =>
-              g.played > 0 &&
+              (isPeoria ? g.isFinished : g.played > 0) &&
               !reservedManualGolferIds.has(g.id) &&
               canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
           );
@@ -147,7 +150,7 @@ export const strokePrizeMixin = {
         ? manualBn.golfer
         : netRanked.find(
             (g) =>
-              g.played > 0 &&
+              (isPeoria ? g.isFinished && g.officialNet !== null && Number.isFinite(g.officialNet) : g.played > 0) &&
               !awardedIds.has(g.id) &&
               !reservedManualGolferIds.has(g.id) &&
               canGolferWinPrize(g, { type: "best_net" }, guestConfig)
@@ -173,6 +176,7 @@ export const strokePrizeMixin = {
 
     divisions.forEach((div) => {
       const rankedInDiv = divisionLeaderboards[div.id] || [];
+      const isNoDiv = Boolean(noDivisions || div.isNoDivision);
       const divUpper = String(div.name || "").trim().toUpperCase();
       const divBadgeTitle = divUpper.startsWith("BẢNG") ? divUpper : `BẢNG ${divUpper}`;
       for (const tpl of rankTemplates) {
@@ -182,18 +186,25 @@ export const strokePrizeMixin = {
           ? manualDiv.golfer
           : rankedInDiv.find(
               (candidate) =>
-                candidate.played > 0 &&
+                (isPeoria
+                  ? candidate.isFinished && candidate.officialNet !== null && Number.isFinite(candidate.officialNet)
+                  : candidate.played > 0) &&
                 !awardedIds.has(candidate.id) &&
                 !reservedManualGolferIds.has(candidate.id) &&
-                canGolferWinPrize(candidate, { type: "division", slot: tpl.idx, divisionId: div.id }, guestConfig)
+                canGolferWinPrize(
+                  candidate,
+                  { type: "division", slot: tpl.idx, divisionId: div.id, isNoDivision: isNoDiv },
+                  guestConfig
+                )
             );
         if (!winner) continue;
         awardedIds.add(winner.id);
         prizeByGolferId.set(winner.id, {
           code: prizeCode,
-          label: `${tpl.icon} ${tpl.prefix} ${divBadgeTitle}`,
+          label: isNoDiv ? `${tpl.icon} GIẢI ${tpl.prefix}` : `${tpl.icon} ${tpl.prefix} ${divBadgeTitle}`,
           tier: tpl.tier,
           divisionId: div.id,
+          isNoDivision: isNoDiv,
           isOfficial: Boolean(winner.isFinished),
           ...(manualDiv
             ? {
@@ -239,6 +250,7 @@ export const strokePrizeMixin = {
       course,
       activeCourseCombos,
       usedCourseCombos: usedCourseCombos.length > 0 ? usedCourseCombos : [comboId],
+      noDivisions,
       divisions,
       prizeConfig,
       guestConfig,

@@ -17,6 +17,9 @@ import {
   COUNTBACK_RULE_OPTIONS,
   COUNTBACK_SHOTGUN_OPTIONS,
   AUTO_SYS36_HDC_SENTINEL,
+  NO_DIVISION_ID,
+  normalizeNegCutLimitValue,
+  getNoDivisionFallback,
   isAutoSys36Hdc,
   isStrokePlayFormat,
   getDefaultDivisions,
@@ -36,6 +39,22 @@ import {
   canGolferWinPrize,
   normalizeManualPrizes
 } from "./stroke-play/config.js";
+import {
+  PEORIA_FORMAT_IDS,
+  PEORIA_ROUNDING_OPTIONS,
+  PEORIA_CAP_SCOPE_OPTIONS,
+  DEFAULT_PEORIA_CONFIG,
+  isPeoriaFormat,
+  isNoLiveScoreFormat,
+  isPeoriaPublicRevealed,
+  getDefaultPeoriaConfigForFormat,
+  normalizePeoriaConfig,
+  roundScore1dp,
+  roundPeoriaValue,
+  formatPeoriaNumber,
+  drawBalancedHiddenHoles,
+  calculatePeoriaHandicap
+} from "./stroke-play/peoria.js";
 import { strokeHandicapMixin } from "./stroke-play/handicap.js";
 import { strokeScoringMixin } from "./stroke-play/scoring.js";
 import { strokeCountbackMixin } from "./stroke-play/countback.js";
@@ -48,6 +67,9 @@ export {
   COUNTBACK_RULE_OPTIONS,
   COUNTBACK_SHOTGUN_OPTIONS,
   AUTO_SYS36_HDC_SENTINEL,
+  NO_DIVISION_ID,
+  normalizeNegCutLimitValue,
+  getNoDivisionFallback,
   isAutoSys36Hdc,
   isStrokePlayFormat,
   getDefaultDivisions,
@@ -65,7 +87,21 @@ export {
   isGuestAutoExcluded,
   isPlayerEffectivelyExcluded,
   canGolferWinPrize,
-  normalizeManualPrizes
+  normalizeManualPrizes,
+  PEORIA_FORMAT_IDS,
+  PEORIA_ROUNDING_OPTIONS,
+  PEORIA_CAP_SCOPE_OPTIONS,
+  DEFAULT_PEORIA_CONFIG,
+  isPeoriaFormat,
+  isNoLiveScoreFormat,
+  isPeoriaPublicRevealed,
+  getDefaultPeoriaConfigForFormat,
+  normalizePeoriaConfig,
+  roundScore1dp,
+  roundPeoriaValue,
+  formatPeoriaNumber,
+  drawBalancedHiddenHoles,
+  calculatePeoriaHandicap
 };
 
 export const StrokePlayEngine = {

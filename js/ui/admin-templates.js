@@ -810,7 +810,7 @@ export const ADMIN_MODALS_HTML = `
   <!-- ======================================================================
        MODAL 5: TẠO GIẢI ĐẤU MỚI HOÀN TOÀN ĐỘC LẬP (TỪ VIEW-DASHBOARD)
        ====================================================================== -->
-  <div id="modal-create-tournament" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeCreateTournamentModal()">
+  <div id="modal-create-tournament" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
     <div class="modal-panel w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[94vh] flex flex-col">
       <div class="bg-[#051814] px-5 sm:px-6 py-4 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
         <div class="flex items-center gap-3 min-w-0">

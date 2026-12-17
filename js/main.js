@@ -11,6 +11,7 @@
  */
 
 import { DataService, sanitizeTournamentSlug } from "./services/data-service.js";
+import { isNoLiveScoreFormat } from "./engines/stroke-play-engine.js";
 import { navigationMixin } from "./app/navigation.js";
 import { modalsUtilsMixin } from "./app/modals-utils.js";
 import {
@@ -278,7 +279,6 @@ export const App = {
         this.closeOpsDashboard();
         this.closeAuditModal();
         this.closeSystemLoginModal();
-        this.closeCreateTournamentModal();
       }
       if (e.altKey && (e.key === "d" || e.key === "D") && this.state.currentSlug) {
         e.preventDefault();
@@ -449,11 +449,17 @@ bindLazyMethodStubs(
     "downloadHtmlResultReport",
     "copyHtmlResultForExcel",
     "printHtmlResultReport",
+    "onSetupFormatTypeChange",
     "updateSetupMatchHandicapField",
     "applySetupMatchHandicapPreset",
     "recalculateMatchesStartingUp",
     "cancelRecalculateMatchesStartingUp",
+    "updateSetupPeoriaField",
+    "toggleSetupPeoriaHole",
+    "drawSetupPeoriaHoles",
+    "clearSetupPeoriaHoles",
     "scoreEntryToggleHelp",
+    "scoreEntryOpenSetup",
     "closeScoreEntry",
     "scoreEntryClearSearch",
     "openManualPrizeOverrideFromExport",
@@ -481,6 +487,10 @@ bindLazyMethodStubs(
     "onCreateMatchStrategyChange",
     "updateCreateMatchHandicapField",
     "applyCreateMatchHandicapPreset",
+    "updateCreatePeoriaField",
+    "toggleCreatePeoriaHole",
+    "drawCreatePeoriaHoles",
+    "clearCreatePeoriaHoles",
     "onCreateMatchDaysChange",
     "updateCreateDivision",
     "addCreateDivision",
@@ -561,6 +571,10 @@ App._tryResumeCaddieSession = function () {
   const slug = sanitizeTournamentSlug(this.state.currentSlug);
   const tournament = this.state.tournament;
   if (!slug || !tournament || typeof localStorage === "undefined") return;
+  if (isNoLiveScoreFormat(tournament?.settings?.formatType)) {
+    this._caddieResumeAttemptedForSlug = slug;
+    return;
+  }
   if (
     this.state.view === "caddie" ||
     this.state.view === "admin" ||

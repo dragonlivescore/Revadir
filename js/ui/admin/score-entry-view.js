@@ -12,7 +12,12 @@
  */
 
 import { getCourseData, normalizeActiveCourseCombos, normalizeCourseComboId } from "../../config/courses.js";
-import { StrokePlayEngine, isAutoSys36Hdc } from "../../engines/stroke-play-engine.js";
+import {
+  StrokePlayEngine,
+  isAutoSys36Hdc,
+  isPeoriaFormat,
+  normalizePeoriaConfig
+} from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
 import { escapeHtml } from "../../utils/dom.js";
 import { formatDivShortLabel } from "./helpers.js";
@@ -487,13 +492,41 @@ export const adminScoreEntryMixin = {
 
     const front = course.holes.slice(0, 9);
     const back = course.holes.slice(9, 18);
+    const isPeoria = isPeoriaFormat(settings.formatType);
+    const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings.peoriaConfig, settings.formatType) : null;
+    const hiddenHoleSet = isPeoria ? new Set(peoriaCfg.hiddenHolesByCombo[comboId] || []) : new Set();
 
     const headerCols = front
-      .map(
-        (h, i) =>
-          `<div class="w-10 text-center text-[11px] font-black text-slate-800 leading-tight tabular-nums">${h.holeNumber}/${back[i].holeNumber}</div>`
-      )
+      .map((h, i) => {
+        const b = back[i];
+        const fStar = hiddenHoleSet.has(h.holeNumber)
+          ? `<span class="text-amber-600" title="Hố ẩn Peoria">★</span>`
+          : "";
+        const bStar = hiddenHoleSet.has(b.holeNumber)
+          ? `<span class="text-amber-600" title="Hố ẩn Peoria">★</span>`
+          : "";
+        return `<div class="w-10 text-center text-[11px] font-black text-slate-800 leading-tight tabular-nums">${h.holeNumber}${fStar}/${b.holeNumber}${bStar}</div>`;
+      })
       .join("");
+
+    const peoriaWarningHtml =
+      isPeoria && (hiddenHoleSet.size === 0 || hiddenHoleSet.size !== peoriaCfg.hiddenHoleCount)
+        ? `
+          <div class="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-xs font-bold text-amber-950">
+              ⚠️ ${
+                hiddenHoleSet.size === 0
+                  ? `Sân ${escapeHtml(comboId)} chưa chọn hố ẩn Peoria (cần ${peoriaCfg.hiddenHoleCount} hố) nên chưa tính được Peoria HDC.`
+                  : `Sân ${escapeHtml(comboId)} mới chọn ${hiddenHoleSet.size}/${peoriaCfg.hiddenHoleCount} hố ẩn Peoria.`
+              }
+            </span>
+            <button type="button" onclick="App.scoreEntryOpenSetup()"
+              class="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black transition shrink-0">
+              ⚙️ Chọn hố ẩn ngay
+            </button>
+          </div>
+        `
+        : "";
 
     const blocks = players
       .map((p, pIdx) => {
@@ -508,12 +541,18 @@ export const adminScoreEntryMixin = {
         const obLocked = metaLocked || (isGuestAutoOB && p.excluded !== true);
 
         const blankSys36 = isAutoSys36Hdc(p.hdc, p.useSystem36);
-        const hdcInputVal = blankSys36 ? "" : String(Math.round(Number(p.hdc) || 0));
-        const autoDivName = blankSys36
-          ? ev.played > 0 && ev.sys36Hdc !== null && ev.sys36Hdc !== undefined
-            ? StrokePlayEngine.resolveDivisionForPlayer("", ev.sys36Hdc, divisions).division.name
-            : "Sys36"
-          : StrokePlayEngine.resolveDivisionForPlayer("", Number(p.hdc) || 0, divisions).division.name;
+        const hdcInputVal = isPeoria ? "" : blankSys36 ? "" : String(Math.round(Number(p.hdc) || 0));
+        const autoDivName = isPeoria
+          ? peoriaCfg.autoAssignDivision !== false
+            ? ev.peoriaReady && ev.peoriaHdc !== null && ev.peoriaHdc !== undefined
+              ? StrokePlayEngine.resolveDivisionForPlayer("", ev.peoriaHdc, divisions).division.name
+              : "Peoria"
+            : StrokePlayEngine.resolveDivisionForPlayer("", Number(p.hdc) > -900 ? Number(p.hdc) || 0 : 0, divisions).division.name
+          : blankSys36
+            ? ev.played > 0 && ev.sys36Hdc !== null && ev.sys36Hdc !== undefined
+              ? StrokePlayEngine.resolveDivisionForPlayer("", ev.sys36Hdc, divisions).division.name
+              : "Sys36"
+            : StrokePlayEngine.resolveDivisionForPlayer("", Number(p.hdc) || 0, divisions).division.name;
         const currentDivId = String(p.divisionId || "").trim();
 
         const divOptionsHtml = [
@@ -573,10 +612,11 @@ export const adminScoreEntryMixin = {
               </div>
 
               <div class="flex items-center gap-1.5 flex-wrap pl-5">
-                <label class="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600" title="Sửa HDC (để trống = System 36)">
+                <label class="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600" title="${isPeoria ? "Peoria tự tính HDC" : "Sửa HDC (để trống = System 36)"}">
                   <span>HDC</span>
-                  <input type="number" step="1" min="-10" max="60" data-se-meta-hdc="${pIdx}" value="${escapeHtml(hdcInputVal)}" ${metaLocked ? "disabled" : ""}
-                    placeholder="S36"
+                  <input type="number" step="1" min="-10" max="60" data-se-meta-hdc="${pIdx}" value="${escapeHtml(hdcInputVal)}" ${metaLocked || isPeoria ? "disabled" : ""}
+                    ${isPeoria ? 'readonly title="Peoria tự tính HDC"' : ""}
+                    placeholder="${isPeoria ? "Peoria" : "S36"}"
                     class="w-12 px-1 py-0.5 text-center bg-white border border-slate-400 focus:border-emerald-600 rounded-[4px] text-xs font-black tabular-nums text-slate-900 outline-none disabled:opacity-65 disabled:cursor-not-allowed" />
                 </label>
 
@@ -636,7 +676,7 @@ export const adminScoreEntryMixin = {
       })
       .join("");
 
-    host.innerHTML = `<div class="space-y-2.5">${blocks || `<p class="text-sm font-bold text-slate-600 p-4">Flight này chưa có golfer.</p>`}</div>`;
+    host.innerHTML = `<div class="space-y-2.5">${peoriaWarningHtml}${blocks || `<p class="text-sm font-bold text-slate-600 p-4">Flight này chưa có golfer.</p>`}</div>`;
     host.dataset.readonly = readOnly ? "1" : "0";
   },
 
@@ -769,12 +809,20 @@ export const adminScoreEntryMixin = {
     }
     const autoDivOpt = host.querySelector(`[data-se-autodiv-opt="${pIdx}"]`);
     if (autoDivOpt) {
+      const isPeoria = isPeoriaFormat(settings.formatType);
+      const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings.peoriaConfig, settings.formatType) : null;
       const blankSys36 = isAutoSys36Hdc(player.hdc, player.useSystem36);
-      const autoDivName = blankSys36
-        ? ev && ev.played > 0 && ev.sys36Hdc !== null && ev.sys36Hdc !== undefined
-          ? StrokePlayEngine.resolveDivisionForPlayer("", ev.sys36Hdc, divisions).division.name
-          : "Sys36"
-        : StrokePlayEngine.resolveDivisionForPlayer("", Number(player.hdc) || 0, divisions).division.name;
+      const autoDivName = isPeoria
+        ? peoriaCfg.autoAssignDivision !== false
+          ? ev && ev.peoriaReady && ev.peoriaHdc !== null && ev.peoriaHdc !== undefined
+            ? StrokePlayEngine.resolveDivisionForPlayer("", ev.peoriaHdc, divisions).division.name
+            : "Peoria"
+          : StrokePlayEngine.resolveDivisionForPlayer("", Number(player.hdc) > -900 ? Number(player.hdc) || 0 : 0, divisions).division.name
+        : blankSys36
+          ? ev && ev.played > 0 && ev.sys36Hdc !== null && ev.sys36Hdc !== undefined
+            ? StrokePlayEngine.resolveDivisionForPlayer("", ev.sys36Hdc, divisions).division.name
+            : "Sys36"
+          : StrokePlayEngine.resolveDivisionForPlayer("", Number(player.hdc) || 0, divisions).division.name;
       autoDivOpt.textContent = `Tự động (${autoDivName})`;
     }
   },

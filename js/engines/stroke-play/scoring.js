@@ -11,12 +11,20 @@ import {
 } from "../../config/courses.js";
 import { MatchPlayEngine } from "../match-play-engine.js";
 import {
+  getNoDivisionFallback,
   isAutoSys36Hdc,
   isGuestGolfer,
   isGuestAutoExcluded,
   isPlayerEffectivelyExcluded,
   normalizeTeamDivisionCode
 } from "./config.js";
+import {
+  isPeoriaFormat,
+  normalizePeoriaConfig,
+  calculatePeoriaHandicap,
+  roundScore1dp,
+  formatPeoriaNumber
+} from "./peoria.js";
 
 export const strokeScoringMixin = {
   evaluateGolfer(player, rawPlayerScores, flightMeta, settings, divisions) {
@@ -26,10 +34,20 @@ export const strokeScoringMixin = {
     const maxScoreCap = settings.maxScoreCap || "none";
     const sys36MaxHdc = Math.max(0, Number(settings.sys36MaxHdc) || 36);
 
+    const isPeoria = isPeoriaFormat(formatType);
+    const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings.peoriaConfig, formatType) : null;
+    const hiddenHoleSet = isPeoria ? new Set(peoriaCfg.hiddenHolesByCombo[course.id] || []) : null;
+
     const scores = this.normalizePlayerScores(rawPlayerScores, comboId);
-    const isBlankHdcSys36 = isAutoSys36Hdc(player.hdc, player.useSystem36);
-    const useSystem36ForPlayer = formatType === "stroke_sys36" || isBlankHdcSys36;
-    const fixedHdc = isBlankHdcSys36 ? 0 : Math.round(Number(player.hdc) || 0);
+    const isBlankHdcSys36 = isPeoria ? false : isAutoSys36Hdc(player.hdc, player.useSystem36);
+    const useSystem36ForPlayer = isPeoria ? false : formatType === "stroke_sys36" || isBlankHdcSys36;
+    const fixedHdc = isBlankHdcSys36
+      ? 0
+      : isPeoria
+        ? Number(player.hdc) > -900
+          ? Number(player.hdc) || 0
+          : 0
+        : Math.round(Number(player.hdc) || 0);
 
     // Bước 1: Tính trước tổng điểm quy đổi System 36 trên các hố đã đánh
     // để xác định ngay `sys36Hdc` cho golfer để trống HDC trước khi tính Net/Cap/Phân bảng.
@@ -82,9 +100,10 @@ export const strokeScoringMixin = {
     for (const hInfo of course.holes) {
       const hNum = hInfo.holeNumber;
       const rawStroke = scores[String(hNum)] || null;
+      const isHiddenHole = isPeoria ? hiddenHoleSet.has(hNum) : false;
       // Nếu cả giải chạy stroke_sys36 thì strokesReceived hố = 0; nếu giải chạy stroke_net/stableford mà golfer trống HDC thì hưởng gậy chấp theo numericHdc (System 36)
       const strokesReceived =
-        formatType === "stroke_sys36"
+        formatType === "stroke_sys36" || isPeoria
           ? 0
           : useSystem36ForPlayer && prePlayed === 0
             ? 0
@@ -96,6 +115,7 @@ export const strokeScoringMixin = {
           par: hInfo.par,
           strokeIndex: hInfo.strokeIndex,
           strokesReceived,
+          isHiddenHole,
           rawGross: null,
           adjustedGross: null,
           isCapped: false,
@@ -109,7 +129,10 @@ export const strokeScoringMixin = {
         continue;
       }
 
-      const effectiveCapMode = formatType === "stroke_stableford" ? "none" : maxScoreCap;
+      const effectiveCapMode =
+        formatType === "stroke_stableford" || (isPeoria && peoriaCfg.holeCapScope === "hidden_only")
+          ? "none"
+          : maxScoreCap;
       const capRes = this.applyMaxScoreCap(rawStroke, hInfo.par, strokesReceived, effectiveCapMode);
       const sys36Pts = this.calcSystem36Points(rawStroke, hInfo.par);
       const stabPts = this.calcStablefordPoints(rawStroke, hInfo.par, strokesReceived);
@@ -155,6 +178,7 @@ export const strokeScoringMixin = {
         par: hInfo.par,
         strokeIndex: hInfo.strokeIndex,
         strokesReceived,
+        isHiddenHole,
         rawGross: rawStroke,
         adjustedGross: capRes.adjustedGross,
         isCapped: capRes.isCapped,
@@ -171,8 +195,24 @@ export const strokeScoringMixin = {
     const thruLabel =
       played === 0 ? (flightMeta.teeTime ? `Tee ${flightMeta.teeTime}` : "-") : isFinished ? "F" : `Thru ${played}`;
 
-    // Tự động phân bảng theo sys36Hdc nếu golfer bỏ trống HDC (hoặc giải System 36)
-    const divMatch = this.resolveDivisionForPlayer(player.divisionId, numericHdc, divisions);
+    const peoriaInfo = isPeoria
+      ? calculatePeoriaHandicap(scores, course.id, settings, this.applyMaxScoreCap)
+      : null;
+
+    let divisionLookupHdc = numericHdc;
+    if (isPeoria) {
+      if (isFinished && peoriaInfo?.ready) {
+        numericHdc = peoriaInfo.peoriaHdc;
+        divisionLookupHdc =
+          peoriaCfg.autoAssignDivision !== false && !player.divisionId ? peoriaInfo.peoriaHdc : fixedHdc;
+      } else {
+        divisionLookupHdc = fixedHdc;
+      }
+    }
+
+    // Tự động phân bảng theo sys36Hdc nếu golfer bỏ trống HDC (hoặc giải System 36), hoặc theo Peoria HDC
+    const effectiveDivisions = settings?.noDivisions === true ? [getNoDivisionFallback(settings)] : divisions;
+    const divMatch = this.resolveDivisionForPlayer(player.divisionId, divisionLookupHdc, effectiveDivisions);
     const division = divMatch.division;
 
     const grossToPar = played > 0 ? rawGrossTotal - parPlayed : null;
@@ -186,7 +226,22 @@ export const strokeScoringMixin = {
     let officialNetToPar = null;
 
     if (played > 0) {
-      if (formatType === "stroke_sys36") {
+      if (isPeoria) {
+        if (isFinished && peoriaInfo?.ready) {
+          const baseGross = peoriaCfg.holeCapScope === "all_holes" ? adjustedGrossTotal : rawGrossTotal;
+          rawNet = roundScore1dp(baseGross - peoriaInfo.peoriaHdc);
+          rawNetToPar = roundScore1dp(rawNet - course.totalPar);
+          officialNet = rawNet;
+          if (division && division.negCutLimit !== null && Number.isFinite(division.negCutLimit)) {
+            netCutMinAllowed = roundScore1dp(course.totalPar + division.negCutLimit);
+            if (rawNet < netCutMinAllowed) {
+              officialNet = netCutMinAllowed;
+              isNetCut = true;
+            }
+          }
+          officialNetToPar = roundScore1dp(officialNet - course.totalPar);
+        }
+      } else if (formatType === "stroke_sys36") {
         if (isFinished) {
           rawNet = adjustedGrossTotal - sys36Hdc;
           rawNetToPar = rawNet - course.totalPar;
@@ -234,13 +289,27 @@ export const strokeScoringMixin = {
           ? getCourseHoleNumbersWithPrimaryNine(comboId, course.frontNine.code)
           : course.holeNumbers;
 
-    const displayInputHdc = isBlankHdcSys36
-      ? played > 0
-        ? `${numericHdc} (S36)`
-        : "Sys36"
-      : fixedHdc;
-    const displayEffectiveHdc = isBlankHdcSys36 && played === 0 ? "Sys36" : numericHdc;
-    const tieCompareHdc = isBlankHdcSys36 && played === 0 ? 99 : numericHdc;
+    const displayInputHdc = isPeoria
+      ? "Peoria"
+      : isBlankHdcSys36
+        ? played > 0
+          ? `${numericHdc} (S36)`
+          : "Sys36"
+        : fixedHdc;
+    const displayEffectiveHdc = isPeoria
+      ? isFinished && peoriaInfo?.ready
+        ? formatPeoriaNumber(peoriaInfo.peoriaHdc, peoriaCfg.roundingMode)
+        : "-"
+      : isBlankHdcSys36 && played === 0
+        ? "Sys36"
+        : numericHdc;
+    const tieCompareHdc = isPeoria
+      ? isFinished && peoriaInfo?.ready
+        ? peoriaInfo.peoriaHdc
+        : 99
+      : isBlankHdcSys36 && played === 0
+        ? 99
+        : numericHdc;
 
     const isGuest = isGuestGolfer(player);
     const manualExcluded = Boolean(player.excluded === true);
@@ -257,7 +326,7 @@ export const strokeScoringMixin = {
       manualExcluded,
       excludedByGuestPolicy,
       excluded: effectiveExcluded,
-      rawHdc: isBlankHdcSys36 ? null : fixedHdc,
+      rawHdc: isPeoria || isBlankHdcSys36 ? null : fixedHdc,
       useSystem36: isBlankHdcSys36,
       inputHdc: displayInputHdc,
       sys36Hdc,
@@ -266,6 +335,7 @@ export const strokeScoringMixin = {
       divisionId: division.id,
       divisionName: division.name,
       divisionNegCutLimit: division.negCutLimit,
+      isNoDivision: Boolean(division.isNoDivision || settings?.noDivisions),
       isAutoDivision: divMatch.isAuto,
       flightId: flightMeta.id,
       flightNumber: flightMeta.flightNumber,
@@ -289,7 +359,7 @@ export const strokeScoringMixin = {
       thruLabel,
       rawGrossTotal: played > 0 ? rawGrossTotal : null,
       adjustedGrossTotal: played > 0 ? adjustedGrossTotal : null,
-      isGrossCapped: cappedHolesCount > 0,
+      isGrossCapped: isPeoria ? peoriaCfg.holeCapScope === "all_holes" && cappedHolesCount > 0 : cappedHolesCount > 0,
       cappedHolesCount,
       grossToPar,
       adjustedGrossToPar,
@@ -304,6 +374,15 @@ export const strokeScoringMixin = {
       netCutMinAllowed,
       officialNetToPar,
       netToParText: this.formatToPar(officialNetToPar, played),
+      peoriaHdc: isPeoria && isFinished && peoriaInfo?.ready ? peoriaInfo.peoriaHdc : null,
+      peoriaReady: Boolean(isPeoria && isFinished && peoriaInfo?.ready),
+      peoriaReason: isPeoria ? (isFinished && peoriaInfo?.ready ? "" : peoriaInfo?.reason || "incomplete_round") : "",
+      peoriaHiddenHoles: isPeoria && peoriaInfo ? peoriaInfo.hiddenHoles : [],
+      peoriaHiddenOver: isPeoria && isFinished && peoriaInfo?.ready ? peoriaInfo.hiddenOverTotal : null,
+      peoriaRoundingMode: isPeoria ? peoriaCfg.roundingMode : null,
+      peoriaMultiplier: isPeoria ? (peoriaInfo ? peoriaInfo.effectiveMultiplier : peoriaCfg.multiplier) : null,
+      peoriaAllowancePct: isPeoria ? peoriaCfg.allowancePct : null,
+      peoriaRawHdc: isPeoria && isFinished && peoriaInfo?.ready ? peoriaInfo.rawPeoriaHdc : null,
       outStats: { played: outPlayed, rawGross: outRawGross, adjustedGross: outAdjustedGross, subMetric: outNetPoints },
       inStats: { played: inPlayed, rawGross: inRawGross, adjustedGross: inAdjustedGross, subMetric: inNetPoints },
       symbolCounts,
@@ -317,7 +396,7 @@ export const strokeScoringMixin = {
 
   evaluateSingleFlight(fl, settings = {}, fIdx = 0) {
     const comboId = normalizeCourseComboId(settings.courseCombo || "AB");
-    const divisions = this.normalizeDivisions(settings.divisions);
+    const divisions = this.getEffectiveDivisions(settings);
     const flightNumber = Number(fl.flightNumber) || fIdx + 1;
     const flightCombo = normalizeCourseComboId(fl.courseCombo || comboId, comboId);
     const flightCourse = getCourseData(flightCombo);

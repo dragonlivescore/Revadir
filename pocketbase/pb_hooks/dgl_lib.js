@@ -249,6 +249,57 @@ function shouldHideMatchPlayLaterDays(settings, opts) {
 }
 
 /**
+ * Kiểm tra xem formatType có thuộc nhóm thể thức Peoria hay không.
+ */
+function isPeoriaFormat(formatType) {
+  const fmt = String(formatType || "").trim().toLowerCase();
+  return (
+    fmt === "stroke_peoria" ||
+    fmt === "stroke_double_peoria" ||
+    fmt === "stroke_modified_peoria"
+  );
+}
+
+/**
+ * Kiểm tra xem kết quả & hố ẩn Peoria có đang phải ẩn công khai hay không.
+ */
+function shouldHidePeoriaResults(settings, opts) {
+  if (opts && opts.includePrivateDays === true) return false;
+  if (!settings || typeof settings !== "object") return false;
+  if (!isPeoriaFormat(settings.formatType)) return false;
+  if (settings.peoriaConfig && settings.peoriaConfig.revealPublic) return false;
+  const status = String(settings.resultStatus || "").trim().toUpperCase();
+  return status !== "OFFICIAL" && status !== "ARCHIVED";
+}
+
+/**
+ * Che kín cấu hình hố ẩn Peoria khi chưa công bố công khai.
+ */
+function redactPeoriaSettingsForPublic(settings) {
+  const src = settings && typeof settings === "object" ? settings : {};
+  const copy = Object.assign({}, src);
+  const rawPeoria =
+    src.peoriaConfig && typeof src.peoriaConfig === "object" ? src.peoriaConfig : {};
+  const peoriaCopy = Object.assign({}, rawPeoria);
+  peoriaCopy.hiddenHolesByCombo = {};
+  copy.peoriaConfig = peoriaCopy;
+  copy.peoriaHiddenByPrivacy = true;
+  return copy;
+}
+
+/**
+ * Xóa điểm số từng hố của flight Peoria khi chưa công bố công khai.
+ */
+function redactFlightForPeoriaPrivacy(flight) {
+  if (!flight || typeof flight !== "object") return flight;
+  const copy = Object.assign({}, flight);
+  delete copy.pin;
+  delete copy.pinHash;
+  copy.scores = {};
+  return copy;
+}
+
+/**
  * Che kín thông tin cặp đấu & điểm của trận Match Play Ngày 2/3 đang ẩn công khai.
  */
 function redactMatchForPrivacy(match) {
@@ -490,6 +541,10 @@ function assertScoringAllowed(opts) {
     return;
   }
 
+  if (actor && actor.isCaddie && isPeoriaFormat(settings && settings.formatType)) {
+    throw fail(403, "PERMISSION_DENIED", "Thể thức Peoria không hỗ trợ Caddie nhập điểm trực tiếp.");
+  }
+
   if (resultStatus === "DRAFT") {
     throw fail(403, "TOURNAMENT_DRAFT", "Giải đang ở trạng thái cấu hình (DRAFT) — chưa mở nhập điểm.");
   }
@@ -663,6 +718,11 @@ function computePublicTournamentEtag(tourn, flights, matches, projection, includ
   const showDay2Public = settings && settings.showDay2Public ? "1" : "0";
   const multiDay = settings && settings.multiDayMatchPlay ? "1" : "0";
   const privFlag = includePrivateDays ? "1" : "0";
+  const peoriaHidden = shouldHidePeoriaResults(settings, {
+    includePrivateDays: includePrivateDays
+  })
+    ? "1"
+    : "0";
 
   const summarizeEntities = (list, idField) => {
     const arr = toEntityList(list);
@@ -696,6 +756,7 @@ function computePublicTournamentEtag(tourn, flights, matches, projection, includ
     multiDay,
     showDay2Public,
     privFlag,
+    peoriaHidden,
     proj,
     flightSig,
     matchSig
@@ -820,7 +881,11 @@ function buildPublicTournamentPayload(appOrTournament, tournamentOrOpts, maybeOp
   const projection = normalizeProjection(opts.projection);
   const tid = tournamentRecord.id;
   const rawSettings = readJsonField(tournamentRecord, "settings", {});
-  const settings = projectSettingsForPublic(rawSettings, projection);
+  const hidePeoria = shouldHidePeoriaResults(rawSettings, opts);
+  let settings = projectSettingsForPublic(rawSettings, projection);
+  if (hidePeoria) {
+    settings = redactPeoriaSettingsForPublic(settings);
+  }
   const hideLaterDays = shouldHideMatchPlayLaterDays(rawSettings, opts);
   const tournRev = Number(tournamentRecord.getInt("rev")) || 0;
 
@@ -838,7 +903,10 @@ function buildPublicTournamentPayload(appOrTournament, tournamentOrOpts, maybeOp
   const tournUpdatedAt = Number(tournamentRecord.getFloat("updatedAt")) || 0;
   let maxUpdated = tournUpdatedAt;
   for (let i = 0; i < flightRecords.length; i++) {
-    const fl = projectFlightForPublic(serializeFlightRecord(flightRecords[i]), projection);
+    let fl = projectFlightForPublic(serializeFlightRecord(flightRecords[i]), projection);
+    if (hidePeoria) {
+      fl = redactFlightForPeoriaPrivacy(fl);
+    }
     flightsMap[fl.id] = fl;
     if (fl.updatedAt > maxUpdated) maxUpdated = fl.updatedAt;
   }
@@ -902,6 +970,11 @@ function buildSingleScorecardDetailPayload(appOrTourn, tournOrType, typeOrId, id
   const slug = tourn.getString("slug");
   const rawSettings = readJsonField(tourn, "settings", {});
   const hideLaterDays = shouldHideMatchPlayLaterDays(rawSettings, opts);
+  const hidePeoria = shouldHidePeoriaResults(rawSettings, opts);
+  let projectedSettings = projectSettingsForPublic(rawSettings, "leaderboard");
+  if (hidePeoria) {
+    projectedSettings = redactPeoriaSettingsForPublic(projectedSettings);
+  }
   const tournRev = Number(tourn.getInt("rev")) || 0;
   const rawType = String(entityType || "").trim().toLowerCase();
 
@@ -930,17 +1003,29 @@ function buildSingleScorecardDetailPayload(appOrTourn, tournOrType, typeOrId, id
   delete entity.pinHash;
 
   let hiddenByPrivacy = false;
+  let peoriaHiddenByPrivacy = false;
   if (resolvedType === "match" && hideLaterDays && Number(entity.day || 1) >= 2) {
     entity = redactMatchForPrivacy(entity);
     hiddenByPrivacy = true;
+  } else if (resolvedType === "flight" && hidePeoria) {
+    entity = redactFlightForPeoriaPrivacy(entity);
+    peoriaHiddenByPrivacy = true;
   }
 
-  const etag = computeScorecardEtag(slug, resolvedType, entity, tournRev, hiddenByPrivacy);
+  const etag = computeScorecardEtag(
+    slug,
+    resolvedType,
+    entity,
+    tournRev,
+    Boolean(hiddenByPrivacy || hidePeoria)
+  );
   return {
     slug: slug,
     entityType: resolvedType,
     entityId: entity.id || cleanId,
     hiddenByPrivacy: hiddenByPrivacy,
+    peoriaHiddenByPrivacy: peoriaHiddenByPrivacy,
+    settings: projectedSettings,
     rev: Number(entity.rev) || 0,
     tournamentRev: tournRev,
     revision: tournRev,
@@ -975,6 +1060,10 @@ module.exports = {
   setResponseHeader,
   sanitizeSettingsForPublic,
   shouldHideMatchPlayLaterDays,
+  isPeoriaFormat,
+  shouldHidePeoriaResults,
+  redactPeoriaSettingsForPublic,
+  redactFlightForPeoriaPrivacy,
   redactMatchForPrivacy,
   projectSettingsForPublic,
   projectFlightForPublic,

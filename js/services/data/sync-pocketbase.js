@@ -11,7 +11,7 @@
  * - Admin: SSE toàn bộ flights/matches của giải + polling `/api/dgl/stats` (hiển thị `X SSE`).
  */
 
-import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, isPeoriaFormat, isPeoriaPublicRevealed } from "../../engines/stroke-play-engine.js";
 import { hasValidTournamentPayload } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { appScheduler } from "../lifecycle-scheduler.js";
@@ -162,7 +162,10 @@ export const syncPocketbaseMixin = {
     const hidesLaterMatchDays = Boolean(
       !isStroke && settings.multiDayMatchPlay && !settings.showDay2Public
     );
-    return !hidesLaterMatchDays;
+    const hidesPeoriaHiddenHoles = Boolean(
+      isPeoriaFormat(settings.formatType) && !isPeoriaPublicRevealed(settings)
+    );
+    return !hidesLaterMatchDays && !hidesPeoriaHiddenHoles;
   },
 
   _recordPbEntityIdMap(rawPayload) {

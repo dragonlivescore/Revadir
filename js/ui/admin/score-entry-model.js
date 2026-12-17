@@ -28,6 +28,7 @@ import {
   normalizeSearchKey,
   normalizeTeamDivisionCode
 } from "../../engines/stroke-play/config.js";
+import { isPeoriaFormat, formatPeoriaNumber } from "../../engines/stroke-play/peoria.js";
 
 export const MIN_STROKE = 1;
 export const MAX_STROKE = 25; // khớp setFlightHoleScores() / setFlightBulkScores()
@@ -47,6 +48,21 @@ const FORMAT_DISPLAY_META = {
     badge: "Đấu Gậy • Stableford",
     titleSuffix: "Nhập Điểm (Stableford)",
     netLabel: "Stableford"
+  },
+  stroke_peoria: {
+    badge: "Đấu Gậy • Peoria",
+    titleSuffix: "Nhập Điểm (Peoria)",
+    netLabel: "Net (Peoria)"
+  },
+  stroke_double_peoria: {
+    badge: "Đấu Gậy • Double Peoria",
+    titleSuffix: "Nhập Điểm (Double Peoria)",
+    netLabel: "Net (DP)"
+  },
+  stroke_modified_peoria: {
+    badge: "Đấu Gậy • Modified Peoria",
+    titleSuffix: "Nhập Điểm (Modified Peoria)",
+    netLabel: "Net (MP)"
   }
 };
 
@@ -534,7 +550,12 @@ export function computeDisplayMetrics(ev, formatType = "stroke_net") {
   const grossText = played > 0 && ev.rawGrossTotal !== null && ev.rawGrossTotal !== undefined ? String(ev.rawGrossTotal) : "";
 
   let hcText = "";
-  if (formatType === "stroke_sys36") {
+  if (isPeoriaFormat(formatType)) {
+    hcText =
+      ev.peoriaReady && ev.peoriaHdc !== null && ev.peoriaHdc !== undefined
+        ? formatPeoriaNumber(ev.peoriaHdc, ev.peoriaRoundingMode)
+        : "…";
+  } else if (formatType === "stroke_sys36") {
     hcText = played > 0 && ev.sys36Hdc !== null && ev.sys36Hdc !== undefined ? String(ev.sys36Hdc) : "S36";
   } else if (ev.useSystem36) {
     hcText = ev.inputHdc !== null && ev.inputHdc !== undefined ? String(ev.inputHdc) : "S36";
@@ -547,6 +568,11 @@ export function computeDisplayMetrics(ev, formatType = "stroke_net") {
   if (played > 0) {
     if (formatType === "stroke_stableford") {
       netText = ev.stablefordTotal !== null && ev.stablefordTotal !== undefined ? String(ev.stablefordTotal) : "";
+    } else if (isPeoriaFormat(formatType)) {
+      netText =
+        ev.peoriaReady && ev.officialNet !== null && ev.officialNet !== undefined
+          ? formatPeoriaNumber(ev.officialNet, ev.peoriaRoundingMode)
+          : "";
     } else if (formatType === "stroke_sys36") {
       if (ev.officialNet !== null && ev.officialNet !== undefined) {
         netText = String(ev.officialNet);

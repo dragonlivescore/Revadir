@@ -11,7 +11,7 @@
  */
 
 import { normalizeActiveCourseCombos } from "../config/courses.js";
-import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, isNoLiveScoreFormat } from "../engines/stroke-play-engine.js";
 import { isActiveInputInside } from "../utils/dom.js";
 import {
   DASHBOARD_VIEW_INNER_HTML,
@@ -19,7 +19,12 @@ import {
   ADMIN_MODALS_HTML,
   SCORE_ENTRY_VIEW_INNER_HTML
 } from "./admin-templates.js";
-import { TEAM_COLOR_PRESETS, adminBrandingMixin, updateMatchFormulaPreviewDOM } from "./admin/helpers.js";
+import {
+  TEAM_COLOR_PRESETS,
+  adminBrandingMixin,
+  updateMatchFormulaPreviewDOM,
+  updatePeoriaPreviewDOM
+} from "./admin/helpers.js";
 import { adminSetupMixin } from "./admin/setup-view.js";
 import { adminRosterMixin } from "./admin/roster-view.js";
 import { adminToolsMixin } from "./admin/tools-view.js";
@@ -37,6 +42,7 @@ export { TEAM_COLOR_PRESETS };
 
 export const AdminUI = {
   updateMatchFormulaPreviewDOM,
+  updatePeoriaPreviewDOM,
   ensureMounted() {
     const dashEl = document.getElementById("view-dashboard");
     if (dashEl && dashEl.dataset.mounted !== "1") {
@@ -114,6 +120,11 @@ export const AdminUI = {
     }
     this.renderMarqueeCard(app, { skipBodyIfFocused: fromBg });
     this.renderScoringLockCard(app, { skipBodyIfFocused: fromBg });
+    const isNoLive = isNoLiveScoreFormat(settings.formatType);
+    document.getElementById("admin-scoring-lock-card")?.classList.toggle("hidden", isNoLive);
+    document.getElementById("btn-admin-global-lock-top")?.classList.toggle("hidden", isNoLive);
+    document.querySelector('button[onclick="App.randomizeAllPins()"]')?.classList.toggle("hidden", isNoLive);
+    document.querySelector('button[onclick="App.copyPinSummary()"]')?.classList.toggle("hidden", isNoLive);
     this.renderEngineControlUI(app);
     try {
       this.renderOpsDashboard(app);

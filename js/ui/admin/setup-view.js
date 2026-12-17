@@ -22,7 +22,9 @@ import {
   isGuestAutoExcluded,
   resolvePreferLowerHdcOnTie,
   normalizeTeamCompetitionConfig,
-  isStrokePlayFormat
+  isStrokePlayFormat,
+  isPeoriaFormat,
+  normalizePeoriaConfig
 } from "../../engines/stroke-play-engine.js";
 import {
   sanitizeLogoUrl,
@@ -39,7 +41,8 @@ import {
   TEAM_COLOR_PRESETS,
   formatCourseHoleRange,
   formatDivShortLabel,
-  renderMatchHandicapFormulaToolHTML
+  renderMatchHandicapFormulaToolHTML,
+  renderPeoriaConfigToolHTML
 } from "./helpers.js";
 
 export const adminSetupMixin = {
@@ -89,6 +92,11 @@ export const adminSetupMixin = {
         autoLockDelaySeconds,
         sys36MaxHdc: Number(s.sys36MaxHdc) || 36,
         divisions: StrokePlayEngine.normalizeDivisions(s.divisions),
+        noDivisions: Boolean(s.noDivisions === true),
+        noDivisionNegCutLimit:
+          s.noDivisionNegCutLimit === null || s.noDivisionNegCutLimit === undefined
+            ? null
+            : Number(s.noDivisionNegCutLimit),
         prizeConfig: {
           enableBestGross: s.prizeConfig?.enableBestGross !== false,
           enableBestNet: Boolean(s.prizeConfig?.enableBestNet),
@@ -124,7 +132,8 @@ export const adminSetupMixin = {
             }))
           : [],
         guestConfig: normalizeGuestConfig(s.guestConfig),
-        teamCompetition: normalizeTeamCompetitionConfig(s.teamCompetition)
+        teamCompetition: normalizeTeamCompetitionConfig(s.teamCompetition),
+        peoriaConfig: normalizePeoriaConfig(s.peoriaConfig, s.formatType)
       })
     );
   },
@@ -226,7 +235,7 @@ export const adminSetupMixin = {
               </div>
               <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
                 <span class="text-[11px] font-semibold text-slate-600">Cắt âm (Negative Net Cut):</span>
-                <select onchange="App.updateSetupDivision(${idx}, 'negCutLimit', this.value)" ${d.formatType !== "stroke_net" ? "disabled" : ""}
+                <select onchange="App.updateSetupDivision(${idx}, 'negCutLimit', this.value)" ${d.formatType !== "stroke_net" && !isPeoriaFormat(d.formatType) ? "disabled" : ""}
                   class="px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 outline-none disabled:opacity-50">
                   ${cutChoices.map((c) => `<option value="${c.v}" ${c.v === cutVal ? "selected" : ""}>${c.l}</option>`).join("")}
                 </select>
@@ -236,10 +245,10 @@ export const adminSetupMixin = {
         })
         .join("");
 
-      modeSpecificHtml = `
-        <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-3.5">
-          <div class="text-xs font-black uppercase tracking-wider text-emerald-800">2. Cấu Hình Chi Tiết Đấu Gậy (Stroke Play)</div>
-
+      const isPeoria = isPeoriaFormat(d.formatType);
+      const caddieModeBlockHtml = isPeoria
+        ? ""
+        : `
           <div class="rounded-xl bg-white border border-emerald-200 p-3 space-y-2">
             <div class="text-xs font-black uppercase tracking-wide text-emerald-900">📱 Chế Độ Nhập Điểm Caddie</div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -273,6 +282,22 @@ export const adminSetupMixin = {
               </button>
             </div>
           </div>
+        `;
+
+      const peoriaToolHtml = renderPeoriaConfigToolHTML({
+        draftKey: "setupDraft",
+        formatType: d.formatType,
+        peoriaConfig: d.peoriaConfig,
+        activeCourseCombos: activeCombos,
+        maxScoreCap: d.maxScoreCap,
+        isExistingTournament: true
+      });
+
+      modeSpecificHtml = `
+        <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-3.5">
+          <div class="text-xs font-black uppercase tracking-wider text-emerald-800">2. Cấu Hình Chi Tiết Đấu Gậy (Stroke Play)</div>
+
+          ${caddieModeBlockHtml}
 
           ${
             d.formatType !== "stroke_stableford"
@@ -283,6 +308,11 @@ export const adminSetupMixin = {
                     ${capOptionsHtml}
                   </select>
                   <p class="text-[11px] text-slate-500 mt-1">Bảng xếp hạng sẽ hiển thị minh bạch cả điểm Gross thực tế lẫn điểm Gross sau trần.</p>
+                  ${
+                    isPeoria
+                      ? `<p class="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1.5">Với Peoria (Course HDC = 0), chọn Net Double Bogey sẽ chặn tại Par + 2 (Double Bogey).</p>`
+                      : ""
+                  }
                 </div>
               `
               : ""
@@ -300,6 +330,8 @@ export const adminSetupMixin = {
               `
               : ""
           }
+
+          ${peoriaToolHtml}
 
           <div class="rounded-xl bg-white border border-emerald-200 p-3 space-y-2.5">
             <div class="text-xs font-black uppercase tracking-wide text-emerald-900">⚖️ Phân xử hòa (Tie-breaker)</div>
@@ -340,14 +372,56 @@ export const adminSetupMixin = {
 
           <div class="space-y-2 pt-2 border-t border-slate-200">
             <div class="flex items-center justify-between gap-2">
-              <label class="text-xs font-black uppercase text-slate-800">Quản lý Bảng đấu (${d.divisions.length} bảng)</label>
-              <button type="button" onclick="App.addSetupDivision()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
-                + Thêm Bảng
-              </button>
+              <label class="text-xs font-black uppercase text-slate-800">${
+                d.noDivisions ? "Quản lý Bảng đấu (Không chia bảng)" : `Quản lý Bảng đấu (${d.divisions.length} bảng)`
+              }</label>
+              ${
+                d.noDivisions
+                  ? ""
+                  : `<button type="button" onclick="App.addSetupDivision()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
+                      + Thêm Bảng
+                    </button>`
+              }
             </div>
-            <div class="space-y-2">
-              ${divisionsRowsHtml}
-            </div>
+            <label class="flex items-center gap-2 text-xs font-extrabold text-emerald-950 cursor-pointer bg-emerald-50/90 border border-emerald-200 rounded-xl px-3 py-2">
+              <input type="checkbox" ${d.noDivisions ? "checked" : ""}
+                onchange="App.updateSetupField('noDivisions', this.checked, true)"
+                class="w-4 h-4 rounded accent-emerald-600 shrink-0" />
+              <span>Không chia bảng (Giải thưởng quy về Giải Nhất, Giải Nhì, Giải Ba toàn giải)</span>
+            </label>
+            ${
+              d.noDivisions
+                ? (() => {
+                    const globalCutVal =
+                      d.noDivisionNegCutLimit === null || d.noDivisionNegCutLimit === undefined
+                        ? "none"
+                        : String(d.noDivisionNegCutLimit);
+                    const cutChoices = [
+                      { v: "none", l: "Không cắt âm" },
+                      { v: "-1", l: "Cắt âm -1 gậy" },
+                      { v: "-2", l: "Cắt âm -2 gậy" },
+                      { v: "-3", l: "Cắt âm -3 gậy" },
+                      { v: "-4", l: "Cắt âm -4 gậy" },
+                      { v: "-5", l: "Cắt âm -5 gậy" },
+                      { v: "-6", l: "Cắt âm -6 gậy" }
+                    ];
+                    return `
+                      <div class="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
+                        <p class="text-[11px] font-semibold text-slate-600 leading-relaxed">
+                          Toàn bộ Golfer thi đấu chung một bảng tổng và xét trao <strong>Giải Nhất, Giải Nhì, Giải Ba</strong> theo tùy chọn số giải bên dưới.
+                        </p>
+                        <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                          <span class="text-[11px] font-semibold text-slate-600">Cắt âm toàn giải (Negative Net Cut):</span>
+                          <select onchange="App.updateSetupField('noDivisionNegCutLimit', this.value === 'none' ? null : Number(this.value), true)" ${d.formatType !== "stroke_net" && !isPeoriaFormat(d.formatType) ? "disabled" : ""}
+                            class="px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 outline-none disabled:opacity-50">
+                            ${cutChoices.map((c) => `<option value="${c.v}" ${c.v === globalCutVal ? "selected" : ""}>${c.l}</option>`).join("")}
+                          </select>
+                        </div>
+                      </div>
+                    `;
+                  })()
+                : `<div class="space-y-2">${divisionsRowsHtml}</div>`
+            }
           </div>
 
           <div class="space-y-2.5 pt-2 border-t border-slate-200">
@@ -612,7 +686,7 @@ export const adminSetupMixin = {
 
         ${modeSpecificHtml}
 
-        ${autoLockConfigHtml}
+        ${isPeoriaFormat(d.formatType) ? "" : autoLockConfigHtml}
 
         <div class="space-y-2 pt-2 border-t border-slate-200">
           <button type="button" onclick="App.saveSetupToCurrentTournament()" class="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-[0.99]">
@@ -812,15 +886,16 @@ export const adminSetupMixin = {
     if (gc.allowDivisionSecond) divSlotLabels.push("Nhì");
     if (gc.allowDivisionThird && hasDiv3) divSlotLabels.push("Ba");
     if (divSlotLabels.length > 0) {
-      const scopeTxt =
-        validAllowedDivs.length > 0
+      const scopeTxt = d?.noDivisions
+        ? "toàn giải"
+        : validAllowedDivs.length > 0
           ? validAllowedDivs.map((dv) => formatDivShortLabel(dv.name)).join(", ")
           : "tất cả bảng";
       allowedPrizeLabels.push(`Giải ${divSlotLabels.join(", ")} (${scopeTxt})`);
     }
 
     const divScopeHtml =
-      hasAnyDivSlot && divisions.length > 0
+      hasAnyDivSlot && divisions.length > 0 && !d?.noDivisions
         ? `
           <div class="pt-2 border-t border-amber-200/70 space-y-1.5">
             <div class="text-[11px] font-bold text-slate-700">Phạm vi bảng đấu Khách mời được xét giải bảng:</div>

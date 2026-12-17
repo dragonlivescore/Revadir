@@ -438,6 +438,7 @@ export function getTeamShort(teamName, fallback) {
 export function formatDivisionDisplay(divName) {
   const raw = String(divName || "").trim();
   if (!raw) return "Bảng A";
+  if (/^toàn\s*giải$/i.test(raw)) return "Toàn giải";
   return /^bảng\b/i.test(raw) ? raw : `Bảng ${raw}`;
 }
 

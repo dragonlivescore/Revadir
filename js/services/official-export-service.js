@@ -43,6 +43,7 @@ import {
   buildOfficialDocxBytes,
   downloadOfficialDocx
 } from "./export/official-docx.js";
+import { isPeoriaFormat } from "../engines/stroke-play-engine.js";
 import { readZipEntries, readZipTextEntries } from "./export/zip-writer.js";
 
 function sanitizeCsvCell(cell) {
@@ -90,6 +91,7 @@ export function buildOfficialCsvFallback(tournament, evaluation = null, rawOptio
 
   if (model.mode === "stroke") {
     const isStableford = model.formatType === "stroke_stableford";
+    const isPeoria = isPeoriaFormat(tournament?.settings?.formatType);
     const mainRows =
       model.formatType === "stroke_gross" ? model.grossLeaderboard || [] : model.netLeaderboard || [];
     const excludedRows = model.excludedGolfers || [];
@@ -125,7 +127,7 @@ export function buildOfficialCsvFallback(tournament, evaluation = null, rawOptio
         g.thruLabel,
         g.effectiveHdc,
         g.played > 0 && g.rawGrossTotal !== null ? g.rawGrossTotal : "",
-        g.played > 0 ? (isStableford ? g.stablefordTotal : g.officialNet ?? "") : "",
+        isPeoria ? g.netText ?? "-" : g.played > 0 ? (isStableford ? g.stablefordTotal : g.officialNet ?? "") : "",
         statusText,
         g.prizeLabel
       ]);

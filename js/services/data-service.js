@@ -859,12 +859,15 @@ export const DataService = {
         settingsHash,
         JSON.stringify([
           s.divisions ?? null,
+          s.noDivisions ? 1 : 0,
+          s.noDivisionNegCutLimit ?? null,
           s.prizeConfig ?? null,
           s.guestConfig ?? null,
           s.manualPrizes ?? null,
           s.teamCompetition ?? null,
           s.clubs ?? null,
-          s.tournamentLogoUrls ?? null
+          s.tournamentLogoUrls ?? null,
+          s.peoriaConfig ?? null
         ])
       );
     } catch (_) {}
@@ -880,6 +883,7 @@ export const DataService = {
       String(s.resultStatus || ""),
       String(s.resultStatusUpdatedAt || 0),
       s.showDay2Public ? "1" : "0",
+      s.peoriaHiddenByPrivacy ? "1" : "0",
       s.scoringLocked ? "1" : "0",
       String(s.scoringMethod || s.maxScoreCap || ""),
       String(s.preferredEngine || ""),

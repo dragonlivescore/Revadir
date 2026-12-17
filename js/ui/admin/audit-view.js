@@ -313,6 +313,7 @@ export const adminAuditMixin = {
         const maxDivPrizes = Number(prizeCfg.divisionPrizesCount) === 2 ? 2 : 3;
         const divTitles = ["Giải Nhất", "Giải Nhì", "Giải Ba"];
         (ev.divisions || []).forEach((div) => {
+          const isNoDiv = Boolean(div.isNoDivision || ev.noDivisions);
           const divUpper = String(div.name || "").trim().toUpperCase();
           const divTitle = divUpper.startsWith("BẢNG") ? divUpper : `BẢNG ${divUpper}`;
           const pool = ev.divisionLeaderboards?.[div.id] || [];
@@ -321,7 +322,7 @@ export const adminAuditMixin = {
             const winner = pool.find((g) => g.prizeBadge?.code === prizeCode) || null;
             prizeSlots.push({
               prizeCode,
-              prizeLabel: `${divTitles[slot - 1]} ${divTitle}`,
+              prizeLabel: isNoDiv ? `${divTitles[slot - 1]} (Toàn giải)` : `${divTitles[slot - 1]} ${divTitle}`,
               pool,
               winner,
               metricKind: isStableford ? "points" : "net"

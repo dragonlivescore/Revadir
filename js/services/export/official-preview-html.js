@@ -794,6 +794,7 @@ export function renderOfficialExportPreviewHtml(model, rawOptions = null) {
         <strong>Thể thức:</strong> ${escapeHtml(h.formatLabel)} •
         <strong>Trạng thái:</strong> ${escapeHtml(h.resultStatusLabel)} (${escapeHtml(h.officialLockedAtText || h.exportedAtText)})
       </div>
+      ${h.peoriaSummaryText ? `<div class="doc-meta-line" style="font-style:italic;margin-top:2px;">${escapeHtml(h.peoriaSummaryText)}</div>` : ""}
     `
     : "";
 

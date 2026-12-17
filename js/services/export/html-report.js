@@ -11,7 +11,14 @@
 
 import { getCourseData, normalizeActiveCourseCombos } from "../../config/courses.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
-import { StrokePlayEngine, TOURNAMENT_FORMATS, isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
+import {
+  StrokePlayEngine,
+  TOURNAMENT_FORMATS,
+  isStrokePlayFormat,
+  isPeoriaFormat,
+  formatPeoriaNumber,
+  normalizePeoriaConfig
+} from "../../engines/stroke-play-engine.js";
 import { sanitizeTournamentSlug } from "../data/constants.js";
 import { escapeHtml } from "../../utils/dom.js";
 import { formatVietnamDateStamp } from "./manifest.js";
@@ -245,6 +252,9 @@ function getFormatDisplayName(formatType, lang = "vi") {
   if (lang === "en") {
     if (formatType === "stroke_sys36") return "Stroke Play • System 36";
     if (formatType === "stroke_stableford") return "Stroke Play • Stableford";
+    if (formatType === "stroke_peoria") return "Stroke Play • Peoria";
+    if (formatType === "stroke_double_peoria") return "Stroke Play • Double Peoria";
+    if (formatType === "stroke_modified_peoria") return "Stroke Play • Modified Peoria";
     if (formatType === "match_scratch") return "Match Play • Scratch (0 UP)";
     if (formatType === "match_up_cap") return "Match Play • Starting UP";
     return "Stroke Play • Net Score";
@@ -254,8 +264,10 @@ function getFormatDisplayName(formatType, lang = "vi") {
 }
 
 function formatDivisionLabel(div, lang = "vi") {
+  if (div?.isNoDivision) return lang === "en" ? "Overall" : "Toàn giải";
   const raw = String(div?.name || "").trim();
   if (!raw) return lang === "en" ? "Division A" : "Bảng A";
+  if (/^toàn\s*giải$/i.test(raw)) return lang === "en" ? "Overall" : "Toàn giải";
   if (lang === "en") {
     if (/^bảng\s+/i.test(raw)) {
       return `Division ${raw.replace(/^bảng\s+/i, "").trim()}`;
@@ -280,9 +292,10 @@ function formatPrizeAnnotation(golfer, lang = "vi", divisions = [], formatType =
     const divId = code.slice(4, lastUnderscore);
     const slotNum = parseInt(code.slice(lastUnderscore + 1), 10) || 1;
     const divObj = (divisions || []).find((d) => d.id === divId) || { name: golfer?.divisionName || "" };
+    const isNoDiv = Boolean(golfer?.prizeBadge?.isNoDivision || divObj?.isNoDivision || golfer?.isNoDivision);
     const divLabel = formatDivisionLabel(divObj, lang);
     const slotLabel = t.awards.divSlots[slotNum - 1] || `#${slotNum}`;
-    parts.push(`${slotLabel} (${divLabel})`);
+    parts.push(isNoDiv ? slotLabel : `${slotLabel} (${divLabel})`);
   }
 
   if (golfer?.prizeBadge?.isManualOverride && golfer.prizeBadge.manualReason) {
@@ -309,8 +322,14 @@ function formatPrizeAnnotation(golfer, lang = "vi", divisions = [], formatType =
   };
 }
 
-function formatHandicapIndexText(golfer) {
+function formatHandicapIndexText(golfer, settings = null) {
   if (!golfer) return "";
+  if (isPeoriaFormat(settings?.formatType)) {
+    if (!golfer.peoriaReady) return "-";
+    const roundingMode =
+      golfer.peoriaRoundingMode || normalizePeoriaConfig(settings?.peoriaConfig, settings?.formatType).roundingMode;
+    return formatPeoriaNumber(golfer.peoriaHdc, roundingMode);
+  }
   if (golfer.useSystem36) {
     return golfer.played > 0 ? `${Number(golfer.numericHdc || 0).toFixed(1)}` : "Sys36";
   }
@@ -318,8 +337,14 @@ function formatHandicapIndexText(golfer) {
   return Number.isFinite(n) ? n.toFixed(1) : "";
 }
 
-function formatCourseHcpText(golfer) {
+function formatCourseHcpText(golfer, settings = null) {
   if (!golfer) return "";
+  if (isPeoriaFormat(settings?.formatType)) {
+    if (!golfer.peoriaReady) return "-";
+    const roundingMode =
+      golfer.peoriaRoundingMode || normalizePeoriaConfig(settings?.peoriaConfig, settings?.formatType).roundingMode;
+    return formatPeoriaNumber(golfer.peoriaHdc, roundingMode);
+  }
   if (golfer.useSystem36 && golfer.played === 0) return "-";
   const n = Number(golfer.effectiveHdc ?? golfer.numericHdc);
   return Number.isFinite(n) ? String(Math.round(n)) : "";
@@ -349,6 +374,7 @@ function buildCriteriaList(tournament, evaluation, lang = "vi") {
     (ev.divisions || []).forEach((div) => {
       const divName = formatDivisionLabel(div, lang);
       const hasRange =
+        !div?.isNoDivision &&
         Number.isFinite(div?.minHdc) &&
         Number.isFinite(div?.maxHdc) &&
         !/LADY|NỮ|WOMAN|LADIES/i.test(String(div?.name || ""));
@@ -406,9 +432,11 @@ export function buildHtmlResultFilename(tournament, options = {}, exportedAt = D
 
 function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
   const { lang, showClub, groupEvery5 } = options;
-  const { formatType, divisions, useRawNet = false, showDivisionCol = false, tsvLines = [] } = context;
+  const { formatType, settings = null, divisions, useRawNet = false, showDivisionCol = false, tsvLines = [] } = context;
   const t = I18N[lang] || I18N.vi;
   const isStableford = formatType === "stroke_stableford";
+  const isPeoria = isPeoriaFormat(formatType);
+  const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings?.peoriaConfig, formatType) : null;
 
   const headers = [
     t.cols.rank,
@@ -458,13 +486,22 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
           : "#ffffff";
 
     const grossText = g.played > 0 && g.rawGrossTotal !== null ? String(g.rawGrossTotal) : "-";
-    const hcpIdxText = formatHandicapIndexText(g);
-    const courseHcpText = formatCourseHcpText(g);
-    const allowText = formatType === "stroke_sys36" && g.played === 0 ? "-" : "100";
+    const hcpIdxText = formatHandicapIndexText(g, settings || { formatType });
+    const courseHcpText = formatCourseHcpText(g, settings || { formatType });
+    const allowText = isPeoria
+      ? g.peoriaReady
+        ? String(peoriaCfg.allowancePct)
+        : "-"
+      : formatType === "stroke_sys36" && g.played === 0
+        ? "-"
+        : "100";
     const netHcpText = courseHcpText;
     const netVal = useRawNet ? (g.rawNet ?? g.officialNet) : g.officialNet;
-    const netOrPtsText =
-      g.played > 0
+    const netOrPtsText = isPeoria
+      ? g.peoriaReady && netVal !== null && netVal !== undefined && Number.isFinite(Number(netVal))
+        ? formatPeoriaNumber(netVal, g.peoriaRoundingMode || peoriaCfg.roundingMode)
+        : "-"
+      : g.played > 0
         ? isStableford
           ? String(g.stablefordTotal)
           : netVal !== null && netVal !== undefined
@@ -756,9 +793,10 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       bodyBlocks.push(
         renderStrokeSectionHtml(t.criteriaTitle.best_gross, rows, options, {
           formatType,
+          settings,
           divisions,
           useRawNet: false,
-          showDivisionCol: true,
+          showDivisionCol: !ev.noDivisions,
           tsvLines
         })
       );
@@ -768,9 +806,10 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       bodyBlocks.push(
         renderStrokeSectionHtml(heading, rows, options, {
           formatType,
+          settings,
           divisions,
           useRawNet: !isStableford,
-          showDivisionCol: true,
+          showDivisionCol: !ev.noDivisions,
           tsvLines
         })
       );
@@ -781,6 +820,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       const divName = formatDivisionLabel(divObj, lang);
       const hasRange =
         Boolean(divObj) &&
+        !divObj.isNoDivision &&
         Number.isFinite(divObj.minHdc) &&
         Number.isFinite(divObj.maxHdc) &&
         !/LADY|NỮ|WOMAN|LADIES/i.test(String(divObj.name || ""));
@@ -790,6 +830,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       bodyBlocks.push(
         renderStrokeSectionHtml(heading, rows, options, {
           formatType,
+          settings,
           divisions,
           useRawNet: false,
           showDivisionCol: false,
@@ -825,9 +866,10 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       bodyBlocks.push(
         renderStrokeSectionHtml(t.criteriaTitle.prizes_only, prizeRows, options, {
           formatType,
+          settings,
           divisions,
           useRawNet: false,
-          showDivisionCol: true,
+          showDivisionCol: !ev.noDivisions,
           tsvLines
         })
       );
@@ -839,9 +881,10 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
         bodyBlocks.push(
           renderStrokeSectionHtml(t.criteriaTitle.best_gross, filterScored(ev.grossLeaderboard), options, {
             formatType,
+            settings,
             divisions,
             useRawNet: false,
-            showDivisionCol: true,
+            showDivisionCol: !ev.noDivisions,
             tsvLines
           })
         );
@@ -854,9 +897,10 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
             options,
             {
               formatType,
+              settings,
               divisions,
               useRawNet: !isStableford,
-              showDivisionCol: true,
+              showDivisionCol: !ev.noDivisions,
               tsvLines
             }
           )
@@ -865,6 +909,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       divisions.forEach((divObj) => {
         const divName = formatDivisionLabel(divObj, lang);
         const hasRange =
+          !divObj?.isNoDivision &&
           Number.isFinite(divObj.minHdc) &&
           Number.isFinite(divObj.maxHdc) &&
           !/LADY|NỮ|WOMAN|LADIES/i.test(String(divObj.name || ""));
@@ -874,6 +919,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
         bodyBlocks.push(
           renderStrokeSectionHtml(heading, filterScored(ev.divisionLeaderboards?.[divObj.id] || []), options, {
             formatType,
+            settings,
             divisions,
             useRawNet: false,
             showDivisionCol: false,
@@ -908,9 +954,43 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       tieExplain += t.tieNoteMultiComboSuffix;
     }
 
+    let peoriaFooterNote = "";
+    if (isPeoriaFormat(formatType)) {
+      const peoriaCfg = normalizePeoriaConfig(settings?.peoriaConfig, formatType);
+      const comboNotes = [];
+      let firstLen = 0;
+      for (const cid of usedCombos) {
+        const holes = peoriaCfg.hiddenHolesByCombo?.[cid] || [];
+        if (holes.length > 0) {
+          if (!firstLen) firstLen = holes.length;
+          const cData = getCourseData(cid);
+          const holesStr = holes.map((h) => `#${h}`).join(", ");
+          comboNotes.push(
+            lang === "en"
+              ? `${cData.name} (${holes.length} hidden holes): ${holesStr}`
+              : `${cData.name} (${holes.length} hố ẩn): ${holesStr}`
+          );
+        }
+      }
+      if (comboNotes.length > 0) {
+        const multVal =
+          peoriaCfg.autoMultiplier && firstLen > 0
+            ? Math.round((18 / firstLen) * 1000) / 1000
+            : peoriaCfg.multiplier;
+        if (lang === "en") {
+          const roundingEn = peoriaCfg.roundingMode === "integer" ? "Integer" : "1 decimal (0.1)";
+          peoriaFooterNote = `Peoria Hidden Holes — ${comboNotes.join(" • ")} | Multiplier ×${multVal} × ${peoriaCfg.allowancePct}% (${roundingEn}).`;
+        } else {
+          const roundingVi = peoriaCfg.roundingMode === "integer" ? "Làm tròn nguyên" : "Thập phân 0.1";
+          peoriaFooterNote = `Hố ẩn Peoria — ${comboNotes.join(" • ")} | Hệ số ×${multVal} × ${peoriaCfg.allowancePct}% (${roundingVi}).`;
+        }
+      }
+    }
+
     bodyBlocks.push(`
       <div style="text-align:center;margin:14px auto 4px auto;max-width:680px;font-size:12px;line-height:1.45;color:#1e293b;font-family:'Times New Roman',Georgia,serif;">
-        ${escapeHtml(tieExplain)}
+        <div>${escapeHtml(tieExplain)}</div>
+        ${peoriaFooterNote ? `<div style="margin-top:6px;font-style:italic;color:#334155;">${escapeHtml(peoriaFooterNote)}</div>` : ""}
       </div>
     `);
   } else {

@@ -16,6 +16,8 @@ import {
 import {
   StrokePlayEngine,
   isStrokePlayFormat,
+  isPeoriaFormat,
+  normalizePeoriaConfig,
   isAutoSys36Hdc,
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode
@@ -138,7 +140,7 @@ function buildRosterSummarySheetData(tournament, isStroke, date = new Date()) {
 
   if (isStroke) {
     const flights = Array.isArray(tournament?.flights) ? tournament.flights : [];
-    const divisions = StrokePlayEngine.normalizeDivisions(settings.divisions);
+    const divisions = StrokePlayEngine.getEffectiveDivisions(settings);
     const divCountMap = new Map(divisions.map((d) => [d.id, { name: d.name, count: 0 }]));
     const clubCountMap = new Map();
     let totalGolfers = 0;
@@ -228,7 +230,7 @@ export const excelExportMixin = {
     const settings = tournament?.settings || {};
     const primaryCombo = normalizeCourseComboId(settings.courseCombo || "AB");
     const activeCombos = normalizeActiveCourseCombos(settings.activeCourseCombos, primaryCombo);
-    const divisions = StrokePlayEngine.normalizeDivisions(settings.divisions);
+    const divisions = StrokePlayEngine.getEffectiveDivisions(settings);
     const teamCfg = normalizeTeamCompetitionConfig(settings.teamCompetition);
     const includeTeamCol = Boolean(teamCfg.enabled);
     const teamDivCodesHint = (teamCfg.divisions || []).map((d) => d.code).join("/");
@@ -344,11 +346,18 @@ export const excelExportMixin = {
       return `   * ${cid} (${c.fullLabel} • Par ${c.totalPar}): Các hố hợp lệ = ${c.holeNumbers.join(", ")}`;
     });
 
-    const divGuideLines = divisions.map(
-      (d) =>
-        `   * Bảng ${d.name} (điền "${d.name}"): HDC từ ${d.minHdc} đến ${d.maxHdc}` +
-        (d.negCutLimit !== null ? ` (Cắt âm tối đa ${d.negCutLimit} gậy)` : " (Không cắt âm)")
-    );
+    const divGuideLines = settings.noDivisions
+      ? [
+          `   * Giải đấu đang bật chế độ KHÔNG CHIA BẢNG — toàn bộ Golfer thi đấu chung 1 bảng (có thể để trống cột 'Bảng Đấu')` +
+            (divisions[0]?.negCutLimit !== null && divisions[0]?.negCutLimit !== undefined
+              ? ` (Cắt âm tối đa ${divisions[0].negCutLimit} gậy)`
+              : " (Không cắt âm)")
+        ]
+      : divisions.map(
+          (d) =>
+            `   * Bảng ${d.name} (điền "${d.name}"): HDC từ ${d.minHdc} đến ${d.maxHdc}` +
+            (d.negCutLimit !== null ? ` (Cắt âm tối đa ${d.negCutLimit} gậy)` : " (Không cắt âm)")
+        );
 
     const guideData = sanitizeSheetRows([
       [`HƯỚNG DẪN NHẬP DANH SÁCH GOLFER ĐẤU GẬY — ${settings.name || "GIẢI GOLF"}`],
@@ -739,6 +748,7 @@ export const excelExportMixin = {
     const settings = tournament?.settings || {};
     const formatType = settings.formatType || "stroke_net";
     const isStableford = formatType === "stroke_stableford";
+    const isPeoria = isPeoriaFormat(formatType);
     const resolvedEval =
       isEvalObj && evaluation.mode === "stroke"
         ? evaluation
@@ -772,26 +782,55 @@ export const excelExportMixin = {
     const rows = allRows.map((g, idx) => {
       const flightLabel =
         g.flightName || (g.flightNumber ? `Flight ${String(g.flightNumber).padStart(2, "0")}` : "");
-      const hasNumericHdc =
-        g.effectiveHdc !== "" &&
-        g.effectiveHdc !== null &&
-        g.effectiveHdc !== undefined &&
-        Number.isFinite(Number(g.effectiveHdc));
-      const hdcCell = hasNumericHdc ? Number(g.effectiveHdc) : g.effectiveHdc || "";
       const played = Number(g.played) || 0;
+      let hdcCell;
+      let netCell;
+      let toParCell;
+      if (isPeoria) {
+        hdcCell =
+          g.peoriaReady &&
+          g.peoriaHdc !== null &&
+          g.peoriaHdc !== undefined &&
+          Number.isFinite(Number(g.peoriaHdc))
+            ? Number(g.peoriaHdc)
+            : "";
+        netCell =
+          played > 0 &&
+          g.peoriaReady &&
+          g.officialNet !== null &&
+          g.officialNet !== undefined &&
+          Number.isFinite(g.officialNet)
+            ? g.officialNet
+            : "";
+        toParCell =
+          played > 0 &&
+          g.peoriaReady &&
+          g.officialNetToPar !== null &&
+          g.officialNetToPar !== undefined &&
+          Number.isFinite(g.officialNetToPar)
+            ? g.officialNetToPar
+            : "";
+      } else {
+        const hasNumericHdc =
+          g.effectiveHdc !== "" &&
+          g.effectiveHdc !== null &&
+          g.effectiveHdc !== undefined &&
+          Number.isFinite(Number(g.effectiveHdc));
+        hdcCell = hasNumericHdc ? Number(g.effectiveHdc) : g.effectiveHdc || "";
+        netCell =
+          played > 0
+            ? isStableford
+              ? Number.isFinite(g.stablefordTotal)
+                ? g.stablefordTotal
+                : ""
+              : Number.isFinite(g.officialNet)
+                ? g.officialNet
+                : ""
+            : "";
+        toParCell =
+          !isStableford && played > 0 && Number.isFinite(g.officialNetToPar) ? g.officialNetToPar : "";
+      }
       const grossCell = played > 0 && Number.isFinite(g.rawGrossTotal) ? g.rawGrossTotal : "";
-      const netCell =
-        played > 0
-          ? isStableford
-            ? Number.isFinite(g.stablefordTotal)
-              ? g.stablefordTotal
-              : ""
-            : Number.isFinite(g.officialNet)
-              ? g.officialNet
-              : ""
-          : "";
-      const toParCell =
-        !isStableford && played > 0 && Number.isFinite(g.officialNetToPar) ? g.officialNetToPar : "";
       const statusText = g.excluded
         ? g.excludedByGuestPolicy
           ? "OB (KM)"
@@ -830,10 +869,40 @@ export const excelExportMixin = {
       }
     });
 
+    const sheetRowsInput = [headers, ...rows];
+    if (isPeoria) {
+      const peoriaCfg = normalizePeoriaConfig(settings.peoriaConfig, formatType);
+      const usedCombos =
+        Array.isArray(resolvedEval?.usedCourseCombos) && resolvedEval.usedCourseCombos.length > 0
+          ? resolvedEval.usedCourseCombos
+          : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
+      const comboNotes = [];
+      let firstLen = 0;
+      for (const cid of usedCombos) {
+        const normCid = normalizeCourseComboId(cid);
+        const holes = peoriaCfg.hiddenHolesByCombo?.[normCid] || [];
+        if (holes.length > 0) {
+          if (!firstLen) firstLen = holes.length;
+          comboNotes.push(`${getCourseData(normCid).name} (${holes.length} hố): ${holes.map((h) => `#${h}`).join(", ")}`);
+        }
+      }
+      if (comboNotes.length > 0) {
+        const multVal =
+          peoriaCfg.autoMultiplier && firstLen > 0
+            ? Math.round((18 / firstLen) * 1000) / 1000
+            : peoriaCfg.multiplier;
+        const roundingLabel = peoriaCfg.roundingMode === "integer" ? "Làm tròn nguyên" : "Thập phân 0.1";
+        sheetRowsInput.push([""]);
+        sheetRowsInput.push([
+          `Hố ẩn Peoria: ${comboNotes.join(" • ")} | Hệ số ×${multVal} × ${peoriaCfg.allowancePct}% (${roundingLabel})`
+        ]);
+      }
+    }
+
     return {
       headers,
       rows,
-      sheetData: sanitizeSheetRows([headers, ...rows]),
+      sheetData: sanitizeSheetRows(sheetRowsInput),
       slug: sanitizeFileSlug(settings.name),
       evaluation: resolvedEval,
       exportKind: "result",
@@ -1077,7 +1146,7 @@ export const excelExportMixin = {
     await ensureSheetJsWithRetry(2);
 
     emitProgress(onProgress, 45, "Đang tổng hợp bảng điểm kết quả...");
-    const { sheetData, slug, evaluation: resolvedEval, manifest } = this.buildStrokeScoreSummaryRows(
+    const { rows, sheetData, slug, evaluation: resolvedEval, manifest } = this.buildStrokeScoreSummaryRows(
       tournament,
       resolvedEvalInput,
       resolvedOptions
@@ -1090,7 +1159,7 @@ export const excelExportMixin = {
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(sheetData);
       ws["!cols"] = [6, 12, 28, 18, 12, 10, 10, 14, 10, 9, 16, 26].map((wch) => ({ wch }));
-      ws["!autofilter"] = { ref: `A1:L${Math.max(2, sheetData.length)}` };
+      ws["!autofilter"] = { ref: `A1:L${Math.max(2, Array.isArray(rows) ? rows.length + 1 : sheetData.length)}` };
       window.XLSX.utils.book_append_sheet(wb, ws, "Data");
 
       if (teamSheet) {

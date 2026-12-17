@@ -728,9 +728,21 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
     bodyBlocks.push(
       buildParagraphXml(
         `Sân: ${h.coursesText || ""} | Thể thức: ${h.formatLabel || ""} | Trạng thái: ${h.resultStatusLabel || ""} (${h.officialLockedAtText || h.exportedAtText || ""})`,
-        { align: "center", size: 18, color: "475569", spaceBefore: 0, spaceAfter: 120 }
+        { align: "center", size: 18, color: "475569", spaceBefore: 0, spaceAfter: h.peoriaSummaryText ? 40 : 120 }
       )
     );
+    if (h.peoriaSummaryText) {
+      bodyBlocks.push(
+        buildParagraphXml(h.peoriaSummaryText, {
+          align: "center",
+          italic: true,
+          size: 18,
+          color: "475569",
+          spaceBefore: 0,
+          spaceAfter: 100
+        })
+      );
+    }
   }
 
   if (opts.includeTechnicalPrizes) {

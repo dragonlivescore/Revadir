@@ -5,7 +5,11 @@
 import { getCourseData } from "../../config/courses.js";
 import {
   StrokePlayEngine,
-  TOURNAMENT_FORMATS
+  TOURNAMENT_FORMATS,
+  isPeoriaFormat,
+  isPeoriaPublicRevealed,
+  formatPeoriaNumber,
+  normalizePeoriaConfig
 } from "../../engines/stroke-play-engine.js";
 import {
   DataService,
@@ -109,12 +113,12 @@ function buildGolferDetailVersion(g, settings, clubMap, rowViewOpts) {
   const pb = g.prizeBadge;
   const details = g.holeDetails || {};
   let holesSig = "";
-  for (let h = 1; h <= 18; h++) {
+  for (let h = 1; h <= 27; h++) {
     const d = details[h] || details[String(h)];
     if (!d) {
       holesSig += ";";
     } else {
-      holesSig += `${d.rawGross ?? ""}:${d.adjustedGross ?? ""}:${d.netHoleScore ?? ""}:${d.stablefordPoints ?? ""}:${d.isCapped ? 1 : 0};`;
+      holesSig += `${d.rawGross ?? ""}:${d.adjustedGross ?? ""}:${d.netHoleScore ?? ""}:${d.stablefordPoints ?? ""}:${d.isCapped ? 1 : 0}:${d.isHiddenHole ? 1 : 0};`;
     }
   }
   return (
@@ -124,12 +128,13 @@ function buildGolferDetailVersion(g, settings, clubMap, rowViewOpts) {
     `${g.sys36Hdc ?? ""}|${g.sys36PointsTotal ?? ""}|${g.divisionNegCutLimit ?? ""}|` +
     `${g.isGrossCapped ? 1 : 0}|${g.isNetCut ? 1 : 0}|${g.excluded ? 1 : 0}|` +
     `${g.excludedByGuestPolicy ? 1 : 0}|${g.vga ?? ""}|` +
+    `${g.peoriaHdc ?? ""}|${g.peoriaReady ? 1 : 0}|${g.peoriaReason ?? ""}|${g.peoriaHiddenOver ?? ""}|${g.peoriaRoundingMode || ""}|${g.peoriaMultiplier ?? ""}|${g.peoriaAllowancePct ?? ""}|${g.peoriaRawHdc ?? ""}|` +
     `${pb?.code ?? ""}|${pb?.label ?? ""}|${pb?.tier ?? ""}|${pb?.isOfficial ? 1 : 0}|` +
     `${g.startHole ?? ""}|${g.teeTime ?? ""}|${g.thruLabel ?? ""}|${g.courseCombo ?? ""}|` +
     `${g.flightName ?? ""}|${g.divisionName ?? ""}|` +
     `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|` +
     `${settings?.prizeConfig?.enableBestNet ? 1 : 0}|` +
-    `${rowViewOpts?.useRawNet ? 1 : 0}|${rowViewOpts?.hideDivision ? 1 : 0}|` +
+    `${rowViewOpts?.useRawNet ? 1 : 0}|${rowViewOpts?.hideDivision ? 1 : 0}|${rowViewOpts?.showPeoriaHidden ? 1 : 0}|` +
     `${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|H:${holesSig}`
   );
 }
@@ -153,6 +158,7 @@ function buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, r
     `${g.rank ?? ""}|${g.name ?? ""}|${g.vga ?? ""}|${g.divisionId ?? ""}|${g.divisionName ?? ""}|` +
     `${g.flightName ?? ""}|${g.teeTime ?? ""}|${g.startHole ?? ""}|${g.hasKnownStartHole ? 1 : 0}|` +
     `${g.courseCombo ?? ""}|${g.inputHdc ?? ""}|${g.effectiveHdc ?? ""}|${g.sys36Hdc ?? ""}|${g.sys36PointsTotal ?? ""}|` +
+    `${g.peoriaHdc ?? ""}|${g.peoriaReady ? 1 : 0}|${g.peoriaReason ?? ""}|${g.peoriaRoundingMode || ""}|` +
     `${g.state ?? ""}|${g.played ?? ""}|${g.isFinished ? 1 : 0}|${g.thruLabel ?? ""}|` +
     `${g.rawGrossTotal ?? ""}|${g.grossToPar ?? ""}|${g.grossToParText ?? ""}|` +
     `${g.rawNet ?? ""}|${g.rawNetToPar ?? ""}|${g.rawNetToParText ?? ""}|` +
@@ -162,17 +168,19 @@ function buildStrokeGolferRowVersion(g, settings, isMultiCourse, clubMap, app, r
     `${isFlashed ? 1 : 0}|${isHighlighted ? 1 : 0}|${rankDelta}|` +
     `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|${isMultiCourse ? 1 : 0}|` +
     `${rowViewOpts?.hideDivision ? 1 : 0}|${rowViewOpts?.sortCol ?? ""}|${rowViewOpts?.useRawNet ? 1 : 0}|` +
+    `${rowViewOpts?.showPeoriaHidden ? 1 : 0}|${rowViewOpts?.peoriaHiddenForViewer ? 1 : 0}|` +
     `${app?.state?.tvMode ? 1 : 0}|${isExpanded ? 1 : 0}`
   );
 }
 
-function buildStrokeFlightCardVersion(fl, settings, clubMap) {
+function buildStrokeFlightCardVersion(fl, settings, clubMap, viewOpts = {}) {
   const s = fl.stats || {};
   const lockState = StrokePlayEngine.getFlightLockState(fl, s, settings, DataService.nowServer());
   let ver =
     `${fl.id}|${fl.flightName ?? ""}|${fl.teeTime ?? ""}|${s.courseCombo ?? ""}|${s.startHole ?? ""}|` +
     `${s.thruLabel ?? ""}|${s.state ?? ""}|${s.played ?? ""}|${lockState.isLocked ? 1 : 0}|` +
-    `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|P:`;
+    `${settings?.formatType ?? ""}|${settings?.guestConfig?.enabled ? 1 : 0}|` +
+    `${viewOpts?.showPeoriaHidden ? 1 : 0}|${viewOpts?.peoriaHiddenForViewer ? 1 : 0}|P:`;
   const players = Array.isArray(fl.players) ? fl.players : [];
   for (let i = 0; i < players.length; i++) {
     const p = players[i];
@@ -182,6 +190,7 @@ function buildStrokeFlightCardVersion(fl, settings, clubMap) {
       `${p.id}^${p.name ?? ""}^${clubInfo?.name ?? ""}^${clubInfo?.logoUrl ?? ""}^` +
       `${p.excluded ? 1 : 0}^${p.excludedByGuestPolicy ? 1 : 0}^${p.isGuest ? 1 : 0}^` +
       `${p.divisionName ?? ""}^${p.effectiveHdc ?? ""}^${p.played ?? ""}^${p.isFinished ? 1 : 0}^` +
+      `${p.peoriaHdc ?? ""}^${p.peoriaReady ? 1 : 0}^${p.peoriaReason ?? ""}^${p.peoriaRoundingMode || ""}^` +
       `${p.rawGrossTotal ?? ""}^${p.grossToParText ?? ""}^${p.officialNet ?? ""}^` +
       `${p.netToParText ?? ""}^${p.stablefordTotal ?? ""}^${p.thruLabel ?? ""}^` +
       `${pb?.code ?? ""}^${pb?.label ?? ""}^${pb?.isOfficial ? 1 : 0};`;
@@ -189,14 +198,20 @@ function buildStrokeFlightCardVersion(fl, settings, clubMap) {
   return ver;
 }
 
-function buildExcludedGolferVersion(g, isMultiCourse, clubMap, settings, isExpanded = false) {
+function buildExcludedGolferVersion(g, isMultiCourse, clubMap, settings, isExpanded = false, viewOpts = {}) {
   const clubInfo = resolveGolferClubInfo(g, clubMap);
   const base =
     `${g.id}|${g.name ?? ""}|${g.excludedByGuestPolicy ? 1 : 0}|${clubInfo?.name ?? ""}|${clubInfo?.logoUrl ?? ""}|` +
     `${g.flightName ?? ""}|${g.divisionName ?? ""}|${g.effectiveHdc ?? ""}|${g.courseCombo ?? ""}|` +
+    `${g.peoriaHdc ?? ""}|${g.peoriaReady ? 1 : 0}|${g.peoriaReason ?? ""}|${g.peoriaRoundingMode || ""}|` +
+    `${viewOpts?.showPeoriaHidden ? 1 : 0}|${viewOpts?.peoriaHiddenForViewer ? 1 : 0}|` +
     `${isMultiCourse ? 1 : 0}|${g.played ?? ""}|${g.rawGrossTotal ?? ""}|${g.grossToParText ?? ""}|${g.thruLabel ?? ""}|${isExpanded ? 1 : 0}`;
   if (!isExpanded) return base;
-  return `${base}|D:${buildGolferDetailVersion(g, settings, clubMap, { useRawNet: false, hideDivision: false })}`;
+  return `${base}|D:${buildGolferDetailVersion(g, settings, clubMap, {
+    useRawNet: false,
+    hideDivision: false,
+    showPeoriaHidden: Boolean(viewOpts?.showPeoriaHidden)
+  })}`;
 }
 
 export const strokeViewMixin = {
@@ -208,6 +223,16 @@ export const strokeViewMixin = {
   renderStrokeLeaderboard(app, changedIds = new Set(), options = {}) {
     const { settings } = app.state.tournament;
     const ev = app.state.evaluation;
+    const isPeoria = isPeoriaFormat(settings.formatType);
+    const isAdminViewer = Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
+    const canRevealPeoria = !isPeoria || isPeoriaPublicRevealed(settings) || isAdminViewer;
+    const peoriaHiddenForViewer = isPeoria && !canRevealPeoria;
+    const peoriaFormatName =
+      settings.formatType === "stroke_peoria"
+        ? "Peoria"
+        : settings.formatType === "stroke_modified_peoria"
+          ? "Modified Peoria"
+          : "Double Peoria";
     const usedCombos = ev.usedCourseCombos || [ev.course.id];
     const isMultiCourse = usedCombos.length > 1;
     const fmtMeta = TOURNAMENT_FORMATS.find((f) => f.id === settings.formatType) || TOURNAMENT_FORMATS[0];
@@ -277,8 +302,8 @@ export const strokeViewMixin = {
     if (heroEl) {
       const guestPolicyEnabled = Boolean(ev.guestConfig?.enabled);
       const isStableford = settings.formatType === "stroke_stableford";
-      const showBestGrossCard = ev.prizeConfig?.enableBestGross !== false;
-      const showBestNetCard = Boolean(ev.prizeConfig?.enableBestNet);
+      const showBestGrossCard = !peoriaHiddenForViewer && ev.prizeConfig?.enableBestGross !== false;
+      const showBestNetCard = !peoriaHiddenForViewer && Boolean(ev.prizeConfig?.enableBestNet);
       const bestGrossLeader = showBestGrossCard
         ? (ev.prizeConfig?.enableBestGross
             ? ev.grossLeaderboard.find((g) => g.prizeBadge?.code === "BEST_GROSS")
@@ -288,19 +313,35 @@ export const strokeViewMixin = {
         : null;
       const bestNetLeader = showBestNetCard
         ? (ev.netLeaderboard || []).find((g) => g.prizeBadge?.code === "BEST_NET") ||
-          (ev.netLeaderboard || []).find((g) => g.played > 0) ||
+          (ev.netLeaderboard || []).find((g) => (isPeoria ? g.isFinished && g.officialNet !== null : g.played > 0)) ||
           null
         : null;
-      const divisionLeaders = ev.divisions.map((div) => {
-        const list = ev.divisionLeaderboards[div.id] || [];
-        const leader =
-          (guestPolicyEnabled
-            ? list.find((g) => g.prizeBadge?.code === `DIV_${div.id}_1`)
-            : null) ||
-          list.find((g) => g.played > 0) ||
-          null;
-        return { div, leader };
-      });
+      const divisionLeaders = peoriaHiddenForViewer
+        ? []
+        : ev.divisions.map((div) => {
+            const list = ev.divisionLeaderboards[div.id] || [];
+            const leader =
+              (guestPolicyEnabled
+                ? list.find((g) => g.prizeBadge?.code === `DIV_${div.id}_1`)
+                : null) ||
+              list.find((g) => (isPeoria ? g.isFinished && g.officialNet !== null : g.played > 0)) ||
+              null;
+            return { div, leader };
+          });
+
+      const formatSpotlightNetMetric = (g, useRaw) => {
+        if (!g) return "Chưa có điểm";
+        if (isStableford) return `${g.stablefordTotal} điểm`;
+        const val = useRaw ? g.rawNet : g.officialNet;
+        const toParTxt = useRaw ? g.rawNetToParText || g.netToParText : g.netToParText;
+        if (isPeoria) {
+          if (g.peoriaReady && val !== null && Number.isFinite(Number(val))) {
+            return `Net ${formatPeoriaNumber(val, g.peoriaRoundingMode)} (${toParTxt})`;
+          }
+          return g.peoriaReason === "missing_hidden_holes" ? "Chưa chọn hố ẩn" : "Chờ đủ 18 hố";
+        }
+        return g.isFinished ? `Net ${val} (${toParTxt})` : `Net ${toParTxt}`;
+      };
 
       const spotlightCards = [
         ...(showBestGrossCard
@@ -323,13 +364,7 @@ export const strokeViewMixin = {
                 shortLabel: isStableford ? "BEST POINTS" : "BEST NET",
                 accent: "border-sky-400/50 bg-sky-500/15 text-sky-200",
                 golfer: bestNetLeader,
-                metric: bestNetLeader
-                  ? isStableford
-                    ? `${bestNetLeader.stablefordTotal} điểm`
-                    : bestNetLeader.isFinished
-                      ? `Net ${bestNetLeader.rawNet} (${bestNetLeader.rawNetToParText || bestNetLeader.netToParText})`
-                      : `Net ${bestNetLeader.rawNetToParText || bestNetLeader.netToParText}`
-                  : "Chưa có điểm"
+                metric: formatSpotlightNetMetric(bestNetLeader, true)
               }
             ]
           : []),
@@ -338,13 +373,7 @@ export const strokeViewMixin = {
           shortLabel: formatDivisionDisplay(div.name).toUpperCase(),
           accent: "border-emerald-400/35 bg-white/5 text-emerald-200",
           golfer: leader,
-          metric: leader
-            ? isStableford
-              ? `${leader.stablefordTotal} điểm`
-              : leader.isFinished
-                ? `Net ${leader.officialNet} (${leader.netToParText})`
-                : `Net ${leader.netToParText}`
-            : "Chưa có điểm"
+          metric: formatSpotlightNetMetric(leader, false)
         }))
       ];
 
@@ -442,7 +471,20 @@ export const strokeViewMixin = {
               </div>
             `;
           })()
-        : `
+        : peoriaHiddenForViewer
+          ? `
+            <div class="hero-stroke-spotlight-grid grid grid-cols-1 gap-2 sm:gap-3" style="--spotlight-cols: 1">
+              <div class="min-w-0 rounded-xl sm:rounded-2xl border border-emerald-400/30 bg-white/5 px-3.5 py-2.5 sm:p-4 backdrop-blur-md">
+                <div class="text-[10px] sm:text-[11px] leading-relaxed pt-0.5 font-black uppercase tracking-wider text-amber-300">
+                  🔒 THỂ THỨC ${escapeHtml(peoriaFormatName.toUpperCase())} • TÍNH ĐIỂM SAU TRẬN
+                </div>
+                <div class="text-xs sm:text-sm font-bold text-slate-200 mt-1 leading-relaxed">
+                  Bảng xếp hạng, điểm số và danh sách hố ẩn sẽ được BTC công bố sau khi hoàn tất nhập điểm 18 hố.
+                </div>
+              </div>
+            </div>
+          `
+          : `
           <div class="hero-stroke-spotlight-grid grid grid-cols-2 ${spotlightDesktopColsCls} gap-1.5 sm:gap-3" style="--spotlight-cols: ${tvSpotlightCols}">
             ${spotlightCards
               .map((card, idx) => {
@@ -656,7 +698,10 @@ export const strokeViewMixin = {
         ...(showOverallTab ? [{ id: "overall", label: `📋 Bảng Tổng (${ev.totalGolfers})` }] : []),
         ...ev.divisions.map((d) => ({
           id: d.id,
-          label: `${formatDivisionDisplay(d.name)} (${(ev.divisionLeaderboards[d.id] || []).length})`
+          label:
+            d.isNoDivision || ev.noDivisions
+              ? `🏅 Toàn Giải (${(ev.divisionLeaderboards[d.id] || []).length})`
+              : `${formatDivisionDisplay(d.name)} (${(ev.divisionLeaderboards[d.id] || []).length})`
         }))
       ];
 
@@ -814,9 +859,10 @@ export const strokeViewMixin = {
       const flightsGridEl = findSlotElement(bodyEl, "flights-grid");
       if (flightsEmptyEl) flightsEmptyEl.classList.toggle("hidden", flightsFiltered.length > 0);
       if (flightsGridEl) {
+        const flightViewOpts = { showPeoriaHidden: canRevealPeoria, peoriaHiddenForViewer };
         const flightStats = patchKeyedList(flightsGridEl, flightsFiltered, {
           getKey: (fl) => fl.id,
-          getItemVersion: (fl) => buildStrokeFlightCardVersion(fl, settings, clubMap),
+          getItemVersion: (fl) => buildStrokeFlightCardVersion(fl, settings, clubMap, flightViewOpts),
           forceFullRebuild: forceFullRender,
           createNode: (fl) => {
             const card = document.createElement("article");
@@ -825,16 +871,47 @@ export const strokeViewMixin = {
               <div data-slot-key="header" class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 tv-divider flex-wrap"></div>
               <div data-slot-key="players" class="divide-y divide-slate-100 tv-divider"></div>
             `;
-            patchKeyedSlots(card, this._buildStrokeFlightCardSlots(fl, settings, clubMap));
+            patchKeyedSlots(card, this._buildStrokeFlightCardSlots(fl, settings, clubMap, flightViewOpts));
             return card;
           },
           patchNode: (card, fl) => {
-            const res = patchKeyedSlots(card, this._buildStrokeFlightCardSlots(fl, settings, clubMap));
+            const res = patchKeyedSlots(card, this._buildStrokeFlightCardSlots(fl, settings, clubMap, flightViewOpts));
             return { mutated: res.mutated, cellsPatched: res.slotsPatched };
           }
         });
         this._lastPatchStats = { mode: "stroke_flights", flights: flightStats };
       }
+      return;
+    }
+
+    if (peoriaHiddenForViewer) {
+      if (getShellMode(bodyEl) !== "peoria_hidden" || forceFullRender) {
+        resetElementCache(bodyEl);
+        bodyEl.innerHTML = `
+          <div class="bg-white tv-surface rounded-2xl border border-emerald-200 shadow-sm p-6 sm:p-10 text-center space-y-4">
+            <div class="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto text-2xl">📋</div>
+            <div class="max-w-2xl mx-auto space-y-2">
+              <h3 data-slot-key="peoria-hidden-title" class="text-base sm:text-lg font-extrabold text-slate-900 tv-section-title"></h3>
+              <p data-slot-key="peoria-hidden-msg" class="text-xs sm:text-sm font-semibold text-slate-600 tv-subtext leading-relaxed"></p>
+            </div>
+            <div class="pt-1 flex flex-wrap items-center justify-center gap-2">
+              <button type="button" onclick="App.setStrokeDisplayMode('flights')" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs sm:text-sm font-extrabold shadow-sm transition">
+                <span>⛳ Xem Danh sách Flight &amp; Tee-off</span>
+              </button>
+            </div>
+          </div>
+        `;
+        setShellMode(bodyEl, "peoria_hidden");
+      }
+      patchTextIfChanged(
+        findSlotElement(bodyEl, "peoria-hidden-title"),
+        `Thể thức ${peoriaFormatName} — Tính điểm sau trận`
+      );
+      patchTextIfChanged(
+        findSlotElement(bodyEl, "peoria-hidden-msg"),
+        `📋 Giải đấu áp dụng thể thức ${peoriaFormatName} (Tính điểm sau trận) — Bảng xếp hạng và danh sách hố ẩn sẽ được công bố sau khi BTC hoàn tất nhập điểm.`
+      );
+      this._lastPatchStats = { mode: "peoria_hidden" };
       return;
     }
 
@@ -873,9 +950,15 @@ export const strokeViewMixin = {
     } else {
       const divObj = ev.divisions.find((d) => d.id === activeTab);
       sourceList = ev.divisionLeaderboards[activeTab] || [];
-      sectionTitle = divObj ? `${formatDivisionDisplay(divObj.name)} (HDC ${divObj.minHdc} – ${divObj.maxHdc})` : "Bảng Đấu";
+      sectionTitle = divObj
+        ? divObj.isNoDivision || ev.noDivisions
+          ? settings.formatType === "stroke_stableford"
+            ? "Bảng Xếp Hạng Toàn Giải (Stableford)"
+            : "Bảng Xếp Hạng Giải Chính (Net)"
+          : `${formatDivisionDisplay(divObj.name)} (HDC ${divObj.minHdc} – ${divObj.maxHdc})`
+        : "Bảng Đấu";
       subRuleHint =
-        divObj && divObj.negCutLimit !== null && settings.formatType === "stroke_net"
+        divObj && divObj.negCutLimit !== null && (settings.formatType === "stroke_net" || isPeoria)
           ? `Cắt âm tối đa ${divObj.negCutLimit} gậy (Net tối thiểu ${72 + divObj.negCutLimit})`
           : "Không giới hạn cắt âm";
     }
@@ -897,13 +980,28 @@ export const strokeViewMixin = {
       })
     );
 
-    const hdcColHeader = settings.formatType === "stroke_sys36" ? "HDC / Sys36" : "HDC";
+    const hdcColHeader =
+      settings.formatType === "stroke_peoria"
+        ? "HDC (Peoria)"
+        : settings.formatType === "stroke_double_peoria"
+          ? "HDC (DP)"
+          : settings.formatType === "stroke_modified_peoria"
+            ? "HDC (MP)"
+            : settings.formatType === "stroke_sys36"
+              ? "HDC / Sys36"
+              : "HDC";
     const netColHeader =
       settings.formatType === "stroke_stableford"
         ? "Điểm Stableford"
         : settings.formatType === "stroke_sys36"
           ? "Net (Sys36)"
-          : "Net";
+          : settings.formatType === "stroke_peoria"
+            ? "Net (Peoria)"
+            : settings.formatType === "stroke_double_peoria"
+              ? "Net (DP)"
+              : settings.formatType === "stroke_modified_peoria"
+                ? "Net (MP)"
+                : "Net";
     const mobileNetColHeader = settings.formatType === "stroke_stableford" ? "Điểm" : "Net";
 
     const expandedSet =
@@ -926,6 +1024,7 @@ export const strokeViewMixin = {
               <span data-slot-key="golfer-count" class="px-2.5 py-1 rounded-full text-xs font-extrabold bg-slate-200 text-slate-800 tv-pill-bg shrink-0"></span>
             </div>
           </div>
+          <div data-slot-key="peoria-holes-bar" class="hidden"></div>
 
           <!-- Mobile-first (< 768px): Danh sách thẻ gọn 100% chiều ngang, không cuộn ngang -->
           <div class="stroke-mobile-list block md:hidden rounded-b-2xl">
@@ -981,18 +1080,49 @@ export const strokeViewMixin = {
     patchTextIfChanged(findSlotElement(bodyEl, "hdc-col-header"), hdcColHeader);
     patchTextIfChanged(findSlotElement(bodyEl, "net-col-header"), netColHeader);
 
-    // Ẩn cột "Bảng" khi đang xem riêng 1 bảng đấu; tô nổi cột đang dùng để xếp hạng
+    const peoriaBarEl = findSlotElement(bodyEl, "peoria-holes-bar");
+    if (peoriaBarEl) {
+      if (isPeoria && canRevealPeoria) {
+        const peoriaCfg = normalizePeoriaConfig(settings.peoriaConfig, settings.formatType);
+        const barParts = usedCombos.map((cid) => {
+          const holes = peoriaCfg.hiddenHolesByCombo?.[cid] || [];
+          if (holes.length === 0) {
+            return `<span class="text-rose-700">⚠️ Sân ${escapeHtml(cid)}: Chưa chọn hố ẩn</span>`;
+          }
+          const holeTags = holes.map((h) => `#${h}`).join(", ");
+          return `<span>🎯 Hố ẩn Sân ${escapeHtml(cid)} (${holes.length} hố): <strong class="font-black text-amber-900">${escapeHtml(holeTags)}</strong></span>`;
+        });
+        patchClassIfChanged(
+          peoriaBarEl,
+          "px-3.5 sm:px-5 py-2 border-b border-amber-200 bg-amber-50/80 tv-surface flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] sm:text-xs font-bold text-amber-950"
+        );
+        patchHtmlIfChanged(peoriaBarEl, barParts.join(""));
+      } else {
+        patchClassIfChanged(peoriaBarEl, "hidden");
+        patchHtmlIfChanged(peoriaBarEl, "");
+      }
+    }
+
+    // Ẩn cột "Bảng" khi đang xem riêng 1 bảng đấu hoặc giải ở chế độ Không chia bảng; tô nổi cột đang dùng để xếp hạng
     const isOverallScopeTab = activeTab === "gross" || activeTab === "net_all" || activeTab === "overall";
     const isDivisionTab = !isOverallScopeTab;
+    const hideDivisionCol = isDivisionTab || Boolean(ev.noDivisions);
     const sortCol = activeTab === "gross" ? "gross" : "net";
     // Cắt âm chỉ áp dụng và hiển thị ở tab bảng cá nhân; Best Gross, Best Net & Bảng Tổng hiển thị Net thực tế không cắt âm
     const useRawNet = isOverallScopeTab && settings.formatType !== "stroke_stableford";
-    const rowViewOpts = { hideDivision: isDivisionTab, sortCol, useRawNet, expandedSet };
+    const rowViewOpts = {
+      hideDivision: hideDivisionCol,
+      sortCol,
+      useRawNet,
+      expandedSet,
+      showPeoriaHidden: canRevealPeoria,
+      peoriaHiddenForViewer
+    };
     const grossSortCls = sortCol === "gross" ? " lb-sort-col" : "";
     const netSortCls = sortCol === "net" ? " lb-sort-col" : "";
     patchClassIfChanged(
       findSlotElement(bodyEl, "div-col-header"),
-      `tv-col-div py-3 px-2.5 text-center${isDivisionTab ? " hidden" : ""}`
+      `tv-col-div py-3 px-2.5 text-center${hideDivisionCol ? " hidden" : ""}`
     );
     patchClassIfChanged(findSlotElement(bodyEl, "gross-col-header"), `tv-col-gross py-3 px-2.5 text-center${grossSortCls}`);
     patchClassIfChanged(findSlotElement(bodyEl, "topar-col-header"), `tv-col-topar py-3 px-2.5 text-center${grossSortCls}`);
@@ -1030,7 +1160,9 @@ export const strokeViewMixin = {
         clubMap,
         evalRevToken,
         app,
-        expandedSet
+        expandedSet,
+        showPeoriaHidden: canRevealPeoria,
+        peoriaHiddenForViewer
       });
       this._updateStrokeCollapseAllButton(bodyEl, expandedExcludedCount);
       this._lastPatchStats = {
@@ -1145,7 +1277,8 @@ export const strokeViewMixin = {
                 buildGolferScorecardBodyHTML(g, settings, {
                   variant: "inline-desktop",
                   clubInfo: resolveGolferClubInfo(g, clubMap),
-                  useRawNet: rowViewOpts.useRawNet
+                  useRawNet: rowViewOpts.useRawNet,
+                  showPeoriaHidden: rowViewOpts.showPeoriaHidden
                 })
               );
               tr.appendChild(td);
@@ -1179,7 +1312,8 @@ export const strokeViewMixin = {
                 buildGolferScorecardBodyHTML(entry.golfer, settings, {
                   variant: "inline-desktop",
                   clubInfo: resolveGolferClubInfo(entry.golfer, clubMap),
-                  useRawNet: rowViewOpts.useRawNet
+                  useRawNet: rowViewOpts.useRawNet,
+                  showPeoriaHidden: rowViewOpts.showPeoriaHidden
                 })
               );
               const mutated = spanChanged || htmlChanged;
@@ -1281,7 +1415,9 @@ export const strokeViewMixin = {
       clubMap,
       evalRevToken,
       app,
-      expandedSet
+      expandedSet,
+      showPeoriaHidden: canRevealPeoria,
+      peoriaHiddenForViewer
     });
     this._updateStrokeCollapseAllButton(bodyEl, expandedMainCount + expandedExcludedCount);
 
@@ -1306,7 +1442,7 @@ export const strokeViewMixin = {
     }
   },
 
-  _buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings = {}, isExpanded = false) {
+  _buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings = {}, isExpanded = false, viewOpts = {}) {
     const clubInfo = resolveGolferClubInfo(g, clubMap);
     const grossText = g.played > 0 ? String(g.rawGrossTotal) : "-";
     const toParText = g.played > 0 ? g.grossToParText : "-";
@@ -1350,7 +1486,8 @@ export const strokeViewMixin = {
           ? buildGolferScorecardBodyHTML(g, settings, {
               variant: "inline-responsive",
               clubInfo,
-              useRawNet: false
+              useRawNet: false,
+              showPeoriaHidden: Boolean(viewOpts?.showPeoriaHidden)
             })
           : ""
       }
@@ -1361,7 +1498,19 @@ export const strokeViewMixin = {
     bodyEl,
     ev,
     settings,
-    { courseFilter, statusFilter, searchQ, activeTab, isMultiCourse, clubMap, evalRevToken = "", app = null, expandedSet = null }
+    {
+      courseFilter,
+      statusFilter,
+      searchQ,
+      activeTab,
+      isMultiCourse,
+      clubMap,
+      evalRevToken = "",
+      app = null,
+      expandedSet = null,
+      showPeoriaHidden = false,
+      peoriaHiddenForViewer = false
+    }
   ) {
     const slot = findSlotElement(bodyEl, "excluded-section");
     if (!slot) return 0;
@@ -1421,10 +1570,11 @@ export const strokeViewMixin = {
       if (expandedSet?.has(list[i].id)) expandedExcludedCount++;
     }
 
+    const exViewOpts = { showPeoriaHidden, peoriaHiddenForViewer };
     patchKeyedList(rowsWrap, list, {
       getKey: (g) => `excluded:${g.id}`,
       getItemVersion: (g) =>
-        buildExcludedGolferVersion(g, isMultiCourse, clubMap, settings, Boolean(expandedSet?.has(g.id))),
+        buildExcludedGolferVersion(g, isMultiCourse, clubMap, settings, Boolean(expandedSet?.has(g.id)), exViewOpts),
       createNode: (g) => {
         const isExpanded = Boolean(expandedSet?.has(g.id));
         const row = document.createElement("div");
@@ -1440,7 +1590,7 @@ export const strokeViewMixin = {
         if (headerEl) {
           headerEl.onclick = () => invokeToggleExpand(app, g.id);
         }
-        patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings, isExpanded));
+        patchKeyedSlots(row, this._buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings, isExpanded, exViewOpts));
         return row;
       },
       patchNode: (row, g) => {
@@ -1452,7 +1602,7 @@ export const strokeViewMixin = {
         }
         const res = patchKeyedSlots(
           row,
-          this._buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings, isExpanded)
+          this._buildExcludedGolferSlots(g, isMultiCourse, clubMap, settings, isExpanded, exViewOpts)
         );
         return { mutated: clsChanged || res.mutated, cellsPatched: res.slotsPatched };
       }
@@ -1478,11 +1628,16 @@ export const strokeViewMixin = {
     const rawDiv = String(g.divisionName || "").replace(/^bảng\s+/i, "").trim();
     const divLabel = rawDiv ? (rawDiv.length <= 2 ? `Bảng ${rawDiv}` : rawDiv) : "Bảng A";
 
+    const isPeoria = isPeoriaFormat(settings?.formatType);
     let hdcMetaText = `HDC ${g.inputHdc}`;
     if (settings.formatType === "stroke_sys36") {
       if (g.isFinished) hdcMetaText = `Sys36: ${g.sys36Hdc}`;
       else if (g.played > 0) hdcMetaText = `Sys36 • ${g.sys36PointsTotal}đ`;
       else hdcMetaText = "Sys36";
+    } else if (isPeoria) {
+      if (g.peoriaReady) hdcMetaText = `HDC ${formatPeoriaNumber(g.peoriaHdc, g.peoriaRoundingMode)}`;
+      else if (g.peoriaReason === "missing_hidden_holes") hdcMetaText = "Chưa chọn hố ẩn";
+      else hdcMetaText = "Chờ 18 hố";
     }
 
     const courseMetaHtml = showCourseTag
@@ -1508,6 +1663,21 @@ export const strokeViewMixin = {
     if (g.played > 0) {
       if (settings.formatType === "stroke_stableford") {
         netMobileHtml = `<div class="text-[15px] font-black text-emerald-800 leading-tight">${g.stablefordTotal}<span class="text-[10px] font-bold ml-0.5">đ</span></div>`;
+      } else if (isPeoria) {
+        const netVal = useRawNet ? g.rawNet : g.officialNet;
+        const netParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.officialNetToPar;
+        const netParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
+        if (g.peoriaReady && netVal !== null) {
+          netMobileHtml = `
+            <div class="text-[15px] font-black text-slate-950 leading-tight">${escapeHtml(formatPeoriaNumber(netVal, g.peoriaRoundingMode))}</div>
+            <div class="text-[10px] leading-tight ${formatMobileToParColorClass(netParVal, 18)}">(${escapeHtml(netParTxt)})</div>
+            ${!useRawNet && g.isNetCut ? `<div class="text-[9px] font-extrabold text-rose-600 leading-none mt-0.5">Cắt âm</div>` : ""}
+          `;
+        } else {
+          netMobileHtml = `<div class="text-[10px] font-semibold leading-tight ${g.peoriaReason === "missing_hidden_holes" ? "text-amber-700" : "text-slate-400"}">${
+            g.peoriaReason === "missing_hidden_holes" ? "Chưa chọn hố ẩn" : "Chờ đủ 18 hố"
+          }</div>`;
+        }
       } else if (g.isFinished) {
         const netDisplay = useRawNet ? g.rawNet : g.officialNet;
         const netParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.officialNetToPar;
@@ -1563,7 +1733,8 @@ export const strokeViewMixin = {
           ? buildGolferScorecardBodyHTML(g, settings, {
               variant: "inline-mobile",
               clubInfo,
-              useRawNet
+              useRawNet,
+              showPeoriaHidden: Boolean(viewOpts?.showPeoriaHidden)
             })
           : ""
       }
@@ -1634,6 +1805,7 @@ export const strokeViewMixin = {
     const toParCls = formatToParColorClass(g.grossToPar, g.played);
     const toParHtml = `<span class="tabular-nums ${toParCls}">${escapeHtml(g.grossToParText)}</span>`;
 
+    const isPeoria = isPeoriaFormat(settings?.formatType);
     let hdcCellHtml = `<span class="font-bold text-slate-600 tv-subtext tabular-nums">${escapeHtml(g.inputHdc)}</span>`;
     if (settings.formatType === "stroke_sys36") {
       if (g.isFinished) {
@@ -1648,12 +1820,43 @@ export const strokeViewMixin = {
       } else {
         hdcCellHtml = `<span class="text-slate-400 text-xs">Sys36</span>`;
       }
+    } else if (isPeoria) {
+      if (g.peoriaReady) {
+        hdcCellHtml = `<span class="font-extrabold text-indigo-700 tv-lion-label tabular-nums">${escapeHtml(formatPeoriaNumber(g.peoriaHdc, g.peoriaRoundingMode))}</span>`;
+      } else if (g.peoriaReason === "missing_hidden_holes") {
+        hdcCellHtml = `<span class="text-amber-700 text-xs font-bold">Chưa chọn hố ẩn</span>`;
+      } else {
+        hdcCellHtml = `<span class="text-slate-400 text-xs font-semibold">Chờ 18 hố</span>`;
+      }
     }
 
     let netCellHtml = `<span class="text-slate-300">-</span>`;
     if (g.played > 0) {
       if (settings.formatType === "stroke_stableford") {
         netCellHtml = `<span class="inline-flex items-center px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-black tabular-nums">${g.stablefordTotal} đ</span>`;
+      } else if (isPeoria) {
+        const netVal = useRawNet ? g.rawNet : g.officialNet;
+        const netParVal = useRawNet ? (g.rawNetToPar ?? g.officialNetToPar) : g.officialNetToPar;
+        const netParTxt = useRawNet ? (g.rawNetToParText || g.netToParText) : g.netToParText;
+        if (g.peoriaReady && netVal !== null) {
+          const formattedNet = formatPeoriaNumber(netVal, g.peoriaRoundingMode);
+          const formattedRawNet = formatPeoriaNumber(g.rawNet, g.peoriaRoundingMode);
+          netCellHtml = `
+            <div class="leading-tight tabular-nums">
+              <span class="font-black text-base text-slate-900 tv-section-title">${escapeHtml(formattedNet)}</span>
+              <span class="text-[11px] font-bold ml-0.5 ${formatToParColorClass(netParVal, 18)}">(${escapeHtml(netParTxt)})</span>
+              ${
+                !useRawNet && g.isNetCut
+                  ? `<span class="block text-[10px] font-extrabold text-rose-600" title="Điểm Net thực tế ${escapeHtml(formattedRawNet)}, bị cắt âm chốt ở ${escapeHtml(formattedNet)}">Cắt âm (Gốc ${escapeHtml(formattedRawNet)})</span>`
+                  : ""
+              }
+            </div>
+          `;
+        } else {
+          netCellHtml = `<span class="text-xs font-semibold ${g.peoriaReason === "missing_hidden_holes" ? "text-amber-700" : "text-slate-400"}">${
+            g.peoriaReason === "missing_hidden_holes" ? "Chưa chọn hố ẩn" : "Chờ đủ 18 hố"
+          }</span>`;
+        }
       } else if (settings.formatType === "stroke_sys36") {
         if (g.isFinished) {
           netCellHtml = `
@@ -1757,8 +1960,10 @@ export const strokeViewMixin = {
     `;
   },
 
-  _buildStrokeFlightCardSlots(fl, settings, clubMap = null) {
+  _buildStrokeFlightCardSlots(fl, settings, clubMap = null, viewOpts = {}) {
     const s = fl.stats;
+    const isPeoria = isPeoriaFormat(settings?.formatType);
+    const peoriaHiddenForViewer = Boolean(viewOpts?.peoriaHiddenForViewer);
     const lockState = StrokePlayEngine.getFlightLockState(fl, s, settings, DataService.nowServer());
     const playersHtml = fl.players
       .map((p) => {
@@ -1768,9 +1973,15 @@ export const strokeViewMixin = {
             ? "-"
             : settings.formatType === "stroke_stableford"
               ? `${p.stablefordTotal} đ`
-              : p.isFinished
-                ? `Net ${p.officialNet}`
-                : `Net ${p.netToParText}`;
+              : isPeoria
+                ? p.peoriaReady && p.officialNet !== null
+                  ? `Net ${formatPeoriaNumber(p.officialNet, p.peoriaRoundingMode)}`
+                  : p.peoriaReason === "missing_hidden_holes"
+                    ? "Chưa chọn hố ẩn"
+                    : "Chờ 18 hố"
+                : p.isFinished
+                  ? `Net ${p.officialNet}`
+                  : `Net ${p.netToParText}`;
         return `
           <div onclick="App.openGolferScorecard('${escapeJsStr(p.id)}')" class="cursor-pointer py-2 px-2.5 rounded-xl hover:bg-slate-50 tv-surface flex items-center justify-between gap-2 border border-transparent hover:border-slate-200 transition ${
             p.excluded ? "opacity-65" : ""
@@ -1788,16 +1999,29 @@ export const strokeViewMixin = {
                         ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200/80 tv-pill-bg text-emerald-900 text-[10px] font-bold">${escapeHtml(clubInfo.name)}</span>`
                         : ""
                   }
-                  <span class="text-[11px] font-semibold text-slate-500">(${escapeHtml(p.divisionName)} • HDC ${escapeHtml(p.effectiveHdc)})</span>
+                  <span class="text-[11px] font-semibold text-slate-500">(${
+                    peoriaHiddenForViewer
+                      ? escapeHtml(p.divisionName)
+                      : `${escapeHtml(p.divisionName)} • HDC ${escapeHtml(p.effectiveHdc)}`
+                  })</span>
                 </div>
               </div>
-              ${p.prizeBadge ? `<div class="mt-0.5">${renderPrizeBadgeHTML(p.prizeBadge)}</div>` : ""}
+              ${!peoriaHiddenForViewer && p.prizeBadge ? `<div class="mt-0.5">${renderPrizeBadgeHTML(p.prizeBadge)}</div>` : ""}
             </div>
             <div class="text-right shrink-0 tabular-nums">
-              <div class="text-xs sm:text-sm font-black text-slate-900 tv-section-title">
-                ${p.played > 0 ? `Gross ${p.rawGrossTotal} (${escapeHtml(p.grossToParText)})` : "Chưa đánh"}
-              </div>
-              <div class="text-[11px] font-bold text-emerald-700">${escapeHtml(primaryMetric)} • ${escapeHtml(p.thruLabel)}</div>
+              ${
+                peoriaHiddenForViewer
+                  ? `
+                    <div class="text-xs sm:text-sm font-bold text-slate-500 tv-subtext">Chờ công bố</div>
+                    <div class="text-[11px] font-semibold text-slate-400">${escapeHtml(p.thruLabel)}</div>
+                  `
+                  : `
+                    <div class="text-xs sm:text-sm font-black text-slate-900 tv-section-title">
+                      ${p.played > 0 ? `Gross ${p.rawGrossTotal} (${escapeHtml(p.grossToParText)})` : "Chưa đánh"}
+                    </div>
+                    <div class="text-[11px] font-bold text-emerald-700">${escapeHtml(primaryMetric)} • ${escapeHtml(p.thruLabel)}</div>
+                  `
+              }
             </div>
           </div>
         `;

@@ -22,6 +22,24 @@ export const TOURNAMENT_FORMATS = [
     shortLabel: "Stroke Play • Stableford"
   },
   {
+    id: "stroke_peoria",
+    mode: "stroke",
+    label: "Đấu Gậy (Stroke Play) — Peoria (6 hố ẩn • Không Live)",
+    shortLabel: "Stroke Play • Peoria"
+  },
+  {
+    id: "stroke_double_peoria",
+    mode: "stroke",
+    label: "Đấu Gậy (Stroke Play) — Double Peoria (12 hố ẩn • Không Live)",
+    shortLabel: "Stroke Play • Double Peoria"
+  },
+  {
+    id: "stroke_modified_peoria",
+    mode: "stroke",
+    label: "Đấu Gậy (Stroke Play) — Modified Peoria (Tùy biến • Không Live)",
+    shortLabel: "Stroke Play • Modified Peoria"
+  },
+  {
     id: "match_up_cap",
     mode: "matchplay",
     label: "Đối Kháng (Match Play) — Chấp UP đầu trận",
@@ -75,11 +93,32 @@ export function isStrokePlayFormat(formatType) {
   return String(formatType || "").startsWith("stroke_");
 }
 
+export const NO_DIVISION_ID = "div_all";
+
+export function normalizeNegCutLimitValue(raw) {
+  if (raw === null || raw === undefined || raw === "" || raw === "none") return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return null;
+  if (parsed === 0) return 0;
+  return -Math.abs(Math.round(parsed));
+}
+
+export function getNoDivisionFallback(settings = {}) {
+  return {
+    id: NO_DIVISION_ID,
+    name: "Toàn giải",
+    minHdc: -10,
+    maxHdc: 54,
+    negCutLimit: normalizeNegCutLimitValue(settings?.noDivisionNegCutLimit),
+    isNoDivision: true
+  };
+}
+
 export function getDefaultDivisions() {
   return [
-    { id: "div_a", name: "A", minHdc: 0, maxHdc: 15, negCutLimit: -3 },
-    { id: "div_b", name: "B", minHdc: 16, maxHdc: 24, negCutLimit: -3 },
-    { id: "div_c", name: "C", minHdc: 25, maxHdc: 36, negCutLimit: -4 }
+    { id: "div_a", name: "A", minHdc: 0, maxHdc: 15, negCutLimit: null },
+    { id: "div_b", name: "B", minHdc: 16, maxHdc: 24, negCutLimit: null },
+    { id: "div_c", name: "C", minHdc: 25, maxHdc: 36, negCutLimit: null }
   ];
 }
 
@@ -217,7 +256,8 @@ export function canGolferWinPrize(golfer, prizeTarget = {}, guestConfig = null) 
   if (type === "best_net") return Boolean(cfg.allowBestNet);
   if (type === "division") {
     const divId = String(prizeTarget?.divisionId || "").trim();
-    if (cfg.allowedDivisionIds.length > 0 && divId && !cfg.allowedDivisionIds.includes(divId)) {
+    const isNoDiv = Boolean(prizeTarget?.isNoDivision || divId === NO_DIVISION_ID);
+    if (!isNoDiv && cfg.allowedDivisionIds.length > 0 && divId && !cfg.allowedDivisionIds.includes(divId)) {
       return false;
     }
     const slot = Number(prizeTarget?.slot) || 0;

@@ -4,6 +4,11 @@
 
 import { getCourseData } from "../../config/courses.js";
 import { MatchPlayEngine } from "../../engines/match-play-engine.js";
+import {
+  isPeoriaFormat,
+  isPeoriaPublicRevealed,
+  formatPeoriaNumber
+} from "../../engines/stroke-play-engine.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import {
   buildClubLogoMap,
@@ -23,7 +28,7 @@ import {
 /**
  * Dựng bảng 9 hố (OUT hoặc IN) responsive cho cả Modal và Inline Expand.
  */
-function buildNineCardTable(golfer, nineObj, isFront, fmtType, showOverSubRow, compact = false) {
+function buildNineCardTable(golfer, nineObj, isFront, fmtType, showOverSubRow, compact = false, showPeoriaHidden = false) {
   const holes = nineObj.holes;
   const holeDetails = golfer.holeDetails || {};
   const sumColLabel = isFront ? "OUT" : "IN";
@@ -47,17 +52,23 @@ function buildNineCardTable(golfer, nineObj, isFront, fmtType, showOverSubRow, c
     const d = holeDetails[h.holeNumber];
     const isStart = golfer.startHole === h.holeNumber;
     const isNtp = h.par === 3;
+    const isHiddenHole = Boolean(showPeoriaHidden && d?.isHiddenHole);
+    const thCls = isHiddenHole
+      ? isStart
+        ? "border-r border-amber-300 bg-amber-100 text-amber-950 ring-1 ring-inset ring-amber-500"
+        : "border-r border-amber-200 bg-amber-50 text-amber-900"
+      : isStart
+        ? "border-r border-emerald-800/70 bg-emerald-800 text-amber-200 ring-1 ring-inset ring-amber-400/70"
+        : "border-r border-emerald-800/70 bg-emerald-900 text-white";
 
     holeHeaders += `
-      <th class="sc-col-hole py-1.5 sm:py-2 px-0.5 sm:px-1 text-center text-[10px] sm:text-[11px] font-extrabold border-r border-emerald-800/70 tabular-nums ${
-        isStart ? "bg-emerald-800 text-amber-200 ring-1 ring-inset ring-amber-400/70" : "bg-emerald-900 text-white"
-      }">
-        ${h.holeNumber}
+      <th class="sc-col-hole py-1.5 sm:py-2 px-0.5 sm:px-1 text-center text-[10px] sm:text-[11px] font-extrabold tabular-nums ${thCls}">
+        ${h.holeNumber}${isHiddenHole ? `<span class="text-amber-600 ml-0.5">★</span>` : ""}
         ${
           isStart
-            ? `<span class="block text-[8px] font-black text-amber-300 leading-none mt-0.5"><span class="sm:hidden">🚩</span><span class="hidden sm:inline">🚩XP</span></span>`
+            ? `<span class="block text-[8px] font-black ${isHiddenHole ? "text-amber-800" : "text-amber-300"} leading-none mt-0.5"><span class="sm:hidden">🚩</span><span class="hidden sm:inline">🚩XP</span></span>`
             : isNtp
-              ? `<span class="block text-[8px] font-bold text-emerald-200/85 leading-none mt-0.5"><span class="sm:hidden">P3</span><span class="hidden sm:inline">Par3</span></span>`
+              ? `<span class="block text-[8px] font-bold ${isHiddenHole ? "text-amber-700" : "text-emerald-200/85"} leading-none mt-0.5"><span class="sm:hidden">P3</span><span class="hidden sm:inline">Par3</span></span>`
               : ""
         }
       </th>
@@ -145,7 +156,7 @@ function buildNineCardTable(golfer, nineObj, isFront, fmtType, showOverSubRow, c
 }
 
 function buildCompact3ColKpiHtml(ctx, visibilityCls = "", tight = false) {
-  const { golfer, course, isSys36Player, divDisplay, grossText, hdcCardMain, netShortLabel, netCardMain } = ctx;
+  const { golfer, course, hdcShortLabel, divDisplay, grossText, hdcCardMain, netShortLabel, netCardMain } = ctx;
   const padCls = tight ? "p-1.5" : "p-2";
   const wrapCls = visibilityCls ? `${visibilityCls} space-y-1.5` : "space-y-1.5";
   return `
@@ -157,12 +168,12 @@ function buildCompact3ColKpiHtml(ctx, visibilityCls = "", tight = false) {
           <div class="text-[10px] font-bold text-amber-300 truncate">${escapeHtml(golfer.grossToParText)} • ${escapeHtml(golfer.thruLabel)}</div>
         </div>
         <div class="rounded-xl ${padCls} bg-white border border-slate-200">
-          <div class="text-[9px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC S36" : "HDC"}</div>
+          <div class="text-[9px] font-bold uppercase text-slate-500">${escapeHtml(hdcShortLabel)}</div>
           <div class="text-base sm:text-lg font-black text-slate-900 tabular-nums leading-tight mt-0.5">${escapeHtml(hdcCardMain)}</div>
           <div class="text-[10px] font-semibold text-slate-500 truncate">${escapeHtml(divDisplay)} • ${escapeHtml(course.name)}</div>
         </div>
         <div class="rounded-xl ${padCls} bg-emerald-50 border border-emerald-200">
-          <div class="text-[9px] font-bold uppercase text-emerald-800">${netShortLabel}</div>
+          <div class="text-[9px] font-bold uppercase text-emerald-800">${escapeHtml(netShortLabel)}</div>
           <div class="text-sm font-black text-emerald-950 tabular-nums leading-tight mt-1 truncate">${escapeHtml(netCardMain)}</div>
           ${golfer.isGrossCapped ? `<div class="text-[9px] font-semibold text-emerald-700 truncate">Trần: ${golfer.adjustedGrossTotal}</div>` : ""}
         </div>
@@ -208,6 +219,7 @@ function buildInlineDesktopSummaryHtml(ctx) {
     course,
     clubInfo,
     isSys36Player,
+    hdcShortLabel,
     divDisplay,
     grossText,
     hdcCardMain,
@@ -247,12 +259,12 @@ function buildInlineDesktopSummaryHtml(ctx) {
           <span class="text-[11px] font-bold text-amber-300">${escapeHtml(golfer.grossToParText)} (${escapeHtml(golfer.thruLabel)})</span>
         </span>
         <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs">
-          <span class="text-[10px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC S36" : "HDC"}</span>
+          <span class="text-[10px] font-bold uppercase text-slate-500">${escapeHtml(hdcShortLabel)}</span>
           <strong class="text-sm font-black tabular-nums">${escapeHtml(hdcCardMain)}</strong>
           <span class="text-[11px] font-semibold text-slate-500">${escapeHtml(divDisplay)} • ${escapeHtml(course.name)}</span>
         </span>
         <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-100/80 border border-emerald-300 text-emerald-950 text-xs">
-          <span class="text-[10px] font-bold uppercase text-emerald-800">${netCardTitle}</span>
+          <span class="text-[10px] font-bold uppercase text-emerald-800">${escapeHtml(netCardTitle)}</span>
           <strong class="text-sm font-black tabular-nums">${escapeHtml(netCardMain)}</strong>
           ${golfer.isGrossCapped ? `<span class="text-[10px] font-semibold text-emerald-800">• Trần ${golfer.adjustedGrossTotal}</span>` : ""}
         </span>
@@ -274,7 +286,9 @@ function buildInlineDesktopSummaryHtml(ctx) {
   `;
 }
 
-function buildTransparencyAlertsHtml(golfer) {
+function buildTransparencyAlertsHtml(golfer, settings = {}, showPeoriaHidden = false) {
+  const fmtType = settings?.formatType || "stroke_net";
+  const isPeoria = isPeoriaFormat(fmtType);
   const transparencyAlerts = [];
   if (golfer.isGrossCapped) {
     transparencyAlerts.push(
@@ -282,8 +296,40 @@ function buildTransparencyAlertsHtml(golfer) {
     );
   }
   if (golfer.isNetCut) {
+    const rawNetStr = isPeoria
+      ? formatPeoriaNumber(golfer.rawNet, golfer.peoriaRoundingMode)
+      : String(golfer.rawNet);
+    const officialNetStr = isPeoria
+      ? formatPeoriaNumber(golfer.officialNet, golfer.peoriaRoundingMode)
+      : String(golfer.officialNet);
     transparencyAlerts.push(
-      `• <strong>Áp dụng Cắt Âm (${escapeHtml(golfer.divisionName)}):</strong> Điểm Net thực tế <strong>${golfer.rawNet}</strong> vượt mức cắt âm (${golfer.divisionNegCutLimit}) → Điểm Net xét bảng cá nhân chốt ở <strong>${golfer.officialNet}</strong> (không cắt âm khi xét giải Best Net).`
+      `• <strong>Áp dụng Cắt Âm (${escapeHtml(golfer.divisionName)}):</strong> Điểm Net thực tế <strong>${escapeHtml(rawNetStr)}</strong> vượt mức cắt âm (${golfer.divisionNegCutLimit}) → Điểm Net xét bảng cá nhân chốt ở <strong>${escapeHtml(officialNetStr)}</strong> (không cắt âm khi xét giải Best Net).`
+    );
+  }
+  if (isPeoria && showPeoriaHidden && golfer.peoriaReady) {
+    const hiddenHoles = Array.isArray(golfer.peoriaHiddenHoles) ? golfer.peoriaHiddenHoles : [];
+    const overVal = Number(golfer.peoriaHiddenOver) || 0;
+    const overStr = overVal > 0 ? `+${overVal}` : String(overVal);
+    const multNum = Number(golfer.peoriaMultiplier);
+    const multStr = Number.isFinite(multNum)
+      ? Number.isInteger(multNum)
+        ? String(multNum)
+        : String(Math.round(multNum * 1000) / 1000)
+      : "-";
+    const allowStr = Number.isFinite(Number(golfer.peoriaAllowancePct)) ? String(golfer.peoriaAllowancePct) : "80";
+    const fmtHdc = formatPeoriaNumber(golfer.peoriaHdc, golfer.peoriaRoundingMode);
+    const rawHdcNum = Number(golfer.peoriaRawHdc);
+    const rawHdcStr = Number.isFinite(rawHdcNum) ? String(Math.round(rawHdcNum * 100) / 100) : "";
+    const hasClampOrRound =
+      golfer.peoriaRawHdc !== null &&
+      golfer.peoriaRawHdc !== undefined &&
+      golfer.peoriaHdc !== null &&
+      golfer.peoriaHdc !== undefined &&
+      Number.isFinite(rawHdcNum) &&
+      Math.abs(rawHdcNum - Number(golfer.peoriaHdc)) > 1e-6;
+    const clampNote = hasClampOrRound ? ` (từ ${rawHdcStr}, đã làm tròn/giới hạn HDC)` : "";
+    transparencyAlerts.push(
+      `• <strong>Công thức Peoria HDC:</strong> Over ${hiddenHoles.length} hố ẩn: <strong>${escapeHtml(overStr)}</strong> × ${escapeHtml(multStr)} × ${escapeHtml(allowStr)}% = <strong>${escapeHtml(fmtHdc)} HDC</strong>${escapeHtml(clampNote)}.`
     );
   }
   return transparencyAlerts.length > 0
@@ -295,7 +341,7 @@ function buildTransparencyAlertsHtml(golfer) {
  * Tạo HTML phần thân bảng điểm 18 hố của Golfer dùng chung cho Modal và Inline Expand.
  * @param {object} golfer
  * @param {object} settings
- * @param {{ variant?: "modal"|"inline-desktop"|"inline-mobile"|"inline-responsive", clubInfo?: object|null, useRawNet?: boolean }} [options]
+ * @param {{ variant?: "modal"|"inline-desktop"|"inline-mobile"|"inline-responsive", clubInfo?: object|null, useRawNet?: boolean, showPeoriaHidden?: boolean }} [options]
  */
 export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
   if (!golfer) return "";
@@ -304,8 +350,16 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
   const safeSettings = settings || {};
   const course = getCourseData(golfer.courseCombo);
   const fmtType = safeSettings.formatType || "stroke_net";
-  const isSys36Player = fmtType === "stroke_sys36" || Boolean(golfer.useSystem36);
-  const showOverSubRow = fmtType === "stroke_sys36" || (Boolean(golfer.useSystem36) && fmtType !== "stroke_stableford");
+  const isPeoria = isPeoriaFormat(fmtType);
+  const showPeoriaHidden =
+    options?.showPeoriaHidden !== undefined
+      ? Boolean(options.showPeoriaHidden)
+      : isPeoriaPublicRevealed(safeSettings);
+  const isSys36Player = !isPeoria && (fmtType === "stroke_sys36" || Boolean(golfer.useSystem36));
+  const showOverSubRow =
+    fmtType === "stroke_sys36" ||
+    isPeoria ||
+    (Boolean(golfer.useSystem36) && fmtType !== "stroke_stableford");
   const clubInfo =
     options.clubInfo !== undefined
       ? options.clubInfo
@@ -314,44 +368,70 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
   const isBestNetWinner = golfer.prizeBadge?.code === "BEST_NET" && fmtType !== "stroke_stableford";
   const useRawNet = typeof options.useRawNet === "boolean" ? options.useRawNet : isBestNetWinner;
 
+  const peoriaTag =
+    fmtType === "stroke_peoria" ? "PEORIA" : fmtType === "stroke_modified_peoria" ? "MP" : "DP";
+  const hdcShortLabel = isPeoria ? `HDC ${peoriaTag}` : isSys36Player ? "HDC S36" : "HDC";
+  const hdcCardTitle = isPeoria ? `HDC ${peoriaTag}` : isSys36Player ? "HDC SYSTEM 36" : "COURSE HDC";
+
   const hasBestNetPrize = Boolean(safeSettings.prizeConfig?.enableBestNet) || isBestNetWinner;
   const netCardTitle =
     fmtType === "stroke_stableford"
       ? "ĐIỂM STABLEFORD"
       : fmtType === "stroke_sys36"
         ? "NET SYSTEM 36"
-        : useRawNet
-          ? hasBestNetPrize
-            ? "NET BEST NET"
-            : "NET THỰC TẾ"
-          : "NET XÉT GIẢI";
+        : isPeoria
+          ? `NET (${peoriaTag})`
+          : useRawNet
+            ? hasBestNetPrize
+              ? "NET BEST NET"
+              : "NET THỰC TẾ"
+            : "NET XÉT GIẢI";
   const netShortLabel =
     fmtType === "stroke_stableford"
       ? "STABLEFORD"
       : fmtType === "stroke_sys36"
         ? "NET S36"
-        : useRawNet
-          ? hasBestNetPrize
-            ? "BEST NET"
-            : "NET"
-          : "NET";
+        : isPeoria
+          ? `NET (${peoriaTag})`
+          : useRawNet
+            ? hasBestNetPrize
+              ? "BEST NET"
+              : "NET"
+            : "NET";
 
-  const netCardMain =
-    golfer.played === 0
-      ? "-"
-      : fmtType === "stroke_stableford"
-        ? `${golfer.stablefordTotal} đ`
-        : golfer.isFinished
-          ? useRawNet
-            ? `${golfer.rawNet} (${golfer.rawNetToParText || golfer.netToParText})`
-            : `${golfer.officialNet} (${golfer.netToParText})`
-          : `${useRawNet ? golfer.rawNetToParText || golfer.netToParText : golfer.netToParText}`;
+  let netCardMain;
+  if (golfer.played === 0) {
+    netCardMain = "-";
+  } else if (fmtType === "stroke_stableford") {
+    netCardMain = `${golfer.stablefordTotal} đ`;
+  } else if (isPeoria) {
+    if (golfer.peoriaReady) {
+      const val = useRawNet ? golfer.rawNet : golfer.officialNet;
+      const toParTxt = useRawNet ? golfer.rawNetToParText || golfer.netToParText : golfer.netToParText;
+      netCardMain =
+        val !== null && val !== undefined && Number.isFinite(Number(val))
+          ? `${formatPeoriaNumber(val, golfer.peoriaRoundingMode)} (${toParTxt})`
+          : "-";
+    } else {
+      netCardMain = golfer.peoriaReason === "missing_hidden_holes" ? "Chưa chọn hố ẩn" : "Chờ đủ 18 hố";
+    }
+  } else if (golfer.isFinished) {
+    netCardMain = useRawNet
+      ? `${golfer.rawNet} (${golfer.rawNetToParText || golfer.netToParText})`
+      : `${golfer.officialNet} (${golfer.netToParText})`;
+  } else {
+    netCardMain = `${useRawNet ? golfer.rawNetToParText || golfer.netToParText : golfer.netToParText}`;
+  }
 
-  const hdcCardMain = isSys36Player
-    ? golfer.isFinished
-      ? `${golfer.sys36Hdc}`
+  const hdcCardMain = isPeoria
+    ? golfer.peoriaReady
+      ? formatPeoriaNumber(golfer.peoriaHdc, golfer.peoriaRoundingMode)
       : "-"
-    : String(golfer.inputHdc);
+    : isSys36Player
+      ? golfer.isFinished
+        ? `${golfer.sys36Hdc}`
+        : "-"
+      : String(golfer.inputHdc);
 
   const sym = golfer.symbolCounts || { eagle: 0, birdie: 0, par: 0, bogey: 0, double: 0 };
   const ctx = {
@@ -360,6 +440,8 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
     course,
     clubInfo,
     isSys36Player,
+    hdcShortLabel,
+    hdcCardTitle,
     divDisplay: formatDivisionDisplay(golfer.divisionName),
     grossText: golfer.played > 0 ? String(golfer.rawGrossTotal) : "-",
     hdcCardMain,
@@ -370,9 +452,9 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
   };
 
   const isCompactTable = variant !== "modal";
-  const front9 = buildNineCardTable(golfer, course.frontNine, true, fmtType, showOverSubRow, isCompactTable);
-  const back9 = buildNineCardTable(golfer, course.backNine, false, fmtType, showOverSubRow, isCompactTable);
-  const alertsHtml = buildTransparencyAlertsHtml(golfer);
+  const front9 = buildNineCardTable(golfer, course.frontNine, true, fmtType, showOverSubRow, isCompactTable, showPeoriaHidden);
+  const back9 = buildNineCardTable(golfer, course.backNine, false, fmtType, showOverSubRow, isCompactTable, showPeoriaHidden);
+  const alertsHtml = buildTransparencyAlertsHtml(golfer, safeSettings, showPeoriaHidden);
 
   if (variant === "inline-mobile") {
     return `
@@ -435,12 +517,12 @@ export function buildGolferScorecardBodyHTML(golfer, settings, options = {}) {
         <div class="text-xs font-bold text-amber-300">${escapeHtml(golfer.grossToParText)} (${escapeHtml(golfer.thruLabel)})</div>
       </div>
       <div class="rounded-2xl p-3 bg-slate-50 border border-slate-200">
-        <div class="text-[10px] font-bold uppercase text-slate-500">${isSys36Player ? "HDC SYSTEM 36" : "COURSE HDC"}</div>
+        <div class="text-[10px] font-bold uppercase text-slate-500">${escapeHtml(ctx.hdcCardTitle)}</div>
         <div class="text-xl font-black text-slate-900 tabular-nums mt-1">${escapeHtml(hdcCardMain)}</div>
         <div class="text-[11px] font-semibold text-slate-500">${escapeHtml(ctx.divDisplay)} • ${escapeHtml(course.name)}</div>
       </div>
       <div class="rounded-2xl p-3 bg-emerald-50 border border-emerald-200">
-        <div class="text-[10px] font-bold uppercase text-emerald-800">${netCardTitle}</div>
+        <div class="text-[10px] font-bold uppercase text-emerald-800">${escapeHtml(netCardTitle)}</div>
         <div class="text-xl font-black text-emerald-950 tabular-nums mt-1">${escapeHtml(netCardMain)}</div>
         ${golfer.isGrossCapped ? `<div class="text-[11px] font-semibold text-emerald-700 mt-0.5">Gross trần: ${golfer.adjustedGrossTotal}</div>` : ""}
       </div>
@@ -513,6 +595,34 @@ export const scorecardModalMixin = {
       </span>`
     );
 
+    const isPeoria = isPeoriaFormat(settings.formatType);
+    const isAdminViewer = Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
+    const canRevealPeoria = !isPeoria || isPeoriaPublicRevealed(settings) || isAdminViewer;
+
+    if (isPeoria && !canRevealPeoria) {
+      const peoriaFormatName =
+        settings.formatType === "stroke_peoria"
+          ? "Peoria"
+          : settings.formatType === "stroke_modified_peoria"
+            ? "Modified Peoria"
+            : "Double Peoria";
+      setElHtml(
+        "sc-modal-body",
+        `
+        <div class="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center space-y-2.5">
+          <div class="w-12 h-12 rounded-2xl bg-white border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto text-xl shadow-xs">🔒</div>
+          <div class="text-sm sm:text-base font-extrabold text-slate-900">
+            Phiếu điểm ${escapeHtml(peoriaFormatName)} đang được bảo mật
+          </div>
+          <p class="text-xs sm:text-sm font-medium text-slate-600 leading-relaxed max-w-md mx-auto">
+            Giải đấu áp dụng thể thức ${escapeHtml(peoriaFormatName)} (Tính điểm sau trận) — Chi tiết hố điểm, hố ẩn và kết quả Net sẽ được công bố sau khi BTC hoàn tất nhập điểm.
+          </p>
+        </div>
+      `
+      );
+      return true;
+    }
+
     const hasTabState = Boolean(app?.state?.strokeDivisionTab);
     const isIndividualTable = app?.state?.strokeCompetitionTab !== "team" && app?.state?.strokeDisplayMode !== "flights";
     const modalUseRawNet =
@@ -525,7 +635,12 @@ export const scorecardModalMixin = {
 
     setElHtml(
       "sc-modal-body",
-      buildGolferScorecardBodyHTML(golfer, settings, { variant: "modal", clubInfo, useRawNet: modalUseRawNet })
+      buildGolferScorecardBodyHTML(golfer, settings, {
+        variant: "modal",
+        clubInfo,
+        useRawNet: modalUseRawNet,
+        showPeoriaHidden: canRevealPeoria
+      })
     );
     return true;
   },

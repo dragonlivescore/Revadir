@@ -9,11 +9,14 @@ import {
   MAX_SCORE_CAP_OPTIONS,
   AUTO_SYS36_HDC_SENTINEL,
   COUNTBACK_SHOTGUN_OPTIONS,
+  NO_DIVISION_ID,
   isAutoSys36Hdc,
   isStrokePlayFormat,
   getDefaultDivisions
 } from "../js/engines/stroke-play-engine.js";
-import { buildTieBreakExplanation } from "../js/services/export/official-model.js";
+import { buildOfficialExportModel, buildTieBreakExplanation } from "../js/services/export/official-model.js";
+import { createBlankTournament, DataService } from "../js/services/data-service.js";
+import { adminActionsMixin } from "../js/app/admin-actions.js";
 import { buildHtmlResultReport } from "../js/services/export/html-report.js";
 
 function makeEvenParScores(comboId = "AB", overrides = {}) {
@@ -220,8 +223,148 @@ describe("stroke-play-engine.js — Tính điểm Đấu gậy (Net, Sys36, Stab
     expect(StrokePlayEngine.calcStablefordPoints(7, 4, 1)).toBe(0);
   });
 
+  it("mặc định tạo giải không cắt âm ở tất cả các bảng và addDivision mới cũng không cắt âm", () => {
+    const defDivs = getDefaultDivisions();
+    expect(defDivs).toHaveLength(3);
+    for (const d of defDivs) {
+      expect(d.negCutLimit).toBeNull();
+    }
+
+    const blank = createBlankTournament({ name: "Giải Mặc Định Không Cắt Âm" });
+    expect(blank.settings.noDivisions).toBe(false);
+    expect(blank.settings.noDivisionNegCutLimit).toBeNull();
+    for (const d of blank.settings.divisions) {
+      expect(d.negCutLimit).toBeNull();
+    }
+
+    const createMock = {
+      ...adminActionsMixin,
+      state: {
+        createTournamentDraft: {
+          divisions: [...getDefaultDivisions()]
+        }
+      }
+    };
+    createMock.addCreateDivision();
+    expect(createMock.state.createTournamentDraft.divisions[3].negCutLimit).toBeNull();
+
+    const setupMock = {
+      ...adminActionsMixin,
+      state: {
+        setupDraft: {
+          divisions: [...getDefaultDivisions()]
+        }
+      }
+    };
+    setupMock.addSetupDivision();
+    expect(setupMock.state.setupDraft.divisions[3].negCutLimit).toBeNull();
+  });
+
+  it("chế độ Không chia bảng (noDivisions): gộp chung 1 bảng và quy giải thưởng về Giải Nhất / Nhì / Ba theo divisionPrizesCount", () => {
+    const baseSettings = {
+      name: "Giải Không Chia Bảng 2026",
+      formatType: "stroke_net",
+      courseCombo: "AB",
+      activeCourseCombos: ["AB"],
+      noDivisions: true,
+      noDivisionNegCutLimit: null,
+      divisions: getDefaultDivisions(),
+      prizeConfig: {
+        enableBestGross: true,
+        enableBestNet: false,
+        divisionPrizesCount: 3
+      }
+    };
+    const flights = [
+      {
+        id: "fl_1",
+        flightNumber: 1,
+        flightName: "Flight 01",
+        courseCombo: "AB",
+        startHole: 1,
+        players: [
+          { id: "p_bg", name: "Best Gross Player", hdc: 2, divisionId: "div_a" },
+          { id: "p_1", name: "Top 1 Net", hdc: 20, divisionId: "div_b" },
+          { id: "p_2", name: "Top 2 Net", hdc: 28, divisionId: "div_c" },
+          { id: "p_3", name: "Top 3 Net", hdc: 15, divisionId: "div_a" }
+        ],
+        scores: {
+          p_bg: makeEvenParScores("AB", { 1: 3 }), // Gross 71 -> Best Gross
+          p_1: makeEvenParScores("AB", { 1: 5 }), // Gross 73, HDC 20 -> Net 53 (Giải Nhì)
+          p_2: makeEvenParScores("AB", { 1: 5, 2: 5 }), // Gross 74, HDC 28 -> Net 46 (Giải Nhất)
+          p_3: makeEvenParScores("AB") // Gross 72, HDC 15 -> Net 57 (Giải Ba)
+        }
+      }
+    ];
+
+    const normalized = DataService.normalizeTournament({ settings: baseSettings, flights });
+    expect(normalized.settings.noDivisions).toBe(true);
+    expect(normalized.settings.noDivisionNegCutLimit).toBeNull();
+    expect(normalized.settings.divisions).toHaveLength(3);
+
+    const evTop3 = StrokePlayEngine.evaluateTournament(normalized);
+    expect(evTop3.noDivisions).toBe(true);
+    expect(evTop3.divisions).toHaveLength(1);
+    expect(evTop3.divisions[0].id).toBe(NO_DIVISION_ID);
+    expect(evTop3.divisions[0].isNoDivision).toBe(true);
+
+    expect(evTop3.prizeByGolferId.get("p_bg")?.label).toBe("🏆 BEST GROSS");
+    expect(evTop3.prizeByGolferId.get("p_2")).toMatchObject({
+      code: `DIV_${NO_DIVISION_ID}_1`,
+      label: "🥇 GIẢI NHẤT",
+      isNoDivision: true
+    });
+    expect(evTop3.prizeByGolferId.get("p_1")).toMatchObject({
+      code: `DIV_${NO_DIVISION_ID}_2`,
+      label: "🥈 GIẢI NHÌ",
+      isNoDivision: true
+    });
+    expect(evTop3.prizeByGolferId.get("p_3")).toMatchObject({
+      code: `DIV_${NO_DIVISION_ID}_3`,
+      label: "🥉 GIẢI BA",
+      isNoDivision: true
+    });
+
+    // Kiểm tra giữ nguyên dropdown số giải = Top 2
+    const evTop2 = StrokePlayEngine.evaluateTournament({
+      ...normalized,
+      settings: {
+        ...normalized.settings,
+        prizeConfig: { ...normalized.settings.prizeConfig, divisionPrizesCount: 2 }
+      }
+    });
+    expect(evTop2.prizeByGolferId.get("p_2")?.label).toBe("🥇 GIẢI NHẤT");
+    expect(evTop2.prizeByGolferId.get("p_1")?.label).toBe("🥈 GIẢI NHÌ");
+    expect(evTop2.prizeByGolferId.get("p_3")).toBeUndefined();
+
+    // Kiểm tra Word Official Model & HTML Export (VI & EN)
+    const exportModel = buildOfficialExportModel(normalized, evTop3, { includeScorecards: false });
+    expect(exportModel.mainPrizes.divisionTables).toHaveLength(1);
+    expect(exportModel.mainPrizes.divisionTables[0].headerTitle).toBe("TOÀN GIẢI");
+    expect(exportModel.mainPrizes.divisionTables[0].rows.map((r) => r.awardLabel)).toEqual([
+      "GIẢI NHẤT",
+      "GIẢI NHÌ",
+      "GIẢI BA"
+    ]);
+
+    const htmlVi = buildHtmlResultReport(normalized, evTop3, { lang: "vi", criteria: "all_combined" });
+    expect(htmlVi.fragment).toContain("Giải Nhất");
+    expect(htmlVi.fragment).toContain("Giải Nhì");
+    expect(htmlVi.fragment).toContain("Giải Ba");
+    expect(htmlVi.fragment).not.toContain("Giải Nhất (Bảng");
+    expect(htmlVi.fragment).not.toContain("(-10-54)");
+
+    const htmlEn = buildHtmlResultReport(normalized, evTop3, { lang: "en", criteria: "all_combined" });
+    expect(htmlEn.fragment).toContain("1st Place");
+    expect(htmlEn.fragment).not.toContain("Division Overall");
+  });
+
   it("tính chính xác Gross, Adjusted Gross, Net và Cắt âm (negCutLimit) cho Golfer hoàn thành 18 hố", () => {
-    const divisions = getDefaultDivisions(); // Bảng A: 0-15, negCutLimit -3 (Net tối thiểu 69)
+    const divisions = [
+      { id: "div_a", name: "A", minHdc: 0, maxHdc: 15, negCutLimit: -3 },
+      { id: "div_b", name: "B", minHdc: 16, maxHdc: 24, negCutLimit: -3 },
+      { id: "div_c", name: "C", minHdc: 25, maxHdc: 36, negCutLimit: -4 }
+    ]; // Bảng A: 0-15, negCutLimit -3 (Net tối thiểu 69)
     const scores = makeEvenParScores("AB", { 1: 10 }); // Hố 1 Par 4 đánh 10 (vượt Double Par 8)
     // Raw gross = 72 + 6 = 78; Adjusted gross (double_par) = 72 + 4 = 76; HDC = 10 -> rawNet = 66 < 69 -> bị cắt âm về 69
     const ev = StrokePlayEngine.evaluateGolfer(

@@ -2,7 +2,7 @@
  * Định tuyến URL đa giải đấu, Portal, đồng bộ dữ liệu, điều hướng view & bộ lọc Leaderboard.
  */
 
-import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, isNoLiveScoreFormat } from "../engines/stroke-play-engine.js";
 import { evaluateTournamentCached, resetEvaluationCache } from "../services/evaluation-cache.js";
 import {
   DataService,
@@ -967,26 +967,35 @@ export const navigationMixin = {
     const deepLinkOpenGolferId = this._applyPendingLeaderboardDeepLink(tournament, evaluation, isStroke);
 
     this.applyTeamThemeColors(tournament.settings);
+    if (typeof document !== "undefined") {
+      document
+        .getElementById("btn-nav-caddie")
+        ?.classList.toggle("hidden", isNoLiveScoreFormat(tournament?.settings?.formatType));
+    }
 
     // Deep-link ?pin=... cho cả Flight (Đấu gậy) và Match (Đối kháng) — xác thực qua Server Hash Claim
     if (this._pendingUrlPin && !this._resolvingUrlPin) {
       const pin = this._pendingUrlPin;
       this._pendingUrlPin = null;
-      this._resolvingUrlPin = true;
-      this.showToast("⏳ Đang xác thực mã PIN…");
-      DataService.verifyTournamentPin(pin, "caddie")
-        .then(async (res) => {
-          if (res && res.ok && res.role === "caddie") {
-            await loadCaddieModule(this);
-            if (res.entityType === "flight") this.enterCaddieFlight(res.entityId);
-            else if (res.entityType === "match") this.enterCaddieMatch(res.entityId);
-          } else if (res?.error) {
-            this.showToast(`⚠️ ${res.error}`);
-          }
-        })
-        .finally(() => {
-          this._resolvingUrlPin = false;
-        });
+      if (isNoLiveScoreFormat(tournament?.settings?.formatType)) {
+        this.showToast("Thể thức Peoria không dùng Caddie Live Score — vui lòng vào Admin → Nhập Điểm Tay.");
+      } else {
+        this._resolvingUrlPin = true;
+        this.showToast("⏳ Đang xác thực mã PIN…");
+        DataService.verifyTournamentPin(pin, "caddie")
+          .then(async (res) => {
+            if (res && res.ok && res.role === "caddie") {
+              await loadCaddieModule(this);
+              if (res.entityType === "flight") this.enterCaddieFlight(res.entityId);
+              else if (res.entityType === "match") this.enterCaddieMatch(res.entityId);
+            } else if (res?.error) {
+              this.showToast(`⚠️ ${res.error}`);
+            }
+          })
+          .finally(() => {
+            this._resolvingUrlPin = false;
+          });
+      }
     }
 
     // Nếu đang ở màn hình loading / not-found / portal / dashboard khi nhận dữ liệu giải -> mở đúng view đích (`admin`, `score-entry` hoặc `leaderboard`)
@@ -1224,6 +1233,9 @@ export const navigationMixin = {
       btnTv.classList.toggle("sm:inline-flex", viewName === "leaderboard");
       if (viewName !== "leaderboard") btnTv.classList.add("hidden");
     }
+    document
+      .getElementById("btn-nav-caddie")
+      ?.classList.toggle("hidden", isNoLiveScoreFormat(this.state.tournament?.settings?.formatType));
 
     if (viewName !== "leaderboard" && this.state.tvMode) {
       this.setTvMode(false);

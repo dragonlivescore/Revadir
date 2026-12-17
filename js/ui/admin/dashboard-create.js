@@ -19,7 +19,9 @@ import {
   COUNTBACK_RULE_OPTIONS,
   COUNTBACK_SHOTGUN_OPTIONS,
   getDefaultGuestConfig,
-  isStrokePlayFormat
+  isStrokePlayFormat,
+  isPeoriaFormat,
+  normalizePeoriaConfig
 } from "../../engines/stroke-play-engine.js";
 import {
   DataService,
@@ -33,7 +35,8 @@ import {
   getFormatShortLabel,
   getTodayIsoDate,
   formatCourseHoleRange,
-  renderMatchHandicapFormulaToolHTML
+  renderMatchHandicapFormulaToolHTML,
+  renderPeoriaConfigToolHTML
 } from "./helpers.js";
 
 export const adminDashboardCreateMixin = {
@@ -218,6 +221,8 @@ export const adminDashboardCreateMixin = {
       autoLockDelaySeconds: DEFAULT_AUTO_LOCK_DELAY_SECONDS,
       sys36MaxHdc: 36,
       divisions: StrokePlayEngine.normalizeDivisions([]),
+      noDivisions: false,
+      noDivisionNegCutLimit: null,
       prizeConfig: {
         enableBestGross: true,
         enableBestNet: false,
@@ -246,7 +251,8 @@ export const adminDashboardCreateMixin = {
       bannerHideDefaultHeader: true,
       bannerTvInterlude: true,
       guestConfig: getDefaultGuestConfig(),
-      clubs: []
+      clubs: [],
+      peoriaConfig: normalizePeoriaConfig(null, "stroke_net")
     };
   },
 
@@ -383,7 +389,7 @@ export const adminDashboardCreateMixin = {
               </div>
               <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
                 <span class="text-[11px] font-semibold text-slate-600">Cắt âm (Negative Net Cut):</span>
-                <select onchange="App.updateCreateDivision(${idx}, 'negCutLimit', this.value)" ${d.formatType !== "stroke_net" ? "disabled" : ""}
+                <select onchange="App.updateCreateDivision(${idx}, 'negCutLimit', this.value)" ${d.formatType !== "stroke_net" && !isPeoriaFormat(d.formatType) ? "disabled" : ""}
                   class="px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 outline-none disabled:opacity-50">
                   ${cutChoices.map((c) => `<option value="${c.v}" ${c.v === cutVal ? "selected" : ""}>${c.l}</option>`).join("")}
                 </select>
@@ -392,6 +398,16 @@ export const adminDashboardCreateMixin = {
           `;
         })
         .join("");
+
+      const isPeoria = isPeoriaFormat(d.formatType);
+      const peoriaToolHtml = renderPeoriaConfigToolHTML({
+        draftKey: "createTournamentDraft",
+        formatType: d.formatType,
+        peoriaConfig: d.peoriaConfig,
+        activeCourseCombos: activeCombos,
+        maxScoreCap: d.maxScoreCap,
+        isExistingTournament: false
+      });
 
       modeSpecificHtml = `
         <div class="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3.5">
@@ -406,6 +422,11 @@ export const adminDashboardCreateMixin = {
                     <select onchange="App.updateCreateDraftField('maxScoreCap', this.value, true)" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold outline-none focus:border-emerald-600">
                       ${capOptionsHtml}
                     </select>
+                    ${
+                      isPeoria
+                        ? `<p class="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1.5">Với Peoria (Course HDC = 0), chọn Net Double Bogey sẽ chặn tại Par + 2 (Double Bogey).</p>`
+                        : ""
+                    }
                   </div>
                 `
                 : ""
@@ -422,6 +443,8 @@ export const adminDashboardCreateMixin = {
                 : ""
             }
           </div>
+
+          ${peoriaToolHtml}
 
           <div class="rounded-xl bg-white border border-emerald-200 p-3 space-y-2.5">
             <div class="text-xs font-black uppercase tracking-wide text-emerald-900">⚖️ Phân xử hòa (Tie-breaker)</div>
@@ -464,12 +487,47 @@ export const adminDashboardCreateMixin = {
 
           <div class="space-y-2 pt-2 border-t border-slate-200">
             <div class="flex items-center justify-between gap-2">
-              <label class="text-xs font-black uppercase text-slate-800">Bảng đấu (${d.divisions.length} bảng)</label>
-              <button type="button" onclick="App.addCreateDivision()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
-                + Thêm Bảng
-              </button>
+              <label class="text-xs font-black uppercase text-slate-800">${
+                d.noDivisions ? "Bảng đấu (Không chia bảng)" : `Bảng đấu (${d.divisions.length} bảng)`
+              }</label>
+              ${
+                d.noDivisions
+                  ? ""
+                  : `<button type="button" onclick="App.addCreateDivision()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
+                      + Thêm Bảng
+                    </button>`
+              }
             </div>
-            <div class="space-y-2">${divisionsHtml}</div>
+            <label class="flex items-center gap-2 text-xs font-extrabold text-emerald-950 cursor-pointer bg-emerald-50/90 border border-emerald-200 rounded-xl px-3 py-2">
+              <input type="checkbox" ${d.noDivisions ? "checked" : ""}
+                onchange="App.updateCreateDraftField('noDivisions', this.checked, true)"
+                class="w-4 h-4 rounded accent-emerald-600 shrink-0" />
+              <span>Không chia bảng (Giải thưởng quy về Giải Nhất, Giải Nhì, Giải Ba toàn giải)</span>
+            </label>
+            ${
+              d.noDivisions
+                ? (() => {
+                    const globalCutVal =
+                      d.noDivisionNegCutLimit === null || d.noDivisionNegCutLimit === undefined
+                        ? "none"
+                        : String(d.noDivisionNegCutLimit);
+                    return `
+                      <div class="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
+                        <p class="text-[11px] font-semibold text-slate-600 leading-relaxed">
+                          Toàn bộ Golfer thi đấu chung một bảng tổng và xét trao <strong>Giải Nhất, Giải Nhì, Giải Ba</strong> theo tùy chọn số giải bên dưới.
+                        </p>
+                        <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                          <span class="text-[11px] font-semibold text-slate-600">Cắt âm toàn giải (Negative Net Cut):</span>
+                          <select onchange="App.updateCreateDraftField('noDivisionNegCutLimit', this.value === 'none' ? null : Number(this.value), true)" ${d.formatType !== "stroke_net" && !isPeoriaFormat(d.formatType) ? "disabled" : ""}
+                            class="px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 outline-none disabled:opacity-50">
+                            ${cutChoices.map((c) => `<option value="${c.v}" ${c.v === globalCutVal ? "selected" : ""}>${c.l}</option>`).join("")}
+                          </select>
+                        </div>
+                      </div>
+                    `;
+                  })()
+                : `<div class="space-y-2">${divisionsHtml}</div>`
+            }
           </div>
 
           <div class="space-y-2.5 pt-2 border-t border-slate-200">
@@ -748,27 +806,33 @@ export const adminDashboardCreateMixin = {
 
         ${modeSpecificHtml}
 
-        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <label class="inline-flex items-center gap-2 text-xs font-extrabold text-slate-800 cursor-pointer">
-              <input type="checkbox" ${d.autoLockEnabled !== false ? "checked" : ""}
-                onchange="App.updateCreateDraftField('autoLockEnabled', this.checked, true)"
-                class="w-4 h-4 rounded accent-rose-600" />
-              <span>🔒 Tự động khóa sửa điểm khi hoàn thành</span>
-            </label>
-            <div class="inline-flex items-center gap-1.5">
-              <span class="text-[11px] font-semibold text-slate-600">Chờ:</span>
-              <input type="number" min="0" max="3600" step="5" value="${escapeHtml(d.autoLockDelaySeconds)}"
-                ${d.autoLockEnabled === false ? "disabled" : ""}
-                oninput="App.updateCreateDraftField('autoLockDelaySeconds', this.value, false)"
-                class="w-20 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-emerald-600 disabled:opacity-40" />
-              <span class="text-[11px] font-bold text-slate-600">giây</span>
-            </div>
-          </div>
-          <p class="text-[11px] text-slate-500 leading-snug">
-            Mặc định 60 giây kiểm tra lại sau hố cuối trước khi tự động khóa (nhập 0 để khóa ngay lập tức).
-          </p>
-        </div>
+        ${
+          isPeoriaFormat(d.formatType)
+            ? ""
+            : `
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <label class="inline-flex items-center gap-2 text-xs font-extrabold text-slate-800 cursor-pointer">
+                    <input type="checkbox" ${d.autoLockEnabled !== false ? "checked" : ""}
+                      onchange="App.updateCreateDraftField('autoLockEnabled', this.checked, true)"
+                      class="w-4 h-4 rounded accent-rose-600" />
+                    <span>🔒 Tự động khóa sửa điểm khi hoàn thành</span>
+                  </label>
+                  <div class="inline-flex items-center gap-1.5">
+                    <span class="text-[11px] font-semibold text-slate-600">Chờ:</span>
+                    <input type="number" min="0" max="3600" step="5" value="${escapeHtml(d.autoLockDelaySeconds)}"
+                      ${d.autoLockEnabled === false ? "disabled" : ""}
+                      oninput="App.updateCreateDraftField('autoLockDelaySeconds', this.value, false)"
+                      class="w-20 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-black text-center outline-none focus:border-emerald-600 disabled:opacity-40" />
+                    <span class="text-[11px] font-bold text-slate-600">giây</span>
+                  </div>
+                </div>
+                <p class="text-[11px] text-slate-500 leading-snug">
+                  Mặc định 60 giây kiểm tra lại sau hố cuối trước khi tự động khóa (nhập 0 để khóa ngay lập tức).
+                </p>
+              </div>
+            `
+        }
 
         <div class="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2.5">
           <button type="button" onclick="App.closeCreateTournamentModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-bold transition">

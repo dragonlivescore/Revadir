@@ -78,6 +78,12 @@ export function getFormatShortBadge(formatType) {
       return "Đấu Gậy • System 36";
     case "stroke_stableford":
       return "Đấu Gậy • Stableford";
+    case "stroke_peoria":
+      return "Peoria";
+    case "stroke_double_peoria":
+      return "Double Peoria";
+    case "stroke_modified_peoria":
+      return "Modified Peoria";
     case "match_scratch":
       return "Đối Kháng • Không chấp";
     case "match_up_cap":

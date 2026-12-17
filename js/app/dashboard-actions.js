@@ -17,7 +17,12 @@ import {
   StrokePlayEngine,
   isStrokePlayFormat,
   normalizeGuestConfig,
-  resolvePreferLowerHdcOnTie
+  normalizeNegCutLimitValue,
+  resolvePreferLowerHdcOnTie,
+  isPeoriaFormat,
+  getDefaultPeoriaConfigForFormat,
+  normalizePeoriaConfig,
+  drawBalancedHiddenHoles
 } from "../engines/stroke-play-engine.js";
 import {
   DataService,
@@ -472,6 +477,8 @@ export const dashboardActionsMixin = {
       ),
       sys36MaxHdc: Math.max(0, Number(ov.sys36MaxHdc ?? s.sys36MaxHdc) || 36),
       divisions: StrokePlayEngine.normalizeDivisions(ov.divisions || s.divisions || []),
+      noDivisions: Boolean((ov.noDivisions ?? s.noDivisions) === true),
+      noDivisionNegCutLimit: normalizeNegCutLimitValue(ov.noDivisionNegCutLimit ?? s.noDivisionNegCutLimit),
       prizeConfig: {
         ...this.state.createTournamentDraft.prizeConfig,
         ...(s.prizeConfig || {}),
@@ -485,6 +492,10 @@ export const dashboardActionsMixin = {
           : undefined,
       matchHandicapRule: ov.matchHandicapRule || s.matchHandicapRule || "up_headstart",
       matchHandicapConfig: normalizeMatchHandicapConfig(ov.matchHandicapConfig || s.matchHandicapConfig),
+      peoriaConfig: normalizePeoriaConfig(
+        ov.peoriaConfig || s.peoriaConfig,
+        ov.formatType || s.formatType || "stroke_net"
+      ),
       multiDayMatchPlay: Boolean(ov.multiDayMatchPlay ?? s.multiDayMatchPlay),
       matchDaysCount: Number(ov.matchDaysCount ?? s.matchDaysCount) || 1,
       teamAName: String(ov.teamAName ?? s.teamAName ?? "ĐỘI A").trim() || "ĐỘI A",
@@ -608,9 +619,106 @@ export const dashboardActionsMixin = {
   onCreateFormatTypeChange(formatType) {
     if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
     const d = this.state.createTournamentDraft;
+    const prevFormat = d.formatType;
     d.formatType = formatType;
     if (formatType === "match_scratch") d.matchHandicapRule = "scratch";
     else if (formatType === "match_up_cap") d.matchHandicapRule = "up_headstart";
+    else if (isPeoriaFormat(formatType)) {
+      const nextDefaults = getDefaultPeoriaConfigForFormat(formatType);
+      const prevCfg = d.peoriaConfig ? normalizePeoriaConfig(d.peoriaConfig, prevFormat) : null;
+      const nextHiddenByCombo = {};
+      for (const cid of COURSE_COMBO_ORDER) {
+        const prevList = prevCfg?.hiddenHolesByCombo?.[cid] || [];
+        nextHiddenByCombo[cid] =
+          prevList.length === nextDefaults.hiddenHoleCount || formatType === "stroke_modified_peoria"
+            ? [...prevList]
+            : [];
+      }
+      if (isPeoriaFormat(prevFormat) && prevCfg) {
+        d.peoriaConfig = normalizePeoriaConfig(
+          {
+            ...prevCfg,
+            hiddenHoleCount:
+              formatType === "stroke_modified_peoria" ? prevCfg.hiddenHoleCount : nextDefaults.hiddenHoleCount,
+            multiplier: formatType === "stroke_modified_peoria" ? prevCfg.multiplier : nextDefaults.multiplier,
+            autoMultiplier: formatType === "stroke_modified_peoria" ? prevCfg.autoMultiplier : true,
+            hiddenHolesByCombo: nextHiddenByCombo
+          },
+          formatType
+        );
+      } else {
+        d.peoriaConfig = normalizePeoriaConfig(
+          { ...nextDefaults, hiddenHolesByCombo: nextHiddenByCombo },
+          formatType
+        );
+      }
+    }
+    getAdminUI()?.renderCreateTournamentModal(this);
+  },
+
+  updateCreatePeoriaField(field, value, rerender = true) {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    const d = this.state.createTournamentDraft;
+    const raw = { ...normalizePeoriaConfig(d.peoriaConfig, d.formatType) };
+    if (field === "autoMultiplier" || field === "autoAssignDivision" || field === "revealPublic") {
+      raw[field] = Boolean(value);
+    } else if (field === "roundingMode" || field === "holeCapScope") {
+      raw[field] = String(value || "");
+    } else {
+      const trimmed = String(value ?? "").trim();
+      if (trimmed !== "" && Number.isFinite(Number(trimmed))) {
+        raw[field] = Number(trimmed);
+      }
+    }
+    d.peoriaConfig = normalizePeoriaConfig(raw, d.formatType);
+    if (rerender) {
+      getAdminUI()?.renderCreateTournamentModal(this);
+    } else {
+      getAdminUI()?.updatePeoriaPreviewDOM?.("ct", d.formatType, d.peoriaConfig);
+    }
+  },
+
+  toggleCreatePeoriaHole(comboId, holeNum) {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    const d = this.state.createTournamentDraft;
+    const cid = normalizeCourseComboId(comboId);
+    const parsedHole = parseInt(holeNum, 10);
+    if (!Number.isFinite(parsedHole)) return;
+    const cfg = normalizePeoriaConfig(d.peoriaConfig, d.formatType);
+    const current = [...(cfg.hiddenHolesByCombo[cid] || [])];
+    const idx = current.indexOf(parsedHole);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      if (current.length >= cfg.hiddenHoleCount) {
+        this.showToast(`Sân ${cid} đã chọn đủ ${cfg.hiddenHoleCount} hố ẩn! Bỏ chọn 1 hố hoặc bấm Rút ngẫu nhiên.`);
+        return;
+      }
+      current.push(parsedHole);
+    }
+    cfg.hiddenHolesByCombo = { ...cfg.hiddenHolesByCombo, [cid]: current };
+    d.peoriaConfig = normalizePeoriaConfig(cfg, d.formatType);
+    getAdminUI()?.renderCreateTournamentModal(this);
+  },
+
+  drawCreatePeoriaHoles(comboId) {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    const d = this.state.createTournamentDraft;
+    const cid = normalizeCourseComboId(comboId);
+    const cfg = normalizePeoriaConfig(d.peoriaConfig, d.formatType);
+    const drawn = drawBalancedHiddenHoles(cid, cfg.hiddenHoleCount);
+    cfg.hiddenHolesByCombo = { ...cfg.hiddenHolesByCombo, [cid]: drawn };
+    d.peoriaConfig = normalizePeoriaConfig(cfg, d.formatType);
+    getAdminUI()?.renderCreateTournamentModal(this);
+  },
+
+  clearCreatePeoriaHoles(comboId) {
+    if (!this.state.createTournamentDraft) getAdminUI()?.initCreateTournamentDraft(this);
+    const d = this.state.createTournamentDraft;
+    const cid = normalizeCourseComboId(comboId);
+    const cfg = normalizePeoriaConfig(d.peoriaConfig, d.formatType);
+    cfg.hiddenHolesByCombo = { ...cfg.hiddenHolesByCombo, [cid]: [] };
+    d.peoriaConfig = normalizePeoriaConfig(cfg, d.formatType);
     getAdminUI()?.renderCreateTournamentModal(this);
   },
 
@@ -693,7 +801,7 @@ export const dashboardActionsMixin = {
       name: divs.length === 3 ? "Nữ" : nextLetter,
       minHdc: 0,
       maxHdc: 36,
-      negCutLimit: -3
+      negCutLimit: null
     });
     getAdminUI()?.renderCreateTournamentModal(this);
   },
@@ -839,6 +947,8 @@ export const dashboardActionsMixin = {
         autoLockDelaySeconds: cleanAutoLockSec,
         sys36MaxHdc: Math.max(0, Number(d.sys36MaxHdc) || 36),
         divisions: normalizedDivisions,
+        noDivisions: Boolean(d.noDivisions === true),
+        noDivisionNegCutLimit: normalizeNegCutLimitValue(d.noDivisionNegCutLimit),
         prizeConfig: {
           ...d.prizeConfig,
           preferLowerHdcOnTie: preferLowHdcDiv,
@@ -852,6 +962,7 @@ export const dashboardActionsMixin = {
         ...(d.teamCompetition ? { teamCompetition: JSON.parse(JSON.stringify(d.teamCompetition)) } : {}),
         matchHandicapRule: d.formatType === "match_scratch" ? "scratch" : d.matchHandicapRule,
         matchHandicapConfig: normalizeMatchHandicapConfig(d.matchHandicapConfig),
+        peoriaConfig: normalizePeoriaConfig(d.peoriaConfig, d.formatType),
         multiDayMatchPlay: Boolean(d.multiDayMatchPlay),
         matchDaysCount: Number(d.matchDaysCount) || 1,
         teamAName: String(d.teamAName || "").trim() || "ĐỘI A",

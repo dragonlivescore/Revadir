@@ -52,6 +52,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
   const bySlug = {};
   const settingsBySlug = {};
   const hideLaterDaysBySlug = {};
+  const hidePeoriaBySlug = {};
   const ensureSlugPolicy = (slug) => {
     if (Object.prototype.hasOwnProperty.call(hideLaterDaysBySlug, slug)) {
       return hideLaterDaysBySlug[slug];
@@ -61,6 +62,24 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     settingsBySlug[slug] = settings;
     const hide = lib.shouldHideMatchPlayLaterDays(settings);
     hideLaterDaysBySlug[slug] = hide;
+    hidePeoriaBySlug[slug] = lib.shouldHidePeoriaResults(settings);
+    return hide;
+  };
+  const ensureSlugPeoriaPolicy = (slug) => {
+    if (Object.prototype.hasOwnProperty.call(hidePeoriaBySlug, slug)) {
+      return hidePeoriaBySlug[slug];
+    }
+    let settings = settingsBySlug[slug];
+    if (!settings) {
+      const tRec = lib.findTournamentBySlug($app, slug);
+      settings = tRec ? lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {})) : {};
+      settingsBySlug[slug] = settings;
+    }
+    const hide = lib.shouldHidePeoriaResults(settings);
+    hidePeoriaBySlug[slug] = hide;
+    if (!Object.prototype.hasOwnProperty.call(hideLaterDaysBySlug, slug)) {
+      hideLaterDaysBySlug[slug] = lib.shouldHideMatchPlayLaterDays(settings);
+    }
     return hide;
   };
   const ensureBucket = (slug) => {
@@ -85,12 +104,16 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const b = ensureBucket(slug);
     const cleanSettings = lib.sanitizeSettingsForPublic(lib.readJsonField(t, "settings", {}));
     const hideLaterDays = lib.shouldHideMatchPlayLaterDays(cleanSettings);
+    const hidePeoria = lib.shouldHidePeoriaResults(cleanSettings);
     settingsBySlug[slug] = cleanSettings;
     hideLaterDaysBySlug[slug] = hideLaterDays;
+    hidePeoriaBySlug[slug] = hidePeoria;
 
     b.patch[`tournaments/${slug}/schemaVersion`] = Number(t.getInt("schemaVersion")) || 6;
     b.patch[`tournaments/${slug}/storageLayout`] = t.getString("storageLayout") || "sharded_v2";
-    b.patch[`tournaments/${slug}/settings`] = cleanSettings;
+    b.patch[`tournaments/${slug}/settings`] = hidePeoria
+      ? lib.redactPeoriaSettingsForPublic(cleanSettings)
+      : cleanSettings;
     b.patch[`tournaments/${slug}/updatedAt`] = Number(t.getFloat("updatedAt")) || nowMs;
     b.tournaments.push({ id: t.id, rev: t.getInt("rev") });
     b.tournamentIds[t.id] = true;
@@ -120,6 +143,28 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         } catch (_) {}
       }
     }
+
+    if (!hidePeoria && lib.isPeoriaFormat(cleanSettings.formatType)) {
+      try {
+        const peoriaFlights = $app.findRecordsByFilter(
+          "flights",
+          "tournament = {:tid}",
+          "",
+          500,
+          0,
+          { tid: t.id }
+        );
+        for (let k = 0; k < peoriaFlights.length; k++) {
+          const pf = peoriaFlights[k];
+          const fid = pf.getString("flight_id");
+          if (!fid) continue;
+          const serialized = lib.serializeFlightRecord(pf);
+          delete serialized.pbId;
+          delete serialized.rev;
+          b.patch[`tournaments/${slug}/flights/${fid}`] = serialized;
+        }
+      } catch (_) {}
+    }
   }
 
   for (let i = 0; i < dirtyFlights.length; i++) {
@@ -128,10 +173,18 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const fid = fl.getString("flight_id");
     if (!slug || !fid) continue;
     const b = ensureBucket(slug);
+    const hidePeoria = ensureSlugPeoriaPolicy(slug);
     const serialized = lib.serializeFlightRecord(fl);
     delete serialized.pbId;
     delete serialized.rev;
-    b.patch[`tournaments/${slug}/flights/${fid}`] = serialized;
+    if (hidePeoria) {
+      const redacted = lib.redactFlightForPeoriaPrivacy(serialized);
+      delete redacted.pbId;
+      delete redacted.rev;
+      b.patch[`tournaments/${slug}/flights/${fid}`] = redacted;
+    } else {
+      b.patch[`tournaments/${slug}/flights/${fid}`] = serialized;
+    }
     b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
       Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
       serialized.updatedAt || nowMs

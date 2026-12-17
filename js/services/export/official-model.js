@@ -19,6 +19,10 @@ import {
   StrokePlayEngine,
   TOURNAMENT_FORMATS,
   isStrokePlayFormat,
+  isPeoriaFormat,
+  formatPeoriaNumber,
+  normalizePeoriaConfig,
+  roundScore1dp,
   resolvePreferLowerHdcOnTie,
   normalizeGuestConfig,
   canGolferWinPrize
@@ -175,6 +179,24 @@ function formatManualPrizeNote(reason) {
   return `(BTC xác nhận: ${clean})`;
 }
 
+function approxEqualMetric(a, b, eps = 1e-6) {
+  if (a === null || a === undefined || a === "" || b === null || b === undefined || b === "") {
+    return false;
+  }
+  const na = Number(a);
+  const nb = Number(b);
+  return Number.isFinite(na) && Number.isFinite(nb) && Math.abs(na - nb) <= eps;
+}
+
+function hasMetricDiff(a, b, eps = 1e-6) {
+  if (a === null || a === undefined || a === "" || b === null || b === undefined || b === "") {
+    return false;
+  }
+  const na = Number(a);
+  const nb = Number(b);
+  return Number.isFinite(na) && Number.isFinite(nb) && Math.abs(na - nb) > eps;
+}
+
 /**
  * Tạo giải thích countback / phân hạng khi đồng điểm giữa golfer đoạt giải và người xếp ngay sau cùng bảng/tiêu chí.
  */
@@ -185,18 +207,28 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
   if (winner.played !== runnerUp.played) return "";
 
   const formatType = settings.formatType || "stroke_net";
+  const isPeoria = isPeoriaFormat(formatType);
+  const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings.peoriaConfig, formatType) : null;
+  const formatHdcLabel = (g) => {
+    if (!isPeoria) return String(g.effectiveHdc ?? "");
+    return g.peoriaReady ? formatPeoriaNumber(g.peoriaHdc, g.peoriaRoundingMode || peoriaCfg.roundingMode) : "-";
+  };
+
   const isStablefordRank =
     rankingMode === "stableford" || rankingMode === "best_stableford" || formatType === "stroke_stableford";
   const isBestNetScope = rankingMode === "raw_net" || rankingMode === "best_stableford";
   let isTiedOnPrimary = false;
   if (rankingMode === "gross") {
-    isTiedOnPrimary = winner.grossToPar === runnerUp.grossToPar;
+    isTiedOnPrimary = approxEqualMetric(winner.grossToPar, runnerUp.grossToPar);
   } else if (isStablefordRank) {
-    isTiedOnPrimary = winner.stablefordTotal === runnerUp.stablefordTotal;
+    isTiedOnPrimary = approxEqualMetric(winner.stablefordTotal, runnerUp.stablefordTotal);
   } else if (rankingMode === "raw_net") {
-    isTiedOnPrimary = (winner.rawNetToPar ?? winner.officialNetToPar) === (runnerUp.rawNetToPar ?? runnerUp.officialNetToPar);
+    isTiedOnPrimary = approxEqualMetric(
+      winner.rawNetToPar ?? winner.officialNetToPar,
+      runnerUp.rawNetToPar ?? runnerUp.officialNetToPar
+    );
   } else {
-    isTiedOnPrimary = winner.officialNetToPar === runnerUp.officialNetToPar;
+    isTiedOnPrimary = approxEqualMetric(winner.officialNetToPar, runnerUp.officialNetToPar);
   }
   if (!isTiedOnPrimary) return "";
 
@@ -204,8 +236,8 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
   const preferLowerHdc =
     rankingMode !== "gross" &&
     resolvePreferLowerHdcOnTie(settings, isBestNetScope ? "best_net" : "division");
-  if (preferLowerHdc && winner.numericHdc !== runnerUp.numericHdc) {
-    return `(thắng do HDC thấp hơn: ${winner.effectiveHdc} so với ${runnerUp.effectiveHdc} của ${runnerName})`;
+  if (preferLowerHdc && hasMetricDiff(winner.numericHdc, runnerUp.numericHdc)) {
+    return `(thắng do HDC thấp hơn: ${formatHdcLabel(winner)} so với ${formatHdcLabel(runnerUp)} của ${runnerName})`;
   }
 
   const rule = settings.countbackRule || "9_6_3_1";
@@ -272,8 +304,8 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     }
   }
 
-  if (winner.numericHdc !== runnerUp.numericHdc) {
-    return `(thắng nhờ HDC thấp hơn: ${winner.effectiveHdc} so với ${runnerUp.effectiveHdc} của ${runnerName})`;
+  if (hasMetricDiff(winner.numericHdc, runnerUp.numericHdc)) {
+    return `(thắng nhờ HDC thấp hơn: ${formatHdcLabel(winner)} so với ${formatHdcLabel(runnerUp)} của ${runnerName})`;
   }
   return "";
 }
@@ -340,15 +372,34 @@ export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"]) {
   };
 }
 
-function projectGolferPublicRow(g, { useRawNet = false } = {}) {
-  const rawCutVal =
+function projectGolferPublicRow(g, { useRawNet = false, settings = null } = {}) {
+  const formatType = settings?.formatType || "stroke_net";
+  const isPeoria = isPeoriaFormat(formatType);
+  const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings?.peoriaConfig, formatType) : null;
+  const roundingMode = g.peoriaRoundingMode || peoriaCfg?.roundingMode || "decimal_1";
+
+  const rawCutDelta =
     !useRawNet && g.rawNet !== null && g.officialNet !== null && g.isNetCut
       ? g.officialNet - g.rawNet
       : 0;
+  const rawCutVal = isPeoria ? (roundScore1dp(rawCutDelta) ?? 0) : rawCutDelta;
   const effectiveNet = useRawNet ? (g.rawNet ?? g.officialNet ?? null) : (g.officialNet ?? null);
   const effectiveNetToParText = useRawNet
     ? String(g.rawNetToParText || g.netToParText || "-")
     : String(g.netToParText || "-");
+  const effectiveHdc = isPeoria
+    ? g.peoriaReady
+      ? formatPeoriaNumber(g.peoriaHdc, roundingMode)
+      : "-"
+    : (g.effectiveHdc ?? "");
+  const netText = isPeoria
+    ? g.peoriaReady && effectiveNet !== null && Number.isFinite(Number(effectiveNet))
+      ? formatPeoriaNumber(effectiveNet, roundingMode)
+      : "-"
+    : g.played > 0 && effectiveNet !== null
+      ? String(effectiveNet)
+      : "-";
+
   return {
     id: String(g.id || ""),
     rank: g.rank ?? null,
@@ -366,13 +417,13 @@ function projectGolferPublicRow(g, { useRawNet = false } = {}) {
     played: Number(g.played) || 0,
     thruLabel: String(g.thruLabel || "-"),
     isFinished: Boolean(g.isFinished),
-    effectiveHdc: g.effectiveHdc ?? "",
+    effectiveHdc,
     inputHdc: g.inputHdc ?? "",
     rawGrossTotal: g.rawGrossTotal ?? null,
     grossText: g.played > 0 && g.rawGrossTotal !== null ? String(g.rawGrossTotal) : "-",
     grossToParText: String(g.grossToParText || "-"),
     officialNet: effectiveNet,
-    netText: g.played > 0 && effectiveNet !== null ? String(effectiveNet) : "-",
+    netText,
     netToParText: effectiveNetToParText,
     isNetCut: !useRawNet && Boolean(g.isNetCut),
     netCutDelta: rawCutVal,
@@ -388,8 +439,10 @@ function projectGolferPublicRow(g, { useRawNet = false } = {}) {
 }
 
 function buildDivisionHeaderTitle(div) {
+  if (div?.isNoDivision) return "TOÀN GIẢI";
   const rawName = String(div?.name || "").trim();
   const upper = rawName.toUpperCase();
+  if (upper === "TOÀN GIẢI") return "TOÀN GIẢI";
   const prefix = upper.startsWith("BẢNG") ? upper : `BẢNG ${upper}`;
   const hasRangeInName = /\(\s*-?\d+\s*[-–]\s*-?\d+\s*\)/.test(upper);
   const isSpecialGroup = /LADY|NỮ|WOMAN|LADIES/.test(upper);
@@ -402,7 +455,26 @@ function buildDivisionHeaderTitle(div) {
 function buildStrokeMainPrizes(ev, settings, formatType) {
   const prizeConfig = ev.prizeConfig || {};
   const guestConfig = normalizeGuestConfig(ev.guestConfig || settings?.guestConfig);
+  const isPeoria = isPeoriaFormat(formatType);
+  const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings?.peoriaConfig, formatType) : null;
   const grandPrizes = [];
+
+  const formatWinnerHdc = (g, fallback = "") => {
+    if (!g) return fallback;
+    if (!isPeoria) return String(g.effectiveHdc ?? "");
+    return g.peoriaReady ? formatPeoriaNumber(g.peoriaHdc, g.peoriaRoundingMode || peoriaCfg.roundingMode) : "-";
+  };
+
+  const formatWinnerNet = (g, val) => {
+    if (!g) return "-";
+    if (formatType === "stroke_stableford") return String(g.stablefordTotal);
+    if (isPeoria) {
+      return g.peoriaReady && val !== null && val !== undefined && Number.isFinite(Number(val))
+        ? formatPeoriaNumber(val, g.peoriaRoundingMode || peoriaCfg.roundingMode)
+        : "-";
+    }
+    return val !== null && val !== undefined ? String(val) : "-";
+  };
 
   if (prizeConfig.enableBestGross) {
     const winner = ev.grossLeaderboard.find((g) => g.prizeBadge?.code === "BEST_GROSS") || null;
@@ -413,7 +485,7 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
             .slice(winnerIdx + 1)
             .find(
               (g) =>
-                g.played > 0 &&
+                (isPeoria ? g.isFinished : g.played > 0) &&
                 canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
             ) || null
         : null;
@@ -444,7 +516,7 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
             .slice(winnerIdx + 1)
             .find(
               (g) =>
-                g.played > 0 &&
+                (isPeoria ? g.isFinished && g.officialNet !== null : g.played > 0) &&
                 g.prizeBadge?.code !== "BEST_GROSS" &&
                 canGolferWinPrize(g, { type: "best_net" }, guestConfig)
             ) || null
@@ -462,15 +534,8 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
       isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
       manualReason: String(winner?.prizeBadge?.manualReason || ""),
       grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
-      hdcText: winner ? String(winner.effectiveHdc ?? "") : "",
-      netText:
-        winner
-          ? formatType === "stroke_stableford"
-            ? `${winner.stablefordTotal}`
-            : bestNetVal !== null
-              ? String(bestNetVal)
-              : "-"
-          : "-"
+      hdcText: formatWinnerHdc(winner, ""),
+      netText: formatWinnerNet(winner, bestNetVal)
     });
   }
 
@@ -498,7 +563,7 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
               .slice(winnerIdx + 1)
               .find(
                 (g) =>
-                  g.played > 0 &&
+                  (isPeoria ? g.isFinished && g.officialNet !== null : g.played > 0) &&
                   g.prizeBadge?.code !== "BEST_GROSS" &&
                   g.prizeBadge?.code !== "BEST_NET" &&
                   canGolferWinPrize(g, { type: "division", slot: slotNum, divisionId: div.id }, guestConfig)
@@ -518,14 +583,8 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
         isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
         manualReason: String(winner?.prizeBadge?.manualReason || ""),
         grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
-        hdcText: winner ? String(winner.effectiveHdc ?? "") : "-",
-        netText: winner
-          ? formatType === "stroke_stableford"
-            ? String(winner.stablefordTotal)
-            : winner.officialNet !== null
-              ? String(winner.officialNet)
-              : "-"
-          : "-"
+        hdcText: formatWinnerHdc(winner, "-"),
+        netText: formatWinnerNet(winner, winner?.officialNet ?? null)
       };
     });
 
@@ -685,7 +744,7 @@ function buildStrokeTeamExportSection(ev) {
   };
 }
 
-function buildStrokeScorecards(ev, formatType) {
+function buildStrokeScorecards(ev, formatType, settings = null) {
   const rankById = new Map();
   const primaryBoard =
     formatType === "stroke_gross"
@@ -708,7 +767,7 @@ function buildStrokeScorecards(ev, formatType) {
     const safeFlightNum = Number.isFinite(flightNum) ? flightNum : Infinity;
     (fl.players || []).forEach((p) => {
       if (p.excluded) return;
-      const row = projectGolferPublicRow(p);
+      const row = projectGolferPublicRow(p, { settings });
       const mapHole = (h) => {
         const d = p.holeDetails?.[h.holeNumber];
         return {
@@ -882,6 +941,34 @@ function buildMatchPlayScorecards(ev, settings) {
   });
 }
 
+function buildPeoriaSummaryText(settings = {}, usedCombos = []) {
+  const formatType = settings?.formatType || "";
+  if (!isPeoriaFormat(formatType)) return "";
+  const cfg = normalizePeoriaConfig(settings?.peoriaConfig, formatType);
+  const combos =
+    Array.isArray(usedCombos) && usedCombos.length > 0
+      ? usedCombos
+      : normalizeActiveCourseCombos(settings?.activeCourseCombos, settings?.courseCombo || "AB");
+
+  const comboParts = [];
+  let firstLen = 0;
+  for (const cid of combos) {
+    const normCid = normalizeCourseComboId(cid);
+    const holes = cfg.hiddenHolesByCombo?.[normCid] || [];
+    if (holes.length > 0) {
+      if (!firstLen) firstLen = holes.length;
+      const course = getCourseData(normCid);
+      comboParts.push(`Hố ẩn ${course.name} (${holes.length} hố): ${holes.map((h) => `#${h}`).join(", ")}`);
+    }
+  }
+  if (comboParts.length === 0) return "";
+
+  const multVal =
+    cfg.autoMultiplier && firstLen > 0 ? Math.round((18 / firstLen) * 1000) / 1000 : cfg.multiplier;
+  const roundingLabel = cfg.roundingMode === "integer" ? "Làm tròn nguyên" : "Thập phân 0.1";
+  return `${comboParts.join(" • ")} | Hệ số ×${multVal} × ${cfg.allowancePct}% (${roundingLabel})`;
+}
+
 /**
  * Tạo mô hình dữ liệu công khai đầy đủ cho Preview & Export Word chính thức.
  */
@@ -939,7 +1026,8 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     exportedAtText: formatDateTimeVN(exportedAt),
     venueLogoUrl: "/logo-dragon.jpg",
     logoUrl: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl)[0] || "/logo-dragon.jpg",
-    logoUrls: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl)
+    logoUrls: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl),
+    peoriaSummaryText: buildPeoriaSummaryText(settings, usedCombos)
   };
 
   const technicalPrizes = buildTechnicalPrizePlaceholders(usedCombos);
@@ -959,21 +1047,21 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
   if (isStroke) {
     const mainPrizes = buildStrokeMainPrizes(ev, settings, formatType);
     const useRawBestNet = formatType !== "stroke_stableford";
-    const grossLeaderboard = (ev.grossLeaderboard || []).map((g) => projectGolferPublicRow(g));
+    const grossLeaderboard = (ev.grossLeaderboard || []).map((g) => projectGolferPublicRow(g, { settings }));
     const netLeaderboard = (ev.netLeaderboard || []).map((g) =>
-      projectGolferPublicRow(g, { useRawNet: useRawBestNet })
+      projectGolferPublicRow(g, { useRawNet: useRawBestNet, settings })
     );
     const excludedGolfers = [...(ev.excludedGolfers || [])]
       .sort(compareExcludedGolfersDeterministic)
-      .map((g) => projectGolferPublicRow(g));
+      .map((g) => projectGolferPublicRow(g, { settings }));
     const divisionLeaderboards = (ev.divisions || []).map((div) => ({
       divisionId: div.id,
-      headerTitle: buildDivisionHeaderTitle(div),
+      headerTitle: div.isNoDivision ? "BẢNG XẾP HẠNG TOÀN GIẢI" : buildDivisionHeaderTitle(div),
       netColumnLabel: formatType === "stroke_stableford" ? "ĐIỂM" : "NET",
-      rows: (ev.divisionLeaderboards?.[div.id] || []).map((g) => projectGolferPublicRow(g))
+      rows: (ev.divisionLeaderboards?.[div.id] || []).map((g) => projectGolferPublicRow(g, { settings }))
     }));
     const teamCompetition = buildStrokeTeamExportSection(ev);
-    const scorecards = options.includeScorecards ? buildStrokeScorecards(ev, formatType) : [];
+    const scorecards = options.includeScorecards ? buildStrokeScorecards(ev, formatType, settings) : [];
 
     return {
       mode: "stroke",

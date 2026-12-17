@@ -4,7 +4,7 @@
 
 import { clampHoleForCombo, normalizeCourseComboId } from "../config/courses.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../engines/match-play-engine.js";
-import { StrokePlayEngine, isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { StrokePlayEngine, isStrokePlayFormat, isNoLiveScoreFormat } from "../engines/stroke-play-engine.js";
 import { DataService, sanitizeTournamentSlug } from "../services/data-service.js";
 import { CaddieUI } from "../ui/caddie-ui.js";
 import { checkScoreOutlier, findMissingHolesBefore } from "../ui/caddie/score-guards.js";
@@ -55,6 +55,7 @@ export const caddieActionsMixin = {
     const slug = sanitizeTournamentSlug(this.state.currentSlug);
     const tournament = this.state.tournament;
     if (!slug || !tournament) return;
+    if (isNoLiveScoreFormat(tournament.settings?.formatType)) return;
     if (
       this.state.view === "caddie" ||
       this.state.view === "admin" ||
@@ -188,6 +189,10 @@ export const caddieActionsMixin = {
   },
 
   enterCaddieFlight(flightId) {
+    if (isNoLiveScoreFormat(this.state.tournament?.settings?.formatType)) {
+      this.showToast?.("Thể thức Peoria không dùng Caddie Live Score — vui lòng vào Admin → Nhập Điểm Tay.");
+      return;
+    }
     this.state.activeCaddieFlightId = flightId;
     this.state.activeCaddieMatchId = null;
     this.state.caddieHoleFilter = "all";
