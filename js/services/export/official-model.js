@@ -136,6 +136,105 @@ function formatCourseShortName(cid, lang = "vi") {
   return raw.replace(/^Sân\s+/i, "Course ");
 }
 
+function formatNineShortLabel(rawLabel, lang = "vi") {
+  const raw = String(rawLabel || "");
+  if (lang !== "en") return raw;
+  return raw.replace(/^Sân\s+/i, "Course ");
+}
+
+function formatDivisionInlineName(rawName, isNoDivision = false, lang = "vi") {
+  const raw = String(rawName || "").trim();
+  if (lang !== "en") return raw;
+  if (isNoDivision || /^toàn\s*giải$/i.test(raw)) return "Overall";
+  if (/^bảng\s+/i.test(raw)) return `Division ${raw.replace(/^bảng\s+/i, "").trim()}`;
+  return raw;
+}
+
+function formatPrizeBadgeLabel(prizeBadge, divisions = [], formatType = "stroke_net", lang = "vi") {
+  if (!prizeBadge?.code) return "";
+  if (lang !== "en") return String(prizeBadge.label || "");
+  const code = String(prizeBadge.code);
+  if (code === "BEST_GROSS") return "🏆 BEST GROSS";
+  if (code === "BEST_NET") return formatType === "stroke_stableford" ? "👑 BEST POINTS" : "👑 BEST NET";
+  if (code.startsWith("DIV_")) {
+    const lastIdx = code.lastIndexOf("_");
+    const divId = code.slice(4, lastIdx);
+    const slotNum = parseInt(code.slice(lastIdx + 1), 10) || 1;
+    const icons = ["🥇", "🥈", "🥉"];
+    const slots = ["Champion", "1st Runner-up", "2nd Runner-up"];
+    const icon = icons[slotNum - 1] || "🏅";
+    const slotText = slots[slotNum - 1] || `#${slotNum}`;
+    const divObj = (divisions || []).find((d) => d.id === divId);
+    const isNoDiv = Boolean(prizeBadge.isNoDivision || divObj?.isNoDivision);
+    if (isNoDiv) return `${icon} ${slotText}`;
+    const divClean = formatDivisionInlineName(divObj?.name || divId, false, "en").toUpperCase();
+    const divBadgeTitle = divClean.startsWith("DIVISION") ? divClean : `DIVISION ${divClean}`;
+    return `${icon} ${slotText} ${divBadgeTitle}`;
+  }
+  return String(prizeBadge.label || "");
+}
+
+function formatMatchUpLabel(startingUp, teamAName, teamBName, lang = "vi") {
+  if (lang !== "en") {
+    return MatchPlayEngine.getStartingUpLabel(startingUp, teamAName, teamBName);
+  }
+  const num = Number(startingUp) || 0;
+  const val = Math.round(num * 2) / 2;
+  if (val > 0) return `${teamAName} +${MatchPlayEngine.formatUp(val)} UP`;
+  if (val < 0) return `${teamBName} +${MatchPlayEngine.formatUp(Math.abs(val))} UP`;
+  return "Even (0 UP)";
+}
+
+function formatMatchResultStatus(s, teamAName, teamBName, lang = "vi") {
+  if (lang !== "en") {
+    return String(s?.fullStatus || s?.shortStatus || "Chưa đánh");
+  }
+  if (!s || (Number(s.played) || 0) === 0) {
+    const up = Math.round((Number(s?.startingUp) || 0) * 2) / 2;
+    if (up === 0) return "Not Started (Even)";
+    const upStr = MatchPlayEngine.formatUp(Math.abs(up));
+    return up > 0
+      ? `Not Started • ${teamAName} starts +${upStr} UP`
+      : `Not Started • ${teamBName} starts +${upStr} UP`;
+  }
+  const shortText = String(s.shortStatus || "-");
+  if (s.isFinished) {
+    if (s.winner === "A") return `${teamAName} won ${shortText}`;
+    if (s.winner === "B") return `${teamBName} won ${shortText}`;
+    return "Halved (TIED)";
+  }
+  if (s.leader === "A") return `${teamAName} leads ${shortText}${s.isDormie ? " (Dormie)" : ""}`;
+  if (s.leader === "B") return `${teamBName} leads ${shortText}${s.isDormie ? " (Dormie)" : ""}`;
+  return "All Square (TIED)";
+}
+
+function formatTeamAwardShort(team, lang = "vi") {
+  if (lang !== "en") return team?.award?.shortLabel || "";
+  const rank = Number(team?.rank);
+  if (!Number.isFinite(rank) || rank <= 0) return "";
+  if (rank === 1) return team.needsDrawLot ? "Co-Champion (Draw)" : "Team Champion";
+  if (rank === 2) return team.needsDrawLot ? "Tied 1st Runner-up (Draw)" : "1st Runner-up";
+  if (rank === 3) return team.needsDrawLot ? "Tied 2nd Runner-up (Draw)" : "2nd Runner-up";
+  return `Rank ${team.rankLabel || rank}`;
+}
+
+function formatTeamTieBreakText(team, lang = "vi") {
+  const raw = String(team?.tieBreakNote || "");
+  if (lang !== "en" || !raw) return raw;
+  if (team?.needsDrawLot) {
+    return "Tied on Total Net & Total HDC — Decided by draw";
+  }
+  const winMatch = /^Thắng (.+) nhờ Tổng HDC thấp hơn \((.+) so với (.+)\)$/.exec(raw);
+  if (winMatch) {
+    return `Won tie-break over ${winMatch[1]} on lower Total HDC (${winMatch[2]} vs ${winMatch[3]})`;
+  }
+  const behindMatch = /^Xếp sau (.+) do Tổng HDC cao hơn \((.+) so với (.+)\)$/.exec(raw);
+  if (behindMatch) {
+    return `Ranked behind ${behindMatch[1]} on higher Total HDC (${behindMatch[2]} vs ${behindMatch[3]})`;
+  }
+  return raw;
+}
+
 function formatFormalDateLine(settings = {}, fallbackTs = Date.now(), lang = "vi") {
   const venueUpper = String(VENUE_INFO.name || "DRAGON GOLF LINKS").toUpperCase();
   const rawDate = String(settings.endDate || settings.startDate || "").trim();
@@ -454,7 +553,7 @@ export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"], lang 
   };
 }
 
-function projectGolferPublicRow(g, { useRawNet = false, settings = null } = {}) {
+function projectGolferPublicRow(g, { useRawNet = false, settings = null, divisions = null, lang = "vi" } = {}) {
   const formatType = settings?.formatType || "stroke_net";
   const isPeoria = isPeoriaFormat(formatType);
   const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings?.peoriaConfig, formatType) : null;
@@ -481,6 +580,7 @@ function projectGolferPublicRow(g, { useRawNet = false, settings = null } = {}) 
     : g.played > 0 && effectiveNet !== null
       ? String(effectiveNet)
       : "-";
+  const comboId = String(g.courseCombo || "AB");
 
   return {
     id: String(g.id || ""),
@@ -490,12 +590,12 @@ function projectGolferPublicRow(g, { useRawNet = false, settings = null } = {}) 
     vga: String(g.vga || ""),
     club: sanitizeClubName(g.club),
     divisionId: String(g.divisionId || ""),
-    divisionName: String(g.divisionName || ""),
+    divisionName: formatDivisionInlineName(g.divisionName, Boolean(g.isNoDivision), lang),
     flightNumber: Number(g.flightNumber) || 1,
     flightCode: String(g.flightCode || ""),
     flightName: String(g.flightName || ""),
-    courseCombo: String(g.courseCombo || "AB"),
-    courseName: String(g.courseName || "Sân AB"),
+    courseCombo: comboId,
+    courseName: lang === "en" ? formatCourseShortName(comboId, "en") : String(g.courseName || "Sân AB"),
     played: Number(g.played) || 0,
     thruLabel: String(g.thruLabel || "-"),
     isFinished: Boolean(g.isFinished),
@@ -514,7 +614,7 @@ function projectGolferPublicRow(g, { useRawNet = false, settings = null } = {}) 
     outRawGross: g.outStats?.rawGross ?? null,
     inRawGross: g.inStats?.rawGross ?? null,
     prizeCode: g.prizeBadge?.code || "",
-    prizeLabel: g.prizeBadge?.label || "",
+    prizeLabel: formatPrizeBadgeLabel(g.prizeBadge, divisions, formatType, lang),
     isManualPrize: Boolean(g.prizeBadge?.isManualOverride),
     manualPrizeReason: String(g.prizeBadge?.manualReason || "")
   };
@@ -631,7 +731,7 @@ function buildStrokeMainPrizes(ev, settings, formatType, lang = "vi") {
   }
 
   const maxDivPrizes = Number(prizeConfig.divisionPrizesCount) === 2 ? 2 : 3;
-  const awardLabels = (lang === "en" ? ["1ST PLACE", "2ND PLACE", "3RD PLACE"] : ["GIẢI NHẤT", "GIẢI NHÌ", "GIẢI BA"]).slice(0, maxDivPrizes);
+  const awardLabels = (lang === "en" ? ["Champion", "1st Runner-up", "2nd Runner-up"] : ["GIẢI NHẤT", "GIẢI NHÌ", "GIẢI BA"]).slice(0, maxDivPrizes);
   const netModeKey = formatType === "stroke_stableford" ? "stableford" : "net";
 
   const divisionTables = (ev.divisions || []).map((div) => {
@@ -699,17 +799,22 @@ function buildStrokeTeamExportSection(ev, lang = "vi") {
   const tc = ev?.teamCompetition;
   if (!tc || !tc.enabled) return null;
 
-  const divisions = (tc.divisions || []).map((d) => ({
-    code: String(d.code || ""),
-    name: String(d.name || (lang === "en" ? `Div ${d.code}` : `Bảng ${d.code}`)),
-    minHdc: Number(d.minHdc) || 0,
-    maxHdc: Number(d.maxHdc) || 36,
-    headerLabel: `${String(d.name || (lang === "en" ? `Div ${d.code}` : `Bảng ${d.code}`)).toUpperCase()} (${d.minHdc}-${d.maxHdc})`
-  }));
+  const divisions = (tc.divisions || []).map((d) => {
+    const rawDivName = String(d.name || (lang === "en" ? `Division ${d.code}` : `Bảng ${d.code}`));
+    const localizedDivName = formatDivisionInlineName(rawDivName, false, lang);
+    return {
+      code: String(d.code || ""),
+      name: localizedDivName,
+      minHdc: Number(d.minHdc) || 0,
+      maxHdc: Number(d.maxHdc) || 36,
+      headerLabel: `${localizedDivName.toUpperCase()} (${d.minHdc}-${d.maxHdc})`
+    };
+  });
 
   const standings = (tc.teams || []).map((team) => {
-    const awardText = team.award?.shortLabel
-      ? team.award.shortLabel.toUpperCase()
+    const shortAward = formatTeamAwardShort(team, lang);
+    const awardText = shortAward
+      ? shortAward.toUpperCase()
       : team.rankLabel !== "-"
         ? lang === "en"
           ? `RANK ${team.rankLabel}`
@@ -748,7 +853,7 @@ function buildStrokeTeamExportSection(ev, lang = "vi") {
       awardLabel: awardText,
       isTied: Boolean(team.isTied),
       needsDrawLot: Boolean(team.needsDrawLot),
-      tieBreakNote: String(team.tieBreakNote || ""),
+      tieBreakNote: formatTeamTieBreakText(team, lang),
       rosterCount: Number(team.rosterCount) || 0,
       targetRosterTotal: Number(team.targetRosterTotal) || 0,
       countedTotal: Number(team.countedTotal) || 0,
@@ -764,7 +869,7 @@ function buildStrokeTeamExportSection(ev, lang = "vi") {
 
   const teamDetails = (tc.teams || []).map((team) => {
     const awardText =
-      team.award?.shortLabel ||
+      formatTeamAwardShort(team, lang) ||
       (team.rankLabel !== "-"
         ? lang === "en"
           ? `Rank ${team.rankLabel}`
@@ -815,7 +920,11 @@ function buildStrokeTeamExportSection(ev, lang = "vi") {
 
         rows.push({
           divisionCode: String(dr.code || ""),
-          divisionName: String(dr.name || (lang === "en" ? `Div ${dr.code}` : `Bảng ${dr.code}`)),
+          divisionName: formatDivisionInlineName(
+            String(dr.name || (lang === "en" ? `Division ${dr.code}` : `Bảng ${dr.code}`)),
+            false,
+            lang
+          ),
           name: String(m.name || ""),
           vga: String(m.vga || ""),
           flightName: String(m.flightName || ""),
@@ -837,12 +946,16 @@ function buildStrokeTeamExportSection(ev, lang = "vi") {
       rankLabel: String(team.rankLabel || "-"),
       awardLabel: awardText,
       summaryLine: totalNetSummary,
-      tieBreakNote: String(team.tieBreakNote || ""),
+      tieBreakNote: formatTeamTieBreakText(team, lang),
       rows
     };
   });
 
-  const title = String(tc.config?.title || (lang === "en" ? "Team Competition" : "Giải Đồng Đội")).trim();
+  const rawTcTitle = String(tc.config?.title || "").trim();
+  const title =
+    lang === "en" && (!rawTcTitle || /^giải\s*đồng\s*đội$/i.test(rawTcTitle))
+      ? "Team Competition"
+      : rawTcTitle || (lang === "en" ? "Team Competition" : "Giải Đồng Đội");
   const ruleSummary =
     lang === "en"
       ? `Top ${tc.countBestPerDiv}/${tc.targetRosterPerDiv} Net scores per division (Total ${tc.targetCountedTotal} players) • No negative cut • Division cap applies max division HDC • Net ties broken by lower Total HDC of ${tc.targetCountedTotal} counted players, then draw.`
@@ -887,7 +1000,7 @@ function buildStrokeScorecards(ev, formatType, settings = null, lang = "vi") {
     const safeFlightNum = Number.isFinite(flightNum) ? flightNum : Infinity;
     (fl.players || []).forEach((p) => {
       if (p.excluded) return;
-      const row = projectGolferPublicRow(p, { settings });
+      const row = projectGolferPublicRow(p, { settings, divisions: ev.divisions, lang });
       const mapHole = (h) => {
         const d = p.holeDetails?.[h.holeNumber];
         return {
@@ -916,8 +1029,8 @@ function buildStrokeScorecards(ev, formatType, settings = null, lang = "vi") {
             formatType === "stroke_stableford"
               ? `Gross: ${row.grossText} | ${lang === "en" ? "Stableford Pts" : "Điểm Stableford"}: ${row.stablefordTotal}`
               : `Gross: ${row.grossText} (${row.grossToParText}) | Net: ${row.netText} (${row.netToParText})`,
-          frontLabel: course.frontNine.shortLabel,
-          backLabel: course.backNine.shortLabel,
+          frontLabel: formatNineShortLabel(course.frontNine.shortLabel, lang),
+          backLabel: formatNineShortLabel(course.backNine.shortLabel, lang),
           frontPar: course.frontPar,
           backPar: course.backPar,
           totalPar: course.totalPar,
@@ -972,7 +1085,7 @@ function buildMatchPlayExportSection(ev, settings, lang = "vi") {
         const teamBText = (m.teamBPlayers || [])
           .map((p) => `${p.name} (${p.hdc})`)
           .join(" / ");
-        const upLabel = MatchPlayEngine.getStartingUpLabel(s.startingUp || 0, teamAName, teamBName);
+        const upLabel = formatMatchUpLabel(s.startingUp || 0, teamAName, teamBName, lang);
         return {
           id: String(m.id || ""),
           matchNumber: m.matchNumber,
@@ -985,7 +1098,7 @@ function buildMatchPlayExportSection(ev, settings, lang = "vi") {
           teamBText,
           upLabel,
           thruLabel: String(s.thruLabel || (lang === "en" ? "Not Started" : "Chưa đánh")),
-          resultText: String(s.fullStatus || s.shortStatus || (lang === "en" ? "Not Started" : "Chưa đánh")),
+          resultText: formatMatchResultStatus(s, teamAName, teamBName, lang),
           shortStatus: String(s.shortStatus || "-"),
           winner: s.winner || null,
           ptsA: s.confirmedA ?? 0,
@@ -1017,8 +1130,8 @@ function buildMatchPlayExportSection(ev, settings, lang = "vi") {
 }
 
 function buildMatchPlayScorecards(ev, settings, lang = "vi") {
-  const teamAName = String(settings.teamAName || "ĐỘI A").trim();
-  const teamBName = String(settings.teamBName || "ĐỘI B").trim();
+  const teamAName = String(settings.teamAName || (lang === "en" ? "TEAM A" : "ĐỘI A")).trim();
+  const teamBName = String(settings.teamBName || (lang === "en" ? "TEAM B" : "ĐỘI B")).trim();
   const shortA = String(settings.teamAShort || teamAName).trim();
   const shortB = String(settings.teamBShort || teamBName).trim();
 
@@ -1055,10 +1168,10 @@ function buildMatchPlayScorecards(ev, settings, lang = "vi") {
       subtitle: `${teamAText} (${shortA}) vs ${teamBText} (${shortB}) • ${formatCourseShortName(course.id, lang)}`,
       summaryLine:
         lang === "en"
-          ? `Result: ${s.fullStatus || s.shortStatus || "Not Started"} (${s.thruLabel || "0/18"})`
+          ? `Result: ${formatMatchResultStatus(s, teamAName, teamBName, "en")} (${s.thruLabel || "0/18"})`
           : `Kết quả: ${s.fullStatus || s.shortStatus || "Chưa đánh"} (${s.thruLabel || "0/18"})`,
-      frontLabel: course.frontNine.shortLabel,
-      backLabel: course.backNine.shortLabel,
+      frontLabel: formatNineShortLabel(course.frontNine.shortLabel, lang),
+      backLabel: formatNineShortLabel(course.backNine.shortLabel, lang),
       frontPar: course.frontPar,
       backPar: course.backPar,
       totalPar: course.totalPar,
@@ -1192,13 +1305,14 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
   if (isStroke) {
     const mainPrizes = buildStrokeMainPrizes(ev, settings, formatType, lang);
     const useRawBestNet = formatType !== "stroke_stableford";
-    const grossLeaderboard = (ev.grossLeaderboard || []).map((g) => projectGolferPublicRow(g, { settings }));
+    const rowOpts = { settings, divisions: ev.divisions, lang };
+    const grossLeaderboard = (ev.grossLeaderboard || []).map((g) => projectGolferPublicRow(g, rowOpts));
     const netLeaderboard = (ev.netLeaderboard || []).map((g) =>
-      projectGolferPublicRow(g, { useRawNet: useRawBestNet, settings })
+      projectGolferPublicRow(g, { ...rowOpts, useRawNet: useRawBestNet })
     );
     const excludedGolfers = [...(ev.excludedGolfers || [])]
       .sort(compareExcludedGolfersDeterministic)
-      .map((g) => projectGolferPublicRow(g, { settings }));
+      .map((g) => projectGolferPublicRow(g, rowOpts));
     const divisionLeaderboards = (ev.divisions || []).map((div) => ({
       divisionId: div.id,
       headerTitle: div.isNoDivision
@@ -1207,7 +1321,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
           : "BẢNG XẾP HẠNG TOÀN GIẢI"
         : buildDivisionHeaderTitle(div, lang),
       netColumnLabel: formatType === "stroke_stableford" ? (lang === "en" ? "POINTS" : "ĐIỂM") : "NET",
-      rows: (ev.divisionLeaderboards?.[div.id] || []).map((g) => projectGolferPublicRow(g, { settings }))
+      rows: (ev.divisionLeaderboards?.[div.id] || []).map((g) => projectGolferPublicRow(g, rowOpts))
     }));
     const teamCompetition = buildStrokeTeamExportSection(ev, lang);
     const scorecards = options.includeScorecards ? buildStrokeScorecards(ev, formatType, settings, lang) : [];

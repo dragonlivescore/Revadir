@@ -211,7 +211,7 @@ export const adminDashboardCreateMixin = {
       day2CourseCombo: "BC",
       day3CourseCombo: "CA",
       formatType: "stroke_net",
-      maxScoreCap: "double_par",
+      maxScoreCap: "none",
       preferLowerHdcOnTie: true,
       preferLowerHdcOnTieDivision: true,
       preferLowerHdcOnTieBestNet: true,

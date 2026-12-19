@@ -55,6 +55,11 @@ export const TOURNAMENT_FORMATS = [
 
 export const MAX_SCORE_CAP_OPTIONS = [
   { id: "none", label: "Không giới hạn (Tính gậy thực tế)" },
+  {
+    id: "peoria_nsi",
+    label: "Peoria chuẩn NSI (Par 3 tối đa 6/+3, Par 4 tối đa 7/+3, Par 5 tối đa 9/+4)"
+  },
+  { id: "triple_bogey", label: "Triple Bogey (+3 — Par 3 tối đa 6, Par 4 tối đa 7, Par 5 tối đa 8)" },
   { id: "double_par", label: "Double Par (Par 3 tối đa 6, Par 4 tối đa 8, Par 5 tối đa 10)" },
   { id: "quadruple_bogey", label: "Quadruple Bogey (+4 — Par 3 tối đa 7, Par 4 tối đa 8, Par 5 tối đa 9)" },
   { id: "net_double_bogey", label: "Net Double Bogey (Par + 2 + gậy chấp hố theo Stroke Index)" }

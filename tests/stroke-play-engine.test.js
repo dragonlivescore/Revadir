@@ -91,9 +91,47 @@ describe("stroke-play-engine.js — Tính điểm Đấu gậy (Net, Sys36, Stab
 
   it("áp dụng đúng trần điểm tối đa (none, double_par, quadruple_bogey, net_double_bogey)", () => {
     const capOptionIds = MAX_SCORE_CAP_OPTIONS.map((o) => o.id);
+    expect(capOptionIds).toContain("peoria_nsi");
+    expect(capOptionIds).toContain("triple_bogey");
     expect(capOptionIds).toContain("quadruple_bogey");
+    const nsiOpt = MAX_SCORE_CAP_OPTIONS.find((o) => o.id === "peoria_nsi");
+    expect(nsiOpt?.label).toMatch(/Peoria chuẩn NSI/i);
+    expect(StrokePlayEngine.applyMaxScoreCap(7, 3, 0, "peoria_nsi")).toEqual({
+      rawGross: 7,
+      adjustedGross: 6,
+      isCapped: true,
+      capLimit: 6
+    });
+    expect(StrokePlayEngine.applyMaxScoreCap(8, 4, 0, "peoria_nsi")).toEqual({
+      rawGross: 8,
+      adjustedGross: 7,
+      isCapped: true,
+      capLimit: 7
+    });
+    expect(StrokePlayEngine.applyMaxScoreCap(9, 5, 0, "peoria_nsi")).toEqual({
+      rawGross: 9,
+      adjustedGross: 9,
+      isCapped: false,
+      capLimit: 9
+    });
+    expect(StrokePlayEngine.applyMaxScoreCap(10, 5, 0, "peoria_nsi")).toEqual({
+      rawGross: 10,
+      adjustedGross: 9,
+      isCapped: true,
+      capLimit: 9
+    });
+    const tripleOpt = MAX_SCORE_CAP_OPTIONS.find((o) => o.id === "triple_bogey");
+    expect(tripleOpt?.label).toMatch(/Triple Bogey/i);
     const quadOpt = MAX_SCORE_CAP_OPTIONS.find((o) => o.id === "quadruple_bogey");
     expect(quadOpt?.label).toMatch(/Quadruple Bogey/i);
+
+    expect(StrokePlayEngine.applyMaxScoreCap(8, 4, 0, "triple_bogey")).toEqual({
+      rawGross: 8,
+      adjustedGross: 7,
+      isCapped: true,
+      capLimit: 7
+    });
+    expect(StrokePlayEngine.applyMaxScoreCap(6, 3, 0, "triple_bogey").isCapped).toBe(false);
 
     expect(StrokePlayEngine.applyMaxScoreCap(11, 4, 1, "none")).toEqual({
       rawGross: 11,
@@ -355,7 +393,8 @@ describe("stroke-play-engine.js — Tính điểm Đấu gậy (Net, Sys36, Stab
     expect(htmlVi.fragment).not.toContain("(-10-54)");
 
     const htmlEn = buildHtmlResultReport(normalized, evTop3, { lang: "en", criteria: "all_combined" });
-    expect(htmlEn.fragment).toContain("1st Place");
+    expect(htmlEn.fragment).toContain("Champion");
+    expect(htmlEn.fragment).toContain('1<sup style="font-size:0.68em;line-height:0;">st</sup> Runner-up');
     expect(htmlEn.fragment).not.toContain("Division Overall");
   });
 

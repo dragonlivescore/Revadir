@@ -142,7 +142,12 @@ describe("html-report.js — Xuất báo cáo kết quả HTML song ngữ VI / E
     expect(viReport.fragment).not.toContain("ADMIN_MP_999");
 
     const enReport = OfficialExportService.buildHtmlResultReport(mp, null, { lang: "en", criteria: "match_day_1" });
-    expect(enReport.fragment).toContain("Match Play Day 1");
+    expect(enReport.fragment).toContain("Match Play Day 1 — Course AB");
+    expect(enReport.fragment).toContain("Even (0 UP)");
+    expect(enReport.fragment).toContain("leads 1 Up");
+    expect(enReport.fragment).not.toContain("Đánh đồng");
+    expect(enReport.fragment).not.toContain("dẫn ");
+    expect(enReport.fragment).not.toContain("Sân AB");
     expect(enReport.tsv).toContain("Match\tFormat");
   });
 });

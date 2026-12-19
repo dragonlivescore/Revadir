@@ -260,11 +260,14 @@ export const adminTournamentSetupMixin = {
           formatType
         );
       } else {
+        d.maxScoreCap = "peoria_nsi";
         d.peoriaConfig = normalizePeoriaConfig(
-          { ...nextDefaults, hiddenHolesByCombo: nextHiddenByCombo },
+          { ...nextDefaults, holeCapScope: "hidden_only", hiddenHolesByCombo: nextHiddenByCombo },
           formatType
         );
       }
+    } else if (isPeoriaFormat(prevFormat)) {
+      d.maxScoreCap = "none";
     }
     getAdminUI()?.renderTournamentSetupPanel(this);
   },

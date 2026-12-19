@@ -57,6 +57,28 @@ export const strokeHandicapMixin = {
       return { rawGross: null, adjustedGross: null, isCapped: false, capLimit: null };
     }
 
+    if (maxScoreCap === "peoria_nsi") {
+      const capLimit = par >= 5 ? par + 4 : par + 3;
+      const adjustedGross = Math.min(gross, capLimit);
+      return {
+        rawGross: gross,
+        adjustedGross,
+        isCapped: adjustedGross < gross,
+        capLimit
+      };
+    }
+
+    if (maxScoreCap === "triple_bogey") {
+      const capLimit = par + 3;
+      const adjustedGross = Math.min(gross, capLimit);
+      return {
+        rawGross: gross,
+        adjustedGross,
+        isCapped: adjustedGross < gross,
+        capLimit
+      };
+    }
+
     if (maxScoreCap === "double_par") {
       const capLimit = par * 2;
       const adjustedGross = Math.min(gross, capLimit);

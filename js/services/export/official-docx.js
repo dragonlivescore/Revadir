@@ -46,8 +46,30 @@ function buildRunXml(text, opts = {}) {
   const italicXml = opts.italic ? "<w:i/>" : "";
   const underlineXml = opts.underline ? '<w:u w:val="single"/>' : "";
   const colorXml = opts.color ? `<w:color w:val="${escapeXml(opts.color)}"/>` : "";
+  const vertAlignXml = opts.superscript ? '<w:vertAlign w:val="superscript"/>' : "";
   const sizeHalfPt = opts.size ? Number(opts.size) : 22; // default 11pt
-  return `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${boldXml}${italicXml}${underlineXml}${colorXml}<w:sz w:val="${sizeHalfPt}"/><w:szCs w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+  return `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${boldXml}${italicXml}${underlineXml}${colorXml}${vertAlignXml}<w:sz w:val="${sizeHalfPt}"/><w:szCs w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+}
+
+function buildOrdinalRunsXml(text, opts = {}) {
+  const str = String(text ?? "");
+  const re = /\b(\d+)(st|nd|rd|th)\b/gi;
+  let lastIdx = 0;
+  let match;
+  const runs = [];
+  while ((match = re.exec(str)) !== null) {
+    if (match.index > lastIdx) {
+      runs.push(buildRunXml(str.slice(lastIdx, match.index), opts));
+    }
+    runs.push(buildRunXml(match[1], opts));
+    runs.push(buildRunXml(match[2], { ...opts, superscript: true }));
+    lastIdx = re.lastIndex;
+  }
+  if (runs.length === 0) return [buildRunXml(str, opts)];
+  if (lastIdx < str.length) {
+    runs.push(buildRunXml(str.slice(lastIdx), opts));
+  }
+  return runs;
 }
 
 function buildParagraphXml(runsOrText, opts = {}) {
@@ -174,7 +196,14 @@ function buildPrizeTableXml(headerCells, dataRows) {
         );
       }
       const cells = [
-        buildCellXml(buildParagraphXml(r.awardLabel, { align: "center", bold: true, size: 22, spaceBefore: 15, spaceAfter: 15 }), { widthDxa: cols[0] }),
+        buildCellXml(
+          buildParagraphXml(buildOrdinalRunsXml(r.awardLabel, { bold: true, size: 22 }), {
+            align: "center",
+            spaceBefore: 15,
+            spaceAfter: 15
+          }),
+          { widthDxa: cols[0] }
+        ),
         buildCellXml(golferParas.join(""), { widthDxa: cols[1] }),
         buildCellXml(buildParagraphXml(r.grossText, { align: "center", bold: true, size: 22, spaceBefore: 15, spaceAfter: 15 }), { widthDxa: cols[2] }),
         buildCellXml(buildParagraphXml(r.hdcText, { align: "center", bold: true, size: 22, spaceBefore: 15, spaceAfter: 15 }), { widthDxa: cols[3] }),
@@ -275,13 +304,16 @@ function buildLeaderboardTableXml(title, rows, formatType, showDivCol = true, la
       return `<w:tr><w:trPr><w:cantSplit/></w:trPr>${vals
         .map((v, i) =>
           buildCellXml(
-            buildParagraphXml(v, {
-              align: i === 1 ? "left" : "center",
-              bold: i === 0 || i === 1 || i === vals.length - 1 || i === vals.length - 2,
-              size: 19,
-              spaceBefore: 10,
-              spaceAfter: 10
-            }),
+            buildParagraphXml(
+              i === 1 && isEn ? buildOrdinalRunsXml(v, { bold: true, size: 19 }) : v,
+              {
+                align: i === 1 ? "left" : "center",
+                bold: i === 0 || i === 1 || i === vals.length - 1 || i === vals.length - 2,
+                size: 19,
+                spaceBefore: 10,
+                spaceAfter: 10
+              }
+            ),
             { widthDxa: cols[i], padV: 45, padH: 60 }
           )
         )
@@ -393,7 +425,10 @@ function buildTeamCompetitionSectionXml(model, romanNum, lang = "vi") {
 
       const cells = [
         buildCellXml(
-          buildParagraphXml(team.awardLabel, { align: "center", bold: true, size: 20, spaceBefore: 10, spaceAfter: 10 }),
+          buildParagraphXml(
+            isEn ? buildOrdinalRunsXml(team.awardLabel, { bold: true, size: 20 }) : team.awardLabel,
+            { align: "center", bold: true, size: 20, spaceBefore: 10, spaceAfter: 10 }
+          ),
           { widthDxa: standingsCols[0], padV: 55, padH: 55 }
         ),
         buildCellXml(clubParas.join(""), { widthDxa: standingsCols[1], padV: 55, padH: 75 }),

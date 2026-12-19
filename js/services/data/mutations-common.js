@@ -18,6 +18,7 @@ import {
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode,
   resolvePreferLowerHdcOnTie,
+  isPeoriaFormat,
   normalizePeoriaConfig,
   isPeoriaPublicRevealed
 } from "../../engines/stroke-play-engine.js";
@@ -195,7 +196,7 @@ export const mutationsCommonMixin = {
           ? "scratch"
           : rawSettings.matchHandicapRule || "up_headstart",
       matchHandicapConfig: normalizeMatchHandicapConfig(rawSettings.matchHandicapConfig),
-      maxScoreCap: rawSettings.maxScoreCap || "double_par",
+      maxScoreCap: rawSettings.maxScoreCap || (isPeoriaFormat(formatType) ? "peoria_nsi" : "none"),
       preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(rawSettings, "division"),
       preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(rawSettings, "division"),
       preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(rawSettings, "best_net"),

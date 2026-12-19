@@ -248,12 +248,21 @@ export function updatePeoriaPreviewDOM(prefix, formatType, rawConfig) {
   }
 }
 
+const MAX_SCORE_CAP_SHORT_LABELS = Object.freeze({
+  none: "Không giới hạn",
+  peoria_nsi: "Peoria NSI (+3/+3/+4)",
+  triple_bogey: "Triple Bogey +3",
+  double_par: "Double Par",
+  quadruple_bogey: "Quadruple Bogey +4",
+  net_double_bogey: "Net Double Bogey"
+});
+
 export function renderPeoriaConfigToolHTML({
   draftKey = "setupDraft",
   formatType = "stroke_net",
   peoriaConfig = null,
   activeCourseCombos = ["AB"],
-  maxScoreCap = "double_par",
+  maxScoreCap = "none",
   isExistingTournament = false
 } = {}) {
   if (!isPeoriaFormat(formatType)) return "";
@@ -421,7 +430,7 @@ export function renderPeoriaConfigToolHTML({
           </select>
         </div>
         <div>
-          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Phạm vi áp dụng trần hố (${escapeHtml(maxScoreCap || "none")})</label>
+          <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Phạm vi áp dụng trần hố (${escapeHtml(MAX_SCORE_CAP_SHORT_LABELS[maxScoreCap] || "Không giới hạn")})</label>
           <select onchange="App.${fieldMethod}('holeCapScope', this.value, true)"
             class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none focus:border-amber-500">
             ${capScopeOptionsHtml}

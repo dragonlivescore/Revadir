@@ -12,6 +12,12 @@ function toRoman(num) {
   return map[num - 1] || String(num);
 }
 
+function formatOrdinalSuperscriptHtml(text, enabled = true) {
+  const safe = escapeHtml(text);
+  if (!enabled) return safe;
+  return safe.replace(/\b(\d+)(st|nd|rd|th)\b/gi, '$1<sup style="font-size:0.68em;line-height:0;">$2</sup>');
+}
+
 function renderTechnicalSectionHtml(model, romanNum, lang = "vi") {
   const tech = model.technicalPrizes;
   if (!tech) return "";
@@ -73,7 +79,7 @@ function renderStrokeMainPrizesHtml(model, romanNum, lang = "vi") {
               .map(
                 (r) => `
                   <tr>
-                    <td class="cell-award">${escapeHtml(r.awardLabel)}</td>
+                    <td class="cell-award">${formatOrdinalSuperscriptHtml(r.awardLabel, isEn)}</td>
                     <td class="cell-golfer">
                       <div class="golfer-name">${escapeHtml(r.golferName)}</div>
                       ${r.tieBreakNote ? `<div class="tie-note">${escapeHtml(r.tieBreakNote)}</div>` : ""}
@@ -111,7 +117,7 @@ function renderStrokeMainPrizesHtml(model, romanNum, lang = "vi") {
               .map(
                 (r) => `
                   <tr>
-                    <td class="cell-award">${escapeHtml(r.awardLabel)}</td>
+                    <td class="cell-award">${formatOrdinalSuperscriptHtml(r.awardLabel, isEn)}</td>
                     <td class="cell-golfer">
                       <div class="golfer-name">${escapeHtml(r.golferName)}</div>
                       ${r.tieBreakNote ? `<div class="tie-note">${escapeHtml(r.tieBreakNote)}</div>` : ""}
@@ -174,7 +180,7 @@ function renderStrokeLeaderboardTableHtml(title, rows, formatType, showDivisionC
                   <td class="cell-center cell-bold">${escapeHtml(g.rankLabel)}</td>
                   <td>
                     <span class="cell-bold">${escapeHtml(g.name)}</span>
-                    ${g.prizeLabel ? `<span class="prize-inline"> (${escapeHtml(g.prizeLabel)})</span>` : ""}
+                    ${g.prizeLabel ? `<span class="prize-inline"> (${formatOrdinalSuperscriptHtml(g.prizeLabel, isEn)})</span>` : ""}
                   </td>
                   ${showDivisionCol ? `<td class="cell-center">${escapeHtml(g.divisionName)}</td>` : ""}
                   <td class="cell-center">${escapeHtml(g.courseCombo)}</td>
@@ -242,7 +248,7 @@ function renderTeamCompetitionSectionHtml(model, romanNum, lang = "vi") {
             .map(
               (team) => `
                 <tr>
-                  <td class="cell-center cell-bold">${escapeHtml(team.awardLabel)}</td>
+                  <td class="cell-center cell-bold">${formatOrdinalSuperscriptHtml(team.awardLabel, isEn)}</td>
                   <td>
                     <div class="cell-bold">${escapeHtml(team.clubName)}</div>
                     ${team.tieBreakNote ? `<div class="tie-note">(${escapeHtml(team.tieBreakNote)})</div>` : ""}

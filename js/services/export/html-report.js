@@ -55,6 +55,12 @@ function pushTsvRow(tsvLines, cols) {
   tsvLines.push(cols.map(sanitizeTsvCell).join("\t"));
 }
 
+function formatOrdinalSuperscriptHtml(text, enabled = true) {
+  const safe = escapeHtml(text);
+  if (!enabled) return safe;
+  return safe.replace(/\b(\d+)(st|nd|rd|th)\b/gi, '$1<sup style="font-size:0.68em;line-height:0;">$2</sup>');
+}
+
 const I18N = {
   vi: {
     systemTitle: "Dragon Golf Links — Bảng Kết Quả Giải Đấu",
@@ -205,8 +211,8 @@ const I18N = {
       bestGross: "Best Gross",
       bestNet: "Best Net",
       bestPoints: "Best Points",
-      divSlots: ["1st Place", "2nd Place", "3rd Place"],
-      teamSlots: ["Team Champion", "2nd Place Team", "3rd Place Team"],
+      divSlots: ["Champion", "1st Runner-up", "2nd Runner-up"],
+      teamSlots: ["Team Champion", "1st Runner-up Team", "2nd Runner-up Team"],
       manualReasonTag: (reason) => `Committee decision: ${reason}`,
       netCutTag: (cutVal) => `Net Cut ${cutVal}`,
       obTag: "DQ / OB",
@@ -556,6 +562,17 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
         : "-";
 
     const rankDisp = g.played > 0 ? String(g.rankLabel || "-") : "-";
+    const divObjForRow = showDivisionCol
+      ? (divisions || []).find((d) => d.id === g.divisionId) || {
+          name: g.divisionName || "",
+          isNoDivision: Boolean(g.isNoDivision)
+        }
+      : null;
+    const divCellText = showDivisionCol
+      ? g.divisionName
+        ? formatDivisionLabel(divObjForRow, lang)
+        : ""
+      : "";
     const tdBase = `padding:4px 8px;border-bottom:1px solid ${COLOR_BORDER};font-size:12.5px;background-color:${rowBg};color:#111827;`;
     const awardColor = prizeInfo.isGrand ? COLOR_GRAND_FG : prizeInfo.hasPrize ? COLOR_PRIZE_FG : "#475569";
     const awardWeight = prizeInfo.hasPrize ? "font-weight:700;" : "font-weight:400;";
@@ -568,7 +585,7 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
       rankDisp,
       g.name,
       ...(showClub ? [g.club || ""] : []),
-      ...(showDivisionCol ? [g.divisionName || ""] : []),
+      ...(showDivisionCol ? [divCellText] : []),
       ...metricCells,
       prizeInfo.text
     ]);
@@ -596,9 +613,9 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
         <td style="${tdBase}text-align:right;font-weight:700;width:48px;">${escapeHtml(rankDisp)}</td>
         <td style="${tdBase}text-align:left;font-weight:${prizeInfo.hasPrize ? "700" : "500"};white-space:nowrap;">${escapeHtml(g.name)}</td>
         ${showClub ? `<td style="${tdBase}text-align:left;">${escapeHtml(g.club || "")}</td>` : ""}
-        ${showDivisionCol ? `<td style="${tdBase}text-align:center;">${escapeHtml(g.divisionName || "")}</td>` : ""}
+        ${showDivisionCol ? `<td style="${tdBase}text-align:center;">${escapeHtml(divCellText)}</td>` : ""}
         ${metricCellsHtml}
-        <td style="${tdBase}text-align:left;color:${awardColor};${awardWeight}">${escapeHtml(prizeInfo.text)}</td>
+        <td style="${tdBase}text-align:left;color:${awardColor};${awardWeight}">${formatOrdinalSuperscriptHtml(prizeInfo.text, lang === "en")}</td>
       </tr>
     `);
   });
@@ -638,7 +655,7 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
   const headers = [
     t.teamCols.rank,
     t.teamCols.club,
-    ...divs.map((d) => `${d.name} (Top ${tc.countBestPerDiv})`),
+    ...divs.map((d) => `${formatDivisionLabel({ name: d.name }, lang)} (Top ${tc.countBestPerDiv})`),
     t.teamCols.totalNet,
     t.teamCols.totalHdc,
     t.teamCols.award
@@ -662,10 +679,28 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
             : `${team.totalNetToParText} (${team.totalProjectedNet})`
           : "-";
       const hdcText = team.totalTeamHdc !== null && team.totalTeamHdc !== undefined ? String(team.totalTeamHdc) : "-";
+      let localizedTeamAward = team.award?.shortLabel || "";
+      let localizedTeamTieNote = String(team.tieBreakNote || "");
+      if (lang === "en") {
+        const tRank = Number(team.rank);
+        if (tRank === 1) localizedTeamAward = team.needsDrawLot ? "Co-Champion (Draw)" : t.awards.teamSlots[0];
+        else if (tRank === 2) localizedTeamAward = team.needsDrawLot ? "Tied 1st Runner-up (Draw)" : t.awards.teamSlots[1];
+        else if (tRank === 3) localizedTeamAward = team.needsDrawLot ? "Tied 2nd Runner-up (Draw)" : t.awards.teamSlots[2];
+        else if (Number.isFinite(tRank) && tRank > 3) localizedTeamAward = `Rank ${team.rankLabel || tRank}`;
+
+        if (team.needsDrawLot && localizedTeamTieNote) {
+          localizedTeamTieNote = "Tied on Total Net & Total HDC — Decided by draw";
+        } else {
+          const winM = /^Thắng (.+) nhờ Tổng HDC thấp hơn \((.+) so với (.+)\)$/.exec(localizedTeamTieNote);
+          const behindM = /^Xếp sau (.+) do Tổng HDC cao hơn \((.+) so với (.+)\)$/.exec(localizedTeamTieNote);
+          if (winM) localizedTeamTieNote = `Won tie-break over ${winM[1]} on lower Total HDC (${winM[2]} vs ${winM[3]})`;
+          else if (behindM) localizedTeamTieNote = `Ranked behind ${behindM[1]} on higher Total HDC (${behindM[2]} vs ${behindM[3]})`;
+        }
+      }
       const awardText =
-        team.award?.shortLabel ||
+        localizedTeamAward ||
         (idx < 3 && team.countedTotal > 0 ? t.awards.teamSlots[idx] : "") ||
-        team.tieBreakNote ||
+        localizedTeamTieNote ||
         "";
 
       const divCells = divs.map((d) => {
@@ -683,7 +718,7 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
           ${divCells.map((val) => `<td style="${tdBase}text-align:center;">${escapeHtml(val)}</td>`).join("")}
           <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netText)}</td>
           <td style="${tdBase}text-align:right;">${escapeHtml(hdcText)}</td>
-          <td style="${tdBase}text-align:left;font-weight:${hasAward ? "700" : "400"};color:${hasAward ? COLOR_PRIZE_FG : "#475569"};">${escapeHtml(awardText)}</td>
+          <td style="${tdBase}text-align:left;font-weight:${hasAward ? "700" : "400"};color:${hasAward ? COLOR_PRIZE_FG : "#475569"};">${formatOrdinalSuperscriptHtml(awardText, lang === "en")}</td>
         </tr>
       `;
     })
@@ -704,9 +739,10 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
 
 function renderMatchPlayHtml(ev, settings, options, tsvLines) {
   const { lang, criteria } = options;
+  const isEn = lang === "en";
   const t = I18N[lang] || I18N.vi;
-  const teamAName = String(settings.teamAName || "ĐỘI A").trim();
-  const teamBName = String(settings.teamBName || "ĐỘI B").trim();
+  const teamAName = String(settings.teamAName || (isEn ? "TEAM A" : "ĐỘI A")).trim();
+  const teamBName = String(settings.teamBName || (isEn ? "TEAM B" : "ĐỘI B")).trim();
   const matches = [...(ev.evaluatedMatches || [])].sort((a, b) => {
     const dayDiff = normalizeMatchDay(a.day) - normalizeMatchDay(b.day);
     if (dayDiff !== 0) return dayDiff;
@@ -760,8 +796,40 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
           const s = m.stats || {};
           const teamAText = (m.teamAPlayers || []).map((p) => `${p.name} (${p.hdc})`).join(" / ");
           const teamBText = (m.teamBPlayers || []).map((p) => `${p.name} (${p.hdc})`).join(" / ");
-          const upLabel = MatchPlayEngine.getStartingUpLabel(s.startingUp || 0, teamAName, teamBName);
-          const resultText = String(s.fullStatus || s.shortStatus || "-");
+          const rawUp = Math.round((Number(s.startingUp) || 0) * 2) / 2;
+          const upLabel = isEn
+            ? rawUp > 0
+              ? `${teamAName} +${MatchPlayEngine.formatUp(rawUp)} UP`
+              : rawUp < 0
+                ? `${teamBName} +${MatchPlayEngine.formatUp(Math.abs(rawUp))} UP`
+                : "Even (0 UP)"
+            : MatchPlayEngine.getStartingUpLabel(s.startingUp || 0, teamAName, teamBName);
+          let resultText = String(s.fullStatus || s.shortStatus || "-");
+          if (isEn) {
+            if ((Number(s.played) || 0) === 0) {
+              const upStr = MatchPlayEngine.formatUp(Math.abs(rawUp));
+              resultText =
+                rawUp === 0
+                  ? "Not Started (Even)"
+                  : rawUp > 0
+                    ? `Not Started • ${teamAName} starts +${upStr} UP`
+                    : `Not Started • ${teamBName} starts +${upStr} UP`;
+            } else if (s.isFinished) {
+              resultText =
+                s.winner === "A"
+                  ? `${teamAName} won ${s.shortStatus || "-"}`
+                  : s.winner === "B"
+                    ? `${teamBName} won ${s.shortStatus || "-"}`
+                    : "Halved (TIED)";
+            } else {
+              resultText =
+                s.leader === "A"
+                  ? `${teamAName} leads ${s.shortStatus || "-"}${s.isDormie ? " (Dormie)" : ""}`
+                  : s.leader === "B"
+                    ? `${teamBName} leads ${s.shortStatus || "-"}${s.isDormie ? " (Dormie)" : ""}`
+                    : "All Square (TIED)";
+            }
+          }
           const ptsText = `${s.confirmedA ?? 0} - ${s.confirmedB ?? 0}`;
 
           let rowBg = idx % 2 === 1 ? COLOR_STRIPE_BG : "#ffffff";

@@ -405,9 +405,14 @@ describe("computeDisplayMetrics, searchFlightsAndGolfers & Giao diện (bỏ Par
 
     const sidebarHtml = nodes.get("se-sidebar-list").innerHTML;
     const gridHtml = nodes.get("se-grid").innerHTML;
-    // Có tiêu đề hố 1/10 nhưng KHÔNG có dòng Par (4/4) phía dưới
-    expect(gridHtml).toContain(">1/10<");
+    // Số hố dòng trên đặt phía trên dòng trên (>1<), dòng dưới đặt phía dưới dòng dưới (>10<), KHÔNG có Par (4/4) hay thanh trượt ngang
+    expect(gridHtml).toContain(">1<");
+    expect(gridHtml).toContain(">10<");
+    expect(gridHtml).not.toContain(">1/10<");
     expect(gridHtml).not.toContain(">4/4<");
+    expect(gridHtml).not.toContain("overflow-x-auto");
+    expect(gridHtml.indexOf(">1<")).toBeLessThan(gridHtml.indexOf('data-p="0" data-i="0"'));
+    expect(gridHtml.indexOf(">10<")).toBeGreaterThan(gridHtml.indexOf('data-p="0" data-i="9"'));
     // Có ô sửa Tên, HDC, Bảng và tích OB
     expect(gridHtml).toContain("data-se-meta-name=");
     expect(gridHtml).toContain("data-se-meta-hdc=");

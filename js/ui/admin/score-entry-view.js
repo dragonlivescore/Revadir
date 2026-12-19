@@ -496,18 +496,14 @@ export const adminScoreEntryMixin = {
     const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings.peoriaConfig, settings.formatType) : null;
     const hiddenHoleSet = isPeoria ? new Set(peoriaCfg.hiddenHolesByCombo[comboId] || []) : new Set();
 
-    const headerCols = front
-      .map((h, i) => {
-        const b = back[i];
-        const fStar = hiddenHoleSet.has(h.holeNumber)
-          ? `<span class="text-amber-600" title="Hố ẩn Peoria">★</span>`
-          : "";
-        const bStar = hiddenHoleSet.has(b.holeNumber)
-          ? `<span class="text-amber-600" title="Hố ẩn Peoria">★</span>`
-          : "";
-        return `<div class="w-10 text-center text-[11px] font-black text-slate-800 leading-tight tabular-nums">${h.holeNumber}${fStar}/${b.holeNumber}${bStar}</div>`;
-      })
-      .join("");
+    const holeLabelHtml = (h) => {
+      const star = hiddenHoleSet.has(h.holeNumber)
+        ? `<span class="text-amber-600" title="Hố ẩn Peoria">★</span>`
+        : "";
+      return `<div class="w-10 h-4 text-center text-[11px] font-black text-slate-800 leading-4 tabular-nums whitespace-nowrap">${h.holeNumber}${star}</div>`;
+    };
+    const frontHeaderCols = front.map(holeLabelHtml).join("");
+    const backHeaderCols = back.map(holeLabelHtml).join("");
 
     const peoriaWarningHtml =
       isPeoria && (hiddenHoleSet.size === 0 || hiddenHoleSet.size !== peoriaCfg.hiddenHoleCount)
@@ -647,13 +643,14 @@ export const adminScoreEntryMixin = {
               </div>
             </div>
 
-            <div class="shrink-0 overflow-x-auto">
-              <div class="flex gap-[4px] pl-0.5 mb-1">${headerCols}</div>
+            <div class="shrink-0">
+              <div class="flex gap-[4px] mb-1">${frontHeaderCols}</div>
               <div class="flex gap-[4px] mb-[4px]">${rowHtml(front, 0)}</div>
               <div class="flex gap-[4px]">${rowHtml(back, 9)}</div>
+              <div class="flex gap-[4px] mt-1">${backHeaderCols}</div>
             </div>
 
-            <div class="flex flex-col gap-[4px] shrink-0 pt-[1.15rem]">
+            <div class="flex flex-col gap-[4px] shrink-0">
               <span data-se-out="${pIdx}" class="w-12 h-9 flex items-center justify-center text-sm font-black tabular-nums bg-white border border-slate-400 rounded-[4px] ${
           totals.outN ? "text-slate-900" : "text-slate-300"
         }" title="Tổng 9 hố đầu (OUT)">${totals.outN ? totals.out : "–"}</span>

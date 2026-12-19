@@ -90,33 +90,57 @@ export function buildOfficialCsvFallback(tournament, evaluation = null, rawOptio
   ];
 
   if (model.mode === "stroke") {
+    const isEn = model.options?.lang === "en";
     const isStableford = model.formatType === "stroke_stableford";
     const isPeoria = isPeoriaFormat(tournament?.settings?.formatType);
     const mainRows =
       model.formatType === "stroke_gross" ? model.grossLeaderboard || [] : model.netLeaderboard || [];
     const excludedRows = model.excludedGolfers || [];
 
-    rows.push([
-      "Hạng",
-      "Họ và Tên Golfer",
-      "CLB / Đội",
-      "Bảng Đấu",
-      "Flight",
-      "Cụm Sân",
-      "Thru",
-      "HDC",
-      "Gross",
-      isStableford ? "Điểm Stableford" : "Net",
-      "Trạng thái",
-      "Giải thưởng"
-    ]);
+    rows.push(
+      isEn
+        ? [
+            "Rank",
+            "Golfer Name",
+            "Club / Team",
+            "Division",
+            "Flight",
+            "Course",
+            "Thru",
+            "HDC",
+            "Gross",
+            isStableford ? "Stableford Points" : "Net",
+            "Status",
+            "Award"
+          ]
+        : [
+            "Hạng",
+            "Họ và Tên Golfer",
+            "CLB / Đội",
+            "Bảng Đấu",
+            "Flight",
+            "Cụm Sân",
+            "Thru",
+            "HDC",
+            "Gross",
+            isStableford ? "Điểm Stableford" : "Net",
+            "Trạng thái",
+            "Giải thưởng"
+          ]
+    );
 
     mainRows.forEach((g) => {
       const statusText = g.isFinished
-        ? "Hoàn thành"
+        ? isEn
+          ? "Finished"
+          : "Hoàn thành"
         : (Number(g.played) || 0) > 0
-          ? "Đang chơi"
-          : "Chưa xuất phát";
+          ? isEn
+            ? "In Progress"
+            : "Đang chơi"
+          : isEn
+            ? "Not Started"
+            : "Chưa xuất phát";
       rows.push([
         g.rankLabel,
         g.name,
@@ -150,9 +174,10 @@ export function buildOfficialCsvFallback(tournament, evaluation = null, rawOptio
       ]);
     });
   } else if (model.matchPlay) {
+    const isEn = model.options?.lang === "en";
     const mp = model.matchPlay;
     rows.push([
-      "TỔNG TỶ SỐ",
+      isEn ? "OVERALL SCORE" : "TỔNG TỶ SỐ",
       mp.teamAName,
       mp.confirmedA,
       mp.teamBName,
@@ -160,19 +185,35 @@ export function buildOfficialCsvFallback(tournament, evaluation = null, rawOptio
       mp.championLabel
     ]);
     rows.push([""]);
-    rows.push([
-      "Ngày",
-      "Trận",
-      "Thể Thức",
-      "Cụm Sân",
-      mp.teamAName,
-      mp.teamBName,
-      "Chấp",
-      "Thru",
-      "Kết Quả",
-      `Điểm ${mp.teamAName}`,
-      `Điểm ${mp.teamBName}`
-    ]);
+    rows.push(
+      isEn
+        ? [
+            "Day",
+            "Match",
+            "Format",
+            "Course",
+            mp.teamAName,
+            mp.teamBName,
+            "Handicap",
+            "Thru",
+            "Result",
+            `${mp.teamAName} Pts`,
+            `${mp.teamBName} Pts`
+          ]
+        : [
+            "Ngày",
+            "Trận",
+            "Thể Thức",
+            "Cụm Sân",
+            mp.teamAName,
+            mp.teamBName,
+            "Chấp",
+            "Thru",
+            "Kết Quả",
+            `Điểm ${mp.teamAName}`,
+            `Điểm ${mp.teamBName}`
+          ]
+    );
 
     (mp.days || []).forEach((day) => {
       (day.matches || []).forEach((m) => {

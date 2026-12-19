@@ -81,7 +81,7 @@ export const adminSetupMixin = {
         day2CourseCombo: normalizeCourseComboId(s.day2CourseCombo || "BC"),
         day3CourseCombo: normalizeCourseComboId(s.day3CourseCombo || "CA"),
         formatType: s.formatType || "stroke_net",
-        maxScoreCap: s.maxScoreCap || "double_par",
+        maxScoreCap: s.maxScoreCap || (isPeoriaFormat(s.formatType) ? "peoria_nsi" : "none"),
         preferLowerHdcOnTie: preferLowerHdcDivision,
         preferLowerHdcOnTieDivision: preferLowerHdcDivision,
         preferLowerHdcOnTieBestNet: preferLowerHdcBestNet,

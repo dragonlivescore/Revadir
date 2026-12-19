@@ -563,6 +563,38 @@ describe("2. stroke_double_peoria (12 hố ẩn, 4 maxScoreCap, holeCapScope, ne
     expect(evQuadAll.adjustedGrossTotal).toBe(88);
     expect(evQuadAll.officialNet).toBe(73.6);
 
+    // 3b. triple_bogey (Par + 3 trên mọi par):
+    //   hidden #3(P3->6:+3), #1(P4->7:+3), #4(P5->8:+3) -> hiddenOver = 9 -> 9*1.2 = 10.8
+    //   hidden_only: Net = rawGross(100) - 10.8 = 89.2; isGrossCapped = false
+    const evTbHidden = runCap("triple_bogey", "hidden_only");
+    expect(evTbHidden.peoriaHiddenOver).toBe(9);
+    expect(evTbHidden.peoriaHdc).toBe(10.8);
+    expect(evTbHidden.officialNet).toBe(89.2);
+    expect(evTbHidden.isGrossCapped).toBe(false);
+
+    //   all_holes: visible #5(P4->7:+3) -> adjustedGross = 72 + 12 = 84 -> Net = 84 - 10.8 = 73.2; isGrossCapped = true
+    const evTbAll = runCap("triple_bogey", "all_holes");
+    expect(evTbAll.peoriaHdc).toBe(10.8);
+    expect(evTbAll.adjustedGrossTotal).toBe(84);
+    expect(evTbAll.officialNet).toBe(73.2);
+    expect(evTbAll.isGrossCapped).toBe(true);
+
+    // 3c. peoria_nsi (Par 3/4: +3, Par 5: +4):
+    //   hidden #3(P3->6:+3), #1(P4->7:+3), #4(P5->9:+4) -> hiddenOver = 10 -> 10*1.2 = 12
+    //   hidden_only: Net = rawGross(100) - 12 = 88; isGrossCapped = false
+    const evNsiHidden = runCap("peoria_nsi", "hidden_only");
+    expect(evNsiHidden.peoriaHiddenOver).toBe(10);
+    expect(evNsiHidden.peoriaHdc).toBe(12);
+    expect(evNsiHidden.officialNet).toBe(88);
+    expect(evNsiHidden.isGrossCapped).toBe(false);
+
+    //   all_holes: visible #5(P4->7:+3) -> adjustedGross = 72 + 13 = 85 -> Net = 85 - 12 = 73; isGrossCapped = true
+    const evNsiAll = runCap("peoria_nsi", "all_holes");
+    expect(evNsiAll.peoriaHdc).toBe(12);
+    expect(evNsiAll.adjustedGrossTotal).toBe(85);
+    expect(evNsiAll.officialNet).toBe(73);
+    expect(evNsiAll.isGrossCapped).toBe(true);
+
     // 4. net_double_bogey trong Peoria (strokesReceived = 0 -> trần Par + 2):
     //   hidden #3(P3->5:+2), #1(P4->6:+2), #4(P5->7:+2) -> hiddenOver = 6 -> 6*1.2 = 7.2
     const evNdbHidden = runCap("net_double_bogey", "hidden_only");

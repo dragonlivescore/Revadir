@@ -20,6 +20,7 @@ import {
   normalizeTeamCompetitionConfig,
   resolvePreferLowerHdcOnTie,
   isStrokePlayFormat,
+  isPeoriaFormat,
   getDefaultPeoriaConfigForFormat,
   normalizePeoriaConfig
 } from "../../engines/stroke-play-engine.js";
@@ -78,7 +79,7 @@ export const DEFAULT_TOURNAMENT_SETTINGS = Object.freeze({
   matchDaysCount: 1,
   matchHandicapRule: "up_headstart",
   matchHandicapConfig: { ...DEFAULT_MATCH_HANDICAP_CONFIG },
-  maxScoreCap: "double_par",
+  maxScoreCap: "none",
   preferLowerHdcOnTie: true,
   preferLowerHdcOnTieDivision: true,
   preferLowerHdcOnTieBestNet: true,
@@ -333,7 +334,7 @@ export function createBlankTournament(customSettings = {}) {
       matchDaysCount,
       matchHandicapRule,
       matchHandicapConfig: normalizeMatchHandicapConfig(customSettings.matchHandicapConfig),
-      maxScoreCap: customSettings.maxScoreCap || "double_par",
+      maxScoreCap: customSettings.maxScoreCap || (isPeoriaFormat(formatType) ? "peoria_nsi" : "none"),
       preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(customSettings, "division"),
       preferLowerHdcOnTieDivision: resolvePreferLowerHdcOnTie(customSettings, "division"),
       preferLowerHdcOnTieBestNet: resolvePreferLowerHdcOnTie(customSettings, "best_net"),

@@ -455,7 +455,7 @@ export const dashboardActionsMixin = {
       day2CourseCombo: normalizeCourseComboId(ov.day2CourseCombo || s.day2CourseCombo || "BC"),
       day3CourseCombo: normalizeCourseComboId(ov.day3CourseCombo || s.day3CourseCombo || "CA"),
       formatType: ov.formatType || s.formatType || "stroke_net",
-      maxScoreCap: ov.maxScoreCap || s.maxScoreCap || "double_par",
+      maxScoreCap: ov.maxScoreCap || s.maxScoreCap || (isPeoriaFormat(ov.formatType || s.formatType) ? "peoria_nsi" : "none"),
       preferLowerHdcOnTie: resolvePreferLowerHdcOnTie(
         { ...s, ...ov },
         "division"
@@ -647,11 +647,14 @@ export const dashboardActionsMixin = {
           formatType
         );
       } else {
+        d.maxScoreCap = "peoria_nsi";
         d.peoriaConfig = normalizePeoriaConfig(
-          { ...nextDefaults, hiddenHolesByCombo: nextHiddenByCombo },
+          { ...nextDefaults, holeCapScope: "hidden_only", hiddenHolesByCombo: nextHiddenByCombo },
           formatType
         );
       }
+    } else if (isPeoriaFormat(prevFormat)) {
+      d.maxScoreCap = "none";
     }
     getAdminUI()?.renderCreateTournamentModal(this);
   },
