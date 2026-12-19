@@ -254,6 +254,7 @@ export function classifyErrorCode(err) {
   if (
     codeUpper === "WRONG_PIN" ||
     codeUpper === "WRONG_ROLE" ||
+    codeUpper === "PIN_RATE_LIMITED" ||
     codeUpper === "CLAIM_NOT_FOUND" ||
     codeUpper === "DAY_HIDDEN" ||
     codeUpper === "NOT_READY" ||

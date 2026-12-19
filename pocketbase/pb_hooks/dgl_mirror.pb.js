@@ -15,113 +15,300 @@
 
 cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
   const lib = require(`${__hooks}/dgl_lib.js`);
-  const rtdbUrl = String($os.getenv("RTDB_URL") || "").trim().replace(/\/+$/, "");
-  const rtdbPath = String($os.getenv("RTDB_PATH") || "dragon_livescore_tournament").trim().replace(/^\/+|\/+$/g, "");
-  const rtdbSecret = String($os.getenv("RTDB_SECRET") || "").trim();
+  const env = lib.readRtdbPurgeEnv(typeof $os !== "undefined" ? $os : null);
+  const rtdbUrl = env.rtdbUrl;
+  const rtdbPath = env.rtdbPath;
+  const rtdbSecret = env.rtdbSecret;
 
   // Chưa cấu hình `.env` -> bỏ qua êm ái, không spam log
   if (!rtdbUrl || !rtdbSecret) return;
 
-  const dirtyTournaments = $app.findRecordsByFilter(
-    "tournaments",
-    "rev > mirroredRev",
-    "",
-    100,
-    0
-  );
-  const dirtyFlights = $app.findRecordsByFilter(
-    "flights",
-    "rev > mirroredRev",
-    "",
-    500,
-    0
-  );
-  const dirtyMatches = $app.findRecordsByFilter(
-    "matches",
-    "rev > mirroredRev",
-    "",
-    500,
-    0
-  );
+  const startPurgeEpoch = lib.readFirebasePurgeEpoch($app);
 
-  if (!dirtyTournaments.length && !dirtyFlights.length && !dirtyMatches.length) {
-    return;
+  const sanitizeFlightForMirror = (flRec, hidePeoria) => {
+    const serialized = lib.serializeFlightRecord(flRec);
+    delete serialized.pbId;
+    delete serialized.rev;
+    serialized.scores = lib.sanitizeNestedScoreMap(serialized.scores);
+    if (hidePeoria) {
+      const redacted = lib.redactFlightForPeoriaPrivacy(serialized);
+      delete redacted.pbId;
+      delete redacted.rev;
+      return redacted;
+    }
+    return serialized;
+  };
+
+  const sanitizeMatchForMirror = (mRec) => {
+    const serialized = lib.serializeMatchRecord(mRec);
+    delete serialized.pbId;
+    delete serialized.rev;
+    serialized.holes = lib.sanitizePlainObjectKeys(serialized.holes);
+    return serialized;
+  };
+
+  // Đọc phân trang toàn bộ tournaments (không cắt cụt ở 500 bản ghi)
+  // Chỉ mirror các giải đang LIVE / PROVISIONAL và chưa bị tạm dừng sau lệnh xóa trắng 100%
+  const allTournaments = lib.findAllTournaments($app);
+  const eligibleBySlug = Object.create(null);
+  const settingsBySlug = Object.create(null);
+  const hideLaterDaysBySlug = Object.create(null);
+  const hidePeoriaBySlug = Object.create(null);
+  const eligiblePortalItems = [];
+
+  for (let i = 0; i < allTournaments.length; i++) {
+    const tRec = allTournaments[i];
+    const slug = lib.sanitizeSlug(tRec.getString("slug"));
+    if (!slug || lib.isForbiddenObjectKey(slug)) continue;
+    const cleanSettings = lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {}));
+    if (!lib.isMirrorEligibleStatus(cleanSettings) || lib.isTournamentMirrorPaused(tRec, cleanSettings)) {
+      continue;
+    }
+    eligibleBySlug[slug] = tRec;
+    settingsBySlug[slug] = cleanSettings;
+    hideLaterDaysBySlug[slug] = lib.shouldHideMatchPlayLaterDays(cleanSettings);
+    hidePeoriaBySlug[slug] = lib.shouldHidePeoriaResults(cleanSettings);
+    // Chỉ xuất hiện trên `system_config/tournaments_index` công khai nếu `isPublicOnPortal = true`
+    if (tRec.getBool("isPublicOnPortal")) {
+      eligiblePortalItems.push(lib.projectPortalIndexRecord(tRec));
+    }
   }
 
-  // Gom thay đổi theo từng slug giải đấu
-  const bySlug = {};
-  const settingsBySlug = {};
-  const hideLaterDaysBySlug = {};
-  const hidePeoriaBySlug = {};
-  const ensureSlugPolicy = (slug) => {
-    if (Object.prototype.hasOwnProperty.call(hideLaterDaysBySlug, slug)) {
-      return hideLaterDaysBySlug[slug];
-    }
-    const tRec = lib.findTournamentBySlug($app, slug);
-    const settings = tRec ? lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {})) : {};
-    settingsBySlug[slug] = settings;
-    const hide = lib.shouldHideMatchPlayLaterDays(settings);
-    hideLaterDaysBySlug[slug] = hide;
-    hidePeoriaBySlug[slug] = lib.shouldHidePeoriaResults(settings);
-    return hide;
-  };
-  const ensureSlugPeoriaPolicy = (slug) => {
-    if (Object.prototype.hasOwnProperty.call(hidePeoriaBySlug, slug)) {
-      return hidePeoriaBySlug[slug];
-    }
-    let settings = settingsBySlug[slug];
-    if (!settings) {
-      const tRec = lib.findTournamentBySlug($app, slug);
-      settings = tRec ? lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {})) : {};
-      settingsBySlug[slug] = settings;
-    }
-    const hide = lib.shouldHidePeoriaResults(settings);
-    hidePeoriaBySlug[slug] = hide;
-    if (!Object.prototype.hasOwnProperty.call(hideLaterDaysBySlug, slug)) {
-      hideLaterDaysBySlug[slug] = lib.shouldHideMatchPlayLaterDays(settings);
-    }
-    return hide;
-  };
+  const eligibleSlugs = Object.keys(eligibleBySlug);
+  if (!eligibleSlugs.length) return;
+
+  const bySlug = Object.create(null);
+  const bootstrapDone = Object.create(null);
+
   const ensureBucket = (slug) => {
-    if (!bySlug[slug]) {
+    if (!Object.prototype.hasOwnProperty.call(bySlug, slug)) {
       bySlug[slug] = {
-        patch: {},
+        patch: Object.create(null),
         tournaments: [],
         flights: [],
         matches: [],
-        tournamentIds: {}
+        tournamentIds: Object.create(null),
+        flightIds: Object.create(null),
+        matchIds: Object.create(null)
       };
     }
     return bySlug[slug];
   };
 
-  const nowMs = Date.now();
+  const trackTournament = (b, id, rev) => {
+    if (!id || b.tournamentIds[id]) return;
+    b.tournamentIds[id] = true;
+    b.tournaments.push({ id: id, rev: rev });
+  };
+  const trackFlight = (b, id, rev) => {
+    if (!id || b.flightIds[id]) return;
+    b.flightIds[id] = true;
+    b.flights.push({ id: id, rev: rev });
+  };
+  const trackMatch = (b, id, rev) => {
+    if (!id || b.matchIds[id]) return;
+    b.matchIds[id] = true;
+    b.matches.push({ id: id, rev: rev });
+  };
 
-  for (let i = 0; i < dirtyTournaments.length; i++) {
-    const t = dirtyTournaments[i];
-    const slug = t.getString("slug");
-    if (!slug) continue;
+  const runFullBootstrapForSlug = (slug, tRec) => {
+    if (bootstrapDone[slug]) return;
+    bootstrapDone[slug] = true;
     const b = ensureBucket(slug);
-    const cleanSettings = lib.sanitizeSettingsForPublic(lib.readJsonField(t, "settings", {}));
-    const hideLaterDays = lib.shouldHideMatchPlayLaterDays(cleanSettings);
-    const hidePeoria = lib.shouldHidePeoriaResults(cleanSettings);
-    settingsBySlug[slug] = cleanSettings;
-    hideLaterDaysBySlug[slug] = hideLaterDays;
-    hidePeoriaBySlug[slug] = hidePeoria;
+    const cleanSettings = settingsBySlug[slug] || lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {}));
+    const hideLaterDays = Boolean(hideLaterDaysBySlug[slug]);
+    const hidePeoria = Boolean(hidePeoriaBySlug[slug]);
 
-    b.patch[`tournaments/${slug}/schemaVersion`] = Number(t.getInt("schemaVersion")) || 6;
-    b.patch[`tournaments/${slug}/storageLayout`] = t.getString("storageLayout") || "sharded_v2";
+    b.patch[`tournaments/${slug}/schemaVersion`] = Number(tRec.getInt("schemaVersion")) || 6;
+    b.patch[`tournaments/${slug}/storageLayout`] = tRec.getString("storageLayout") || "sharded_v2";
     b.patch[`tournaments/${slug}/settings`] = hidePeoria
       ? lib.redactPeoriaSettingsForPublic(cleanSettings)
       : cleanSettings;
-    b.patch[`tournaments/${slug}/updatedAt`] = Number(t.getFloat("updatedAt")) || nowMs;
-    b.tournaments.push({ id: t.id, rev: t.getInt("rev") });
-    b.tournamentIds[t.id] = true;
+    b.patch[`tournaments/${slug}/updatedAt`] = Number(tRec.getFloat("updatedAt")) || 0;
+    trackTournament(b, tRec.id, Number(tRec.getInt("rev")) || 0);
 
-    if (!hideLaterDays) {
-      b.patch[`private_matches/${slug}`] = null;
-      // Khi showDay2Public vừa bật công khai, đồng bộ lại các trận Day >= 2 ra nhánh public RTDB
-      if (cleanSettings.multiDayMatchPlay && cleanSettings.showDay2Public) {
+    try {
+      const allFlights = $app.findRecordsByFilter(
+        "flights",
+        "tournament = {:tid}",
+        "",
+        500,
+        0,
+        { tid: tRec.id }
+      );
+      for (let k = 0; k < allFlights.length; k++) {
+        const fl = allFlights[k];
+        const fid = String(fl.getString("flight_id") || "").trim();
+        if (!fid || lib.isForbiddenObjectKey(fid)) continue;
+        const payload = sanitizeFlightForMirror(fl, hidePeoria);
+        b.patch[`tournaments/${slug}/flights/${fid}`] = payload;
+        b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
+          Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
+          Number(payload.updatedAt) || 0
+        );
+        trackFlight(b, fl.id, Number(fl.getInt("rev")) || 0);
+      }
+
+      if (!hideLaterDays) {
+        b.patch[`private_matches/${slug}`] = null;
+      }
+      const allMatches = $app.findRecordsByFilter(
+        "matches",
+        "tournament = {:tid}",
+        "",
+        500,
+        0,
+        { tid: tRec.id }
+      );
+      for (let k = 0; k < allMatches.length; k++) {
+        const m = allMatches[k];
+        const mid = String(m.getString("match_id") || "").trim();
+        if (!mid || lib.isForbiddenObjectKey(mid)) continue;
+        const serialized = sanitizeMatchForMirror(m);
+        if (hideLaterDays && Number(serialized.day) >= 2) {
+          const redacted = lib.redactMatchForPrivacy(serialized);
+          delete redacted.pbId;
+          delete redacted.rev;
+          b.patch[`tournaments/${slug}/matches/${mid}`] = redacted;
+          b.patch[`private_matches/${slug}/${mid}`] = serialized;
+        } else {
+          b.patch[`tournaments/${slug}/matches/${mid}`] = serialized;
+        }
+        b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
+          Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
+          Number(serialized.updatedAt) || 0
+        );
+        trackMatch(b, m.id, Number(m.getInt("rev")) || 0);
+      }
+
+      const claimRecords = $app.findRecordsByFilter(
+        "pin_claims",
+        "slug = {:slug}",
+        "",
+        1000,
+        0,
+        { slug: slug }
+      );
+      const pinClaimsMap = Object.create(null);
+      let claimCount = 0;
+      for (let k = 0; k < claimRecords.length; k++) {
+        const cr = claimRecords[k];
+        const hash = String(cr.getString("pin_hash") || "").trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(hash) || lib.isForbiddenObjectKey(hash)) continue;
+        pinClaimsMap[hash] = {
+          role: cr.getString("role") === "admin" ? "admin" : "caddie",
+          entityType:
+            cr.getString("entityType") === "match"
+              ? "match"
+              : cr.getString("entityType") === "tournament"
+                ? "tournament"
+                : "flight",
+          entityId: String(cr.getString("entityId") || "admin"),
+          updatedAt: Number(cr.getFloat("updatedAt")) || 0
+        };
+        claimCount++;
+      }
+      b.patch[`pin_claims/${slug}`] = claimCount > 0 ? pinClaimsMap : null;
+
+      const vaultRows = $app.findRecordsByFilter(
+        "private_pins",
+        "slug = {:slug}",
+        "",
+        1,
+        0,
+        { slug: slug }
+      );
+      if (vaultRows && vaultRows.length > 0) {
+        const vaultData = lib.readJsonField(vaultRows[0], "data", null);
+        if (vaultData && typeof vaultData === "object" && !Array.isArray(vaultData)) {
+          b.patch[`private_pins/${slug}`] = lib.sanitizeNestedPinVault(vaultData);
+        }
+      }
+    } catch (err) {
+      // Không được advance mirroredRev nếu Full Bootstrap thiếu dữ liệu/PIN claims
+      $app.logger().error("dgl_mirror_rtdb bootstrap aborted", "slug", slug, "error", String(err));
+      delete bySlug[slug];
+    }
+  };
+
+  // Quét bản ghi bẩn THEO TỪNG giải đủ điều kiện (không để các giải OFFICIAL/ARCHIVED làm nghẽn LIMIT!)
+  for (let i = 0; i < eligibleSlugs.length; i++) {
+    const slug = eligibleSlugs[i];
+    const tRec = eligibleBySlug[slug];
+    const tRev = Number(tRec.getInt("rev")) || 0;
+    const tMirroredRev = Number(tRec.getInt("mirroredRev")) || 0;
+    const tid = tRec.id;
+
+    let dirtyFlights = [];
+    let dirtyMatches = [];
+    try {
+      dirtyFlights = $app.findRecordsByFilter(
+        "flights",
+        "tournament = {:tid} && rev > mirroredRev",
+        "",
+        500,
+        0,
+        { tid: tid }
+      );
+      dirtyMatches = $app.findRecordsByFilter(
+        "matches",
+        "tournament = {:tid} && rev > mirroredRev",
+        "",
+        500,
+        0,
+        { tid: tid }
+      );
+    } catch (err) {
+      $app.logger().error("dgl_mirror_rtdb dirty scan failed", "slug", slug, "error", String(err));
+      continue;
+    }
+
+    const hasDirtyTournament = tRev > tMirroredRev;
+    if (!hasDirtyTournament && !dirtyFlights.length && !dirtyMatches.length) {
+      continue;
+    }
+
+    if (tMirroredRev === 0) {
+      runFullBootstrapForSlug(slug, tRec);
+      continue;
+    }
+
+    const b = ensureBucket(slug);
+    const cleanSettings = settingsBySlug[slug];
+    const hideLaterDays = Boolean(hideLaterDaysBySlug[slug]);
+    const hidePeoria = Boolean(hidePeoriaBySlug[slug]);
+
+    if (hasDirtyTournament) {
+      b.patch[`tournaments/${slug}/schemaVersion`] = Number(tRec.getInt("schemaVersion")) || 6;
+      b.patch[`tournaments/${slug}/storageLayout`] = tRec.getString("storageLayout") || "sharded_v2";
+      b.patch[`tournaments/${slug}/settings`] = hidePeoria
+        ? lib.redactPeoriaSettingsForPublic(cleanSettings)
+        : cleanSettings;
+      b.patch[`tournaments/${slug}/updatedAt`] = Number(tRec.getFloat("updatedAt")) || 0;
+      trackTournament(b, tRec.id, tRev);
+
+      if (!hideLaterDays) {
+        b.patch[`private_matches/${slug}`] = null;
+        if (cleanSettings.multiDayMatchPlay && cleanSettings.showDay2Public) {
+          try {
+            const dayMatches = $app.findRecordsByFilter(
+              "matches",
+              "tournament = {:tid} && day >= 2",
+              "",
+              500,
+              0,
+              { tid: tid }
+            );
+            for (let k = 0; k < dayMatches.length; k++) {
+              const dm = dayMatches[k];
+              const mid = String(dm.getString("match_id") || "").trim();
+              if (!mid || lib.isForbiddenObjectKey(mid)) continue;
+              b.patch[`tournaments/${slug}/matches/${mid}`] = sanitizeMatchForMirror(dm);
+            }
+          } catch (_) {}
+        }
+      } else if (cleanSettings.multiDayMatchPlay) {
+        // Khi showDay2Public bị TẮT lại (re-hide), chủ động che kín lại các trận Day >= 2 trên public RTDB
         try {
           const dayMatches = $app.findRecordsByFilter(
             "matches",
@@ -129,100 +316,102 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
             "",
             500,
             0,
-            { tid: t.id }
+            { tid: tid }
           );
           for (let k = 0; k < dayMatches.length; k++) {
             const dm = dayMatches[k];
-            const mid = dm.getString("match_id");
-            if (!mid) continue;
-            const serialized = lib.serializeMatchRecord(dm);
-            delete serialized.pbId;
-            delete serialized.rev;
-            b.patch[`tournaments/${slug}/matches/${mid}`] = serialized;
+            const mid = String(dm.getString("match_id") || "").trim();
+            if (!mid || lib.isForbiddenObjectKey(mid)) continue;
+            const serialized = sanitizeMatchForMirror(dm);
+            const redacted = lib.redactMatchForPrivacy(serialized);
+            delete redacted.pbId;
+            delete redacted.rev;
+            b.patch[`tournaments/${slug}/matches/${mid}`] = redacted;
+            b.patch[`private_matches/${slug}/${mid}`] = serialized;
+          }
+        } catch (_) {}
+      }
+
+      if (lib.isPeoriaFormat(cleanSettings.formatType)) {
+        try {
+          const peoriaFlights = $app.findRecordsByFilter(
+            "flights",
+            "tournament = {:tid}",
+            "",
+            500,
+            0,
+            { tid: tid }
+          );
+          for (let k = 0; k < peoriaFlights.length; k++) {
+            const pf = peoriaFlights[k];
+            const fid = String(pf.getString("flight_id") || "").trim();
+            if (!fid || lib.isForbiddenObjectKey(fid)) continue;
+            // Áp dụng đúng chế độ hiện/ẩn lại (re-hide) cho điểm Peoria trên public RTDB
+            b.patch[`tournaments/${slug}/flights/${fid}`] = sanitizeFlightForMirror(pf, hidePeoria);
           }
         } catch (_) {}
       }
     }
 
-    if (!hidePeoria && lib.isPeoriaFormat(cleanSettings.formatType)) {
-      try {
-        const peoriaFlights = $app.findRecordsByFilter(
-          "flights",
-          "tournament = {:tid}",
-          "",
-          500,
-          0,
-          { tid: t.id }
-        );
-        for (let k = 0; k < peoriaFlights.length; k++) {
-          const pf = peoriaFlights[k];
-          const fid = pf.getString("flight_id");
-          if (!fid) continue;
-          const serialized = lib.serializeFlightRecord(pf);
-          delete serialized.pbId;
-          delete serialized.rev;
-          b.patch[`tournaments/${slug}/flights/${fid}`] = serialized;
-        }
-      } catch (_) {}
+    for (let k = 0; k < dirtyFlights.length; k++) {
+      const fl = dirtyFlights[k];
+      const fid = String(fl.getString("flight_id") || "").trim();
+      if (!fid || lib.isForbiddenObjectKey(fid)) continue;
+      const payload = sanitizeFlightForMirror(fl, hidePeoria);
+      b.patch[`tournaments/${slug}/flights/${fid}`] = payload;
+      b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
+        Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
+        Number(payload.updatedAt) || 0
+      );
+      trackFlight(b, fl.id, Number(fl.getInt("rev")) || 0);
     }
-  }
 
-  for (let i = 0; i < dirtyFlights.length; i++) {
-    const fl = dirtyFlights[i];
-    const slug = fl.getString("slug");
-    const fid = fl.getString("flight_id");
-    if (!slug || !fid) continue;
-    const b = ensureBucket(slug);
-    const hidePeoria = ensureSlugPeoriaPolicy(slug);
-    const serialized = lib.serializeFlightRecord(fl);
-    delete serialized.pbId;
-    delete serialized.rev;
-    if (hidePeoria) {
-      const redacted = lib.redactFlightForPeoriaPrivacy(serialized);
-      delete redacted.pbId;
-      delete redacted.rev;
-      b.patch[`tournaments/${slug}/flights/${fid}`] = redacted;
-    } else {
-      b.patch[`tournaments/${slug}/flights/${fid}`] = serialized;
+    for (let k = 0; k < dirtyMatches.length; k++) {
+      const m = dirtyMatches[k];
+      const mid = String(m.getString("match_id") || "").trim();
+      if (!mid || lib.isForbiddenObjectKey(mid)) continue;
+      const serialized = sanitizeMatchForMirror(m);
+      if (hideLaterDays && Number(serialized.day) >= 2) {
+        const redacted = lib.redactMatchForPrivacy(serialized);
+        delete redacted.pbId;
+        delete redacted.rev;
+        b.patch[`tournaments/${slug}/matches/${mid}`] = redacted;
+        b.patch[`private_matches/${slug}/${mid}`] = serialized;
+      } else {
+        b.patch[`tournaments/${slug}/matches/${mid}`] = serialized;
+      }
+      b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
+        Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
+        Number(serialized.updatedAt) || 0
+      );
+      trackMatch(b, m.id, Number(m.getInt("rev")) || 0);
     }
-    b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
-      Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
-      serialized.updatedAt || nowMs
-    );
-    b.flights.push({ id: fl.id, rev: fl.getInt("rev") });
-  }
-
-  for (let i = 0; i < dirtyMatches.length; i++) {
-    const m = dirtyMatches[i];
-    const slug = m.getString("slug");
-    const mid = m.getString("match_id");
-    if (!slug || !mid) continue;
-    const b = ensureBucket(slug);
-    const hideLaterDays = ensureSlugPolicy(slug);
-    const serialized = lib.serializeMatchRecord(m);
-    delete serialized.pbId;
-    delete serialized.rev;
-    if (hideLaterDays && Number(serialized.day) >= 2) {
-      const redacted = lib.redactMatchForPrivacy(serialized);
-      delete redacted.pbId;
-      delete redacted.rev;
-      b.patch[`tournaments/${slug}/matches/${mid}`] = redacted;
-      b.patch[`private_matches/${slug}/${mid}`] = serialized;
-    } else {
-      b.patch[`tournaments/${slug}/matches/${mid}`] = serialized;
-    }
-    b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
-      Number(b.patch[`tournaments/${slug}/updatedAt`]) || 0,
-      serialized.updatedAt || nowMs
-    );
-    b.matches.push({ id: m.id, rev: m.getInt("rev") });
   }
 
   const slugs = Object.keys(bySlug);
+  if (!slugs.length) return;
+
   const rootEndpoint = `${rtdbUrl}/${rtdbPath}.json?auth=${encodeURIComponent(rtdbSecret)}`;
+  let succeededCount = 0;
   for (let i = 0; i < slugs.length; i++) {
     const slug = slugs[i];
     const bucket = bySlug[slug];
+
+    // Chặn race condition nếu System Admin vừa gọi firebase-purge trong lúc cron đang chạy
+    if (lib.readFirebasePurgeEpoch($app) !== startPurgeEpoch) {
+      return;
+    }
+    const freshTourn = lib.findTournamentBySlug($app, slug);
+    const freshSettings = freshTourn
+      ? lib.sanitizeSettingsForPublic(lib.readJsonField(freshTourn, "settings", {}))
+      : null;
+    if (
+      !freshTourn ||
+      !lib.isMirrorEligibleStatus(freshSettings) ||
+      lib.isTournamentMirrorPaused(freshTourn, freshSettings)
+    ) {
+      continue;
+    }
 
     try {
       const res = $http.send({
@@ -238,6 +427,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         continue;
       }
 
+      succeededCount++;
       // Cập nhật đúng cột `mirroredRev` bằng SQL để KHÔNG ghi đè bản ghi cũ trong RAM lên điểm mới vừa lưu
       $app.runInTransaction((txApp) => {
         for (let j = 0; j < bucket.tournaments.length; j++) {
@@ -269,6 +459,28 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
       $app.logger().error("dgl_mirror_rtdb exception", "slug", slug, "error", String(err));
     }
   }
+
+  if (succeededCount > 0 && lib.readFirebasePurgeEpoch($app) === startPurgeEpoch) {
+    try {
+      const indexPatch = Object.create(null);
+      indexPatch["system_config/tournaments_index"] =
+        eligiblePortalItems.length > 0
+          ? { initialized: true, items: eligiblePortalItems, updatedAt: Date.now() }
+          : null;
+      const idxRes = $http.send({
+        url: rootEndpoint,
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(indexPatch),
+        timeout: 15
+      });
+      if (idxRes.statusCode < 200 || idxRes.statusCode >= 300) {
+        $app.logger().error("dgl_mirror_rtdb index sync failed", "status", idxRes.statusCode);
+      }
+    } catch (err) {
+      $app.logger().error("dgl_mirror_rtdb index sync exception", "error", String(err));
+    }
+  }
 });
 
 cronAdd("dgl_cleanup_ops", "0 */6 * * *", () => {
@@ -291,5 +503,14 @@ cronAdd("dgl_cleanup_ops", "0 */6 * * *", () => {
     for (let i = 0; i < stalePresence.length; i++) {
       $app.delete(stalePresence[i]);
     }
+  } catch (_) {}
+
+  try {
+    const attemptsCutoff = Date.now() - 24 * 60 * 60 * 1000;
+    $app
+      .db()
+      .newQuery("DELETE FROM pin_login_attempts WHERE lastAttemptAt < {:cutoff}")
+      .bind({ cutoff: attemptsCutoff })
+      .execute();
   } catch (_) {}
 });

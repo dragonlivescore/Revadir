@@ -167,6 +167,7 @@ export const App = {
     tvRankDeltaMap: {},
     prevItemSignatures: {},
     lastEngineErrorDetail: "",
+    firebasePurgeState: null,
     connection: { mode: "local", engine: "local", connected: true }
   },
 
@@ -391,6 +392,11 @@ bindLazyMethodStubs(
   App,
   [
     "openEngineModal",
+    "onFirebasePurgeDetailsToggle",
+    "inspectFirebasePurgeTargets",
+    "setFirebasePurgeMode",
+    "onFirebasePurgeConfirmInput",
+    "executeFirebasePurge",
     "openOpsDashboard",
     "openAuditModal",
     "openOfficialExportModal",

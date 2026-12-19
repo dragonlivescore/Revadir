@@ -5,7 +5,13 @@
 import { normalizeCourseComboId } from "../../../config/courses.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../../../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat } from "../../../engines/stroke-play-engine.js";
-import { hasValidTournamentPayload } from "../constants.js";
+import {
+  SYSTEM_CONFIG_COLLECTION,
+  TOURNAMENTS_INDEX_DOC_ID,
+  sanitizeTournamentSlug,
+  formatDateRangeVN,
+  hasValidTournamentPayload
+} from "../constants.js";
 import {
   computeTournamentParityDigest,
   compareEnginePayloads,
@@ -15,6 +21,35 @@ import {
   recordFailoverRecoveryProbe
 } from "../../engine-telemetry.js";
 import { ERROR_CODES, createAppError } from "../../../utils/errors.js";
+
+const RTDB_CLIENT_PURGE_BRANCHES = [
+  "tournaments",
+  "private_matches",
+  "private_pins",
+  "pin_claims",
+  "control",
+  "tournament_backups"
+];
+const RTDB_PROTECTED_BRANCHES = ["system_admins"];
+const RTDB_SERVER_ONLY_BRANCHES = ["audit_logs", "caddie_sessions"];
+
+function isForbiddenObjectKey(key) {
+  const k = String(key || "");
+  return k === "__proto__" || k === "constructor" || k === "prototype";
+}
+
+function isMirrorEligibleResultStatus(settingsOrStatus) {
+  const raw =
+    settingsOrStatus && typeof settingsOrStatus === "object"
+      ? settingsOrStatus.resultStatus !== undefined &&
+        settingsOrStatus.resultStatus !== null &&
+        String(settingsOrStatus.resultStatus).trim() !== ""
+        ? settingsOrStatus.resultStatus
+        : settingsOrStatus.status
+      : settingsOrStatus;
+  const normalized = String(raw || "LIVE").trim().toUpperCase();
+  return normalized === "LIVE" || normalized === "PROVISIONAL" || normalized === "ACTIVE";
+}
 
 export const syncEngineSwitchMixin = {
   async _readLatestFromEngine(sourceEngine) {
@@ -460,6 +495,90 @@ export const syncEngineSwitchMixin = {
     });
 
     const now = this.nowServer();
+    let pauseClearError = "";
+    if (
+      sourceEngine === "pocketbase" &&
+      targetEngine === "rtdb" &&
+      isMirrorEligibleResultStatus(latest.settings)
+    ) {
+      const cleanSlug = sanitizeTournamentSlug(this.tournamentSlug);
+      if (cleanSlug && this.rtdb && typeof this.rtdb.ref === "function") {
+        try {
+          const st = latest.settings || {};
+          // Không tự mặc định isPublicOnPortal = true nếu không có cờ rõ ràng (tránh lộ giải unlisted)
+          let isPublicOnPortal = false;
+          if (typeof latest.isPublicOnPortal === "boolean") {
+            isPublicOnPortal = latest.isPublicOnPortal;
+          } else if (typeof st.isPublicOnPortal === "boolean") {
+            isPublicOnPortal = st.isPublicOnPortal;
+          } else if (typeof this._readPocketBaseIndex === "function") {
+            const pbIdx = await this._readPocketBaseIndex().catch(() => null);
+            const matched = pbIdx?.ok && Array.isArray(pbIdx.list)
+              ? pbIdx.list.find((it) => sanitizeTournamentSlug(it?.slug) === cleanSlug)
+              : null;
+            isPublicOnPortal = Boolean(matched?.isPublicOnPortal === true);
+          }
+
+          const indexRef = this.rtdb.ref(
+            `${this.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`
+          );
+          const snap = await indexRef.get();
+          const rawIdx = snap && typeof snap.val === "function" ? snap.val() : null;
+          const existingItems = Array.isArray(rawIdx?.items)
+            ? rawIdx.items.filter(
+                (it) => it && isMirrorEligibleResultStatus(it.status) && it.isPublicOnPortal === true
+              )
+            : [];
+          const merged = existingItems.filter((it) => sanitizeTournamentSlug(it?.slug) !== cleanSlug);
+          if (isPublicOnPortal) {
+            const entry = {
+              slug: cleanSlug,
+              name: String(st.name || st.tournamentName || cleanSlug),
+              subtitle: String(st.subtitle || "Dragon Golf Links"),
+              startDate: String(st.startDate || ""),
+              endDate: String(st.endDate || ""),
+              dateRangeText: formatDateRangeVN(st.startDate, st.endDate) || String(st.dateRangeText || ""),
+              formatType: String(st.formatType || "stroke_net"),
+              courseCombo: String(st.courseCombo || "AB"),
+              activeCourseCombos: Array.isArray(st.activeCourseCombos)
+                ? st.activeCourseCombos
+                : [String(st.courseCombo || "AB")],
+              bannerThumbUrl: String(st.bannerThumbUrl || ""),
+              isPublicOnPortal: true,
+              status: String(st.resultStatus || "LIVE"),
+              createdAt: Number(st.createdAt) || now,
+              updatedAt: now
+            };
+            const projected = this.projectPortalIndexEntry?.(entry) || entry;
+            merged.push(projected);
+          }
+          if (merged.length > 0) {
+            await indexRef.set({ initialized: true, items: merged, updatedAt: now });
+          } else {
+            await indexRef.remove();
+          }
+          this.stats.rtdbWrites = (this.stats.rtdbWrites || 0) + 1;
+        } catch (_) {}
+      }
+
+      if (
+        this.isPocketBaseConfigured() &&
+        this.getPocketBaseAuthSummary?.()?.isSystemAdmin &&
+        typeof this._writeFullTournamentToPocketBase === "function"
+      ) {
+        try {
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, latest, {
+            includeEntities: false,
+            includePins: false,
+            clearRtdbPurgePause: true,
+            skipStandbyLagBump: true
+          });
+        } catch (err) {
+          pauseClearError = String(err?.userMessage || err?.message || "PAUSE_CLEAR_FAILED");
+        }
+      }
+    }
+
     let parity = null;
     let verifyErr = "";
     try {
@@ -491,7 +610,7 @@ export const syncEngineSwitchMixin = {
     const itemCount = isStrokePlayFormat(latest.settings.formatType)
       ? latest.flights.length
       : latest.matches.length;
-    return { targetEngine, itemCount, parity };
+    return { targetEngine, itemCount, parity, pauseClearError };
   },
 
   async syncTournamentToPocketBase(currentTournament) {
@@ -755,5 +874,359 @@ export const syncEngineSwitchMixin = {
     } else {
       this._emitConnection({ connected: this.connected });
     }
+  },
+
+  _assertSystemAdminForFirebasePurge(actionLabel) {
+    const pbAuth = this.getPocketBaseAuthSummary?.() || {};
+    const isFbSysAdmin = Boolean(this.authStatus?.isSystemAdmin);
+    const isPbSysAdmin = Boolean(pbAuth.isSystemAdmin);
+    if (!isFbSysAdmin && !isPbSysAdmin) {
+      throw createAppError(ERROR_CODES.PERMISSION_DENIED, {
+        message: `Chỉ tài khoản Chủ hệ thống (System Admin) mới có quyền ${actionLabel}.`,
+        userMessage: `Chỉ tài khoản Chủ hệ thống (System Admin) mới có quyền ${actionLabel}.`,
+        affectsData: false
+      });
+    }
+    return { isFbSysAdmin, isPbSysAdmin };
+  },
+
+  async inspectFirebaseRtdbData() {
+    const { isFbSysAdmin, isPbSysAdmin } = this._assertSystemAdminForFirebasePurge(
+      "quét dữ liệu Firebase RTDB"
+    );
+
+    if (this.isPocketBaseConfigured() && isPbSysAdmin) {
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        if (typeof pbAdapter?.inspectFirebaseStandbyAdmin === "function") {
+          const res = await pbAdapter.inspectFirebaseStandbyAdmin();
+          if (res?.configuredOnVps === true) {
+            return {
+              ok: true,
+              source: "vps",
+              configuredOnVps: true,
+              rtdbSlugs: Array.isArray(res.rtdbSlugs) ? res.rtdbSlugs : [],
+              activeLiveSlugs: Array.isArray(res.activeLiveSlugs) ? res.activeLiveSlugs : [],
+              pausedLiveSlugs: Array.isArray(res.pausedLiveSlugs) ? res.pausedLiveSlugs : [],
+              inactiveOrOrphanSlugs: Array.isArray(res.inactiveOrOrphanSlugs)
+                ? res.inactiveOrOrphanSlugs
+                : [],
+              activeBranches: Array.isArray(res.activeBranches) ? res.activeBranches : [],
+              protectedBranches: Array.isArray(res.protectedBranches)
+                ? res.protectedBranches
+                : [...RTDB_PROTECTED_BRANCHES],
+              checkedAt: Number(res.checkedAt) || this.nowServer()
+            };
+          }
+        }
+      } catch (err) {
+        if (!isFbSysAdmin) {
+          throw err;
+        }
+      }
+    }
+
+    if (!this.rtdb && this.isRtdbConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
+    if (!this.rtdb || typeof this.rtdb.ref !== "function") {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Chưa cấu hình RTDB_SECRET trên VPS và trình duyệt chưa kết nối Firebase RTDB Admin.",
+        userMessage: "Chưa thể quét Firebase RTDB. Hãy cấu hình RTDB_SECRET trên VPS hoặc đăng nhập Firebase System Admin.",
+        affectsData: false
+      });
+    }
+
+    const rtdbSlugSet = Object.create(null);
+    const activeBranches = [];
+    const tournSnap = await this.rtdb.ref(`${this.rtdbPath}/tournaments`).get();
+    const tournVal = tournSnap && typeof tournSnap.val === "function" ? tournSnap.val() : null;
+    if (tournVal && typeof tournVal === "object" && !Array.isArray(tournVal)) {
+      activeBranches.push("tournaments");
+      for (const rawKey of Object.keys(tournVal)) {
+        if (!rawKey || isForbiddenObjectKey(rawKey)) continue;
+        rtdbSlugSet[rawKey] = true;
+      }
+    }
+    try {
+      const idxSnap = await this.rtdb
+        .ref(`${this.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`)
+        .get();
+      const idxVal = idxSnap && typeof idxSnap.val === "function" ? idxSnap.val() : null;
+      if (idxVal && Array.isArray(idxVal.items) && idxVal.items.length > 0) {
+        activeBranches.push("system_config");
+        for (const it of idxVal.items) {
+          const s = sanitizeTournamentSlug(it?.slug);
+          if (s && !isForbiddenObjectKey(s)) rtdbSlugSet[s] = true;
+        }
+      }
+    } catch (_) {}
+
+    const activeLiveMap = Object.create(null);
+    if (this.isPocketBaseConfigured() && typeof this._readPocketBaseIndex === "function") {
+      try {
+        const pbIdx = await this._readPocketBaseIndex();
+        if (pbIdx?.ok && Array.isArray(pbIdx.list)) {
+          for (const it of pbIdx.list) {
+            const s = sanitizeTournamentSlug(it?.slug);
+            if (!s || isForbiddenObjectKey(s)) continue;
+            if (isMirrorEligibleResultStatus(it?.status)) {
+              activeLiveMap[s] = true;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    const rtdbSlugs = Object.keys(rtdbSlugSet);
+    const inactiveOrOrphanSlugs = rtdbSlugs.filter((rawKey) => {
+      const cleanKey = sanitizeTournamentSlug(rawKey);
+      return !activeLiveMap[rawKey] && (!cleanKey || !activeLiveMap[cleanKey]);
+    });
+
+    return {
+      ok: true,
+      source: "client_sdk",
+      configuredOnVps: false,
+      rtdbSlugs,
+      activeLiveSlugs: Object.keys(activeLiveMap),
+      pausedLiveSlugs: [],
+      inactiveOrOrphanSlugs,
+      activeBranches,
+      protectedBranches: [...RTDB_PROTECTED_BRANCHES],
+      skippedServerOnlyBranches: [...RTDB_SERVER_ONLY_BRANCHES],
+      note: "VPS chưa cấu hình RTDB_SECRET — chế độ quét fallback không kiểm tra/xóa được audit_logs và caddie_sessions.",
+      checkedAt: this.nowServer()
+    };
+  },
+
+  async purgeFirebaseRtdbData({ mode = "inactive_only", confirmToken = "" } = {}) {
+    // Chốt chặn 1: Quyền System Admin
+    const { isFbSysAdmin, isPbSysAdmin } = this._assertSystemAdminForFirebasePurge(
+      "xóa dữ liệu Firebase RTDB"
+    );
+
+    // Chốt chặn 2: Không được đang vận hành trực tiếp trên Firebase RTDB, đang Failover, hoặc đang chuyển engine
+    if (
+      this.engine === "rtdb" ||
+      this.getEffectiveEngine?.() === "rtdb" ||
+      Boolean(this.failoverState?.active) ||
+      Boolean(this._switchingEngine)
+    ) {
+      throw createAppError(ERROR_CODES.SAFETY_BLOCK, {
+        message: "Đang vận hành trực tiếp trên Firebase RTDB hoặc đang trong trạng thái Failover — đã khóa lệnh xóa để bảo vệ giải đấu.",
+        userMessage: "Đang vận hành trực tiếp trên Firebase RTDB — Đã khóa chức năng xóa. Vui lòng chuyển hệ thống về PocketBase (VPS) trước!",
+        affectsData: false
+      });
+    }
+
+    // Chốt chặn 4: Xác nhận mã token & mode hợp lệ
+    const cleanMode = String(mode || "inactive_only").trim().toLowerCase();
+    if (cleanMode !== "inactive_only" && cleanMode !== "all") {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Chế độ xóa không hợp lệ.",
+        userMessage: "Chế độ xóa không hợp lệ.",
+        affectsData: false
+      });
+    }
+    const cleanToken = String(confirmToken || "").trim().toUpperCase();
+    if (cleanToken !== "XOA FIREBASE") {
+      throw createAppError(ERROR_CODES.VALIDATION, {
+        message: "Mã xác nhận không khớp XOA FIREBASE.",
+        userMessage: "Vui lòng nhập chính xác cụm từ xác nhận: XOA FIREBASE.",
+        affectsData: false
+      });
+    }
+
+    // Chốt chặn 3a: Hàng đợi Offline phải trống
+    const pendingOffline =
+      typeof this.getOfflineQueueCount === "function" ? Number(this.getOfflineQueueCount()) || 0 : 0;
+    if (pendingOffline > 0) {
+      throw createAppError(ERROR_CODES.SAFETY_BLOCK, {
+        message: `Còn ${pendingOffline} thao tác điểm trong hàng đợi chưa đồng bộ lên VPS.`,
+        userMessage: `Còn ${pendingOffline} thao tác điểm chưa đồng bộ lên PocketBase (VPS). Vui lòng đợi đồng bộ xong trước khi xóa Firebase!`,
+        affectsData: false
+      });
+    }
+
+    // Chốt chặn 3b: Ping sức khỏe trực tiếp PocketBase VPS
+    if (!this.isPocketBaseConfigured()) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Chưa cấu hình máy chủ PocketBase (VPS).",
+        userMessage: "Chưa cấu hình địa chỉ PocketBase (VPS) — đã hủy lệnh xóa để bảo toàn bản dự phòng!",
+        affectsData: false
+      });
+    }
+
+    const pbAdapter = await this._loadPocketBaseAdapter();
+    try {
+      if (typeof pbAdapter?.healthCheck === "function") {
+        await pbAdapter.healthCheck({ timeoutMs: 6000 });
+      } else if (typeof pbAdapter?.fetchPortalIndex === "function") {
+        const ping = await pbAdapter.fetchPortalIndex({ perPage: 1 });
+        if (ping && ping.ok === false) {
+          throw new Error("VPS health ping failed");
+        }
+      } else {
+        throw new Error("No VPS health check available");
+      }
+    } catch (err) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: `PocketBase VPS không phản hồi kiểm tra sức khỏe: ${err?.message || "OFFLINE"}`,
+        userMessage: "PocketBase (VPS) không phản hồi! Đã hủy lệnh xóa để bảo toàn bản dự phòng trên Firebase.",
+        cause: err,
+        affectsData: false
+      });
+    }
+
+    const markStandbyPurgedIfAffected = (purgedSlugs = []) => {
+      const currentClean = sanitizeTournamentSlug(this.tournamentSlug);
+      const currentAffected =
+        cleanMode === "all" ||
+        (currentClean &&
+          purgedSlugs.some((s) => s === currentClean || sanitizeTournamentSlug(s) === currentClean));
+      if (currentAffected) {
+        this.standbyState = {
+          ...(this.standbyState || {}),
+          targetEngine: "rtdb",
+          verified: false,
+          inSync: false,
+          targetChecksum: "",
+          lastParityCheckAt: this.nowServer(),
+          error: "STANDBY_PURGED"
+        };
+      }
+      this._bumpStats?.();
+    };
+
+    // Đường ưu tiên: Gọi VPS dùng RTDB_SECRET xóa sạch cả 10 nhánh
+    if (isPbSysAdmin && typeof pbAdapter?.purgeFirebaseStandbyAdmin === "function") {
+      const res = await pbAdapter.purgeFirebaseStandbyAdmin({
+        mode: cleanMode,
+        confirmToken: cleanToken
+      });
+      if (res?.configuredOnVps === true) {
+        const purgedSlugs = Array.isArray(res.purgedSlugs) ? res.purgedSlugs : [];
+        markStandbyPurgedIfAffected(purgedSlugs);
+        return {
+          ...res,
+          ok: true,
+          source: "vps",
+          configuredOnVps: true,
+          mode: cleanMode
+        };
+      }
+    }
+
+    // Fallback qua Firebase Client SDK khi VPS chưa có RTDB_SECRET
+    if (!isFbSysAdmin) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "VPS chưa cấu hình RTDB_SECRET và trình duyệt chưa đăng nhập Firebase System Admin.",
+        userMessage: "VPS chưa cấu hình RTDB_SECRET. Vui lòng cấu hình trên VPS hoặc đăng nhập Firebase System Admin để xóa fallback.",
+        affectsData: false
+      });
+    }
+    if (!this.rtdb && this.isRtdbConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
+    if (!this.rtdb || typeof this.rtdb.ref !== "function") {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Firebase RTDB SDK chưa sẵn sàng để thực thi fallback.",
+        userMessage: "Firebase RTDB SDK chưa sẵn sàng. Vui lòng kiểm tra cấu hình hoặc thử lại.",
+        affectsData: false
+      });
+    }
+
+    const keepSlugsMap = Object.create(null);
+    const keepPortalItems = [];
+    if (cleanMode === "inactive_only" && typeof this._readPocketBaseIndex === "function") {
+      if (!isPbSysAdmin) {
+        throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+          message: "Cần phiên System Admin PocketBase để phân loại đầy đủ các giải LIVE ẩn trước khi xóa chế độ inactive_only.",
+          userMessage: "Cần đăng nhập Admin hệ thống PocketBase (hoặc cấu hình RTDB_SECRET trên VPS) trước khi xóa chế độ giải cũ, để tránh xóa nhầm giải đang LIVE không hiển thị công khai!",
+          affectsData: false
+        });
+      }
+      const pbIdx = await this._readPocketBaseIndex();
+      if (!pbIdx?.ok) {
+        throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+          message: "Không đọc được danh sách giải trên PocketBase để phân loại giải LIVE.",
+          userMessage: "Không đọc được danh sách giải trên PocketBase — đã hủy lệnh xóa để tránh xóa nhầm giải đang LIVE!",
+          affectsData: false
+        });
+      }
+      for (const it of pbIdx.list || []) {
+        const s = sanitizeTournamentSlug(it?.slug);
+        if (!s || isForbiddenObjectKey(s)) continue;
+        if (isMirrorEligibleResultStatus(it?.status)) {
+          keepSlugsMap[s] = true;
+          if (it?.isPublicOnPortal === true) {
+            keepPortalItems.push(it);
+          }
+        }
+      }
+    }
+
+    const candidateSlugSet = Object.create(null);
+    const tournSnap = await this.rtdb.ref(`${this.rtdbPath}/tournaments`).get();
+    const tournVal = tournSnap && typeof tournSnap.val === "function" ? tournSnap.val() : null;
+    if (tournVal && typeof tournVal === "object" && !Array.isArray(tournVal)) {
+      for (const rawKey of Object.keys(tournVal)) {
+        if (!rawKey || isForbiddenObjectKey(rawKey)) continue;
+        candidateSlugSet[rawKey] = true;
+      }
+    }
+
+    const purgedSlugs = [];
+    for (const rawKey of Object.keys(candidateSlugSet)) {
+      const cleanKey = sanitizeTournamentSlug(rawKey);
+      if (cleanMode === "inactive_only" && (keepSlugsMap[rawKey] || (cleanKey && keepSlugsMap[cleanKey]))) {
+        continue;
+      }
+      purgedSlugs.push(rawKey);
+      for (const br of RTDB_CLIENT_PURGE_BRANCHES) {
+        await this.rtdb.ref(`${this.rtdbPath}/${br}/${rawKey}`).remove().catch(() => {});
+      }
+      // Tuân thủ Wave 3 database.rules.json: system_admins chỉ có .write ở cấp presence/$slug/$sessionId
+      try {
+        const presRef = this.rtdb.ref(`${this.rtdbPath}/presence/${rawKey}`);
+        const presSnap = await presRef.get();
+        const presVal = presSnap && typeof presSnap.val === "function" ? presSnap.val() : null;
+        if (presVal && typeof presVal === "object" && !Array.isArray(presVal)) {
+          for (const sessionId of Object.keys(presVal)) {
+            if (!sessionId || isForbiddenObjectKey(sessionId)) continue;
+            await this.rtdb
+              .ref(`${this.rtdbPath}/presence/${rawKey}/${sessionId}`)
+              .remove()
+              .catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
+
+    const now = this.nowServer();
+    const idxRef = this.rtdb.ref(
+      `${this.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`
+    );
+    if (cleanMode === "all" || keepPortalItems.length === 0) {
+      await idxRef.remove().catch(() => {});
+    } else {
+      await idxRef.set({ initialized: true, items: keepPortalItems, updatedAt: now }).catch(() => {});
+    }
+
+    this.stats.rtdbWrites = (this.stats.rtdbWrites || 0) + purgedSlugs.length + 1;
+    markStandbyPurgedIfAffected(purgedSlugs);
+
+    return {
+      ok: true,
+      source: "client_sdk",
+      configuredOnVps: false,
+      mode: cleanMode,
+      purgedSlugs,
+      keptSlugs: Object.keys(keepSlugsMap),
+      skippedServerOnlyBranches: [...RTDB_SERVER_ONLY_BRANCHES],
+      keptBranches: [...RTDB_PROTECTED_BRANCHES],
+      purgedAt: now
+    };
   }
 };

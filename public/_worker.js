@@ -27,6 +27,8 @@ const RTDB_EDGE_TTL_SECONDS = 15;
 const RTDB_EDGE_SWR_SECONDS = 30;
 const RTDB_BROWSER_MAX_AGE_SECONDS = 5;
 
+const FRESH_COALESCE_TTL_SECONDS = 2;
+
 const SETTINGS_LEADERBOARD_STRIP_KEYS = [
   "auditLog",
   "auditLogs",
@@ -481,8 +483,40 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
   }
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
+  const freshCacheKeyUrl = new URL(cacheKeyUrl.toString());
+  freshCacheKeyUrl.searchParams.set("__fresh", "1");
+  const freshCacheKey = new Request(freshCacheKeyUrl.toString(), { method: "GET" });
+
   const cache = caches.default;
-  if (!bypassEdgeRead) {
+  if (bypassEdgeRead) {
+    const freshCached = await cache.match(freshCacheKey);
+    if (freshCached) {
+      const cachedEtag = freshCached.headers.get("ETag") || "";
+      if (clientIfNoneMatch && cachedEtag && etagMatchesIfNoneMatch(clientIfNoneMatch, cachedEtag)) {
+        const notModHeaders = {
+          "X-Edge-Cache": "FRESH-HIT",
+          "Server-Timing": "edge;desc=FRESH-HIT",
+          ETag: cachedEtag,
+          "Cache-Control": "no-store",
+          Vary: "If-None-Match",
+          "Access-Control-Allow-Origin": "*"
+        };
+        const cachedRev = freshCached.headers.get("X-Tournament-Revision");
+        if (cachedRev !== null) notModHeaders["X-Tournament-Revision"] = cachedRev;
+        const cachedSource = freshCached.headers.get("X-Source-Engine");
+        if (cachedSource) notModHeaders["X-Source-Engine"] = cachedSource;
+        return buildNotModifiedResponse(notModHeaders);
+      }
+      const freshHitHeaders = new Headers(freshCached.headers);
+      freshHitHeaders.set("Cache-Control", "no-store");
+      freshHitHeaders.set("X-Edge-Cache", "FRESH-HIT");
+      freshHitHeaders.set("Server-Timing", "edge;desc=FRESH-HIT");
+      return new Response(freshCached.body, {
+        status: freshCached.status,
+        headers: freshHitHeaders
+      });
+    }
+  } else {
     const cached = await cache.match(cacheKey);
     if (cached) {
       const cachedEtag = cached.headers.get("ETag") || "";
@@ -565,6 +599,17 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
     );
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(cache.put(cacheKey, notFoundResp.clone()));
+      if (bypassEdgeRead) {
+        const freshNotFound = jsonResponse(
+          { ok: false, notFound: true, slug },
+          404,
+          {
+            "Cache-Control": `public, max-age=0, s-maxage=${FRESH_COALESCE_TTL_SECONDS}`,
+            "X-Edge-Cache": "FRESH-HIT"
+          }
+        );
+        ctx.waitUntil(cache.put(freshCacheKey, freshNotFound));
+      }
     }
     return notFoundResp;
   }
@@ -620,7 +665,19 @@ async function handleLeaderboardRequest(request, env, ctx, url) {
   });
 
   if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(cache.put(cacheKey, bypassEdgeRead ? cacheableResponse : cacheableResponse.clone()));
+    ctx.waitUntil(cache.put(cacheKey, cacheableResponse.clone()));
+    if (bypassEdgeRead) {
+      const freshCoalesceResp = jsonResponse(bodyPayload, 200, {
+        "Cache-Control": `public, max-age=0, s-maxage=${FRESH_COALESCE_TTL_SECONDS}`,
+        ETag: etag,
+        "X-Tournament-Revision": String(revision),
+        Vary: "If-None-Match",
+        "X-Edge-Cache": "FRESH-HIT",
+        "X-Source-Engine": sourceEngine,
+        "Access-Control-Allow-Origin": "*"
+      });
+      ctx.waitUntil(cache.put(freshCacheKey, freshCoalesceResp));
+    }
   }
 
   if (clientIfNoneMatch && etagMatchesIfNoneMatch(clientIfNoneMatch, etag)) {
@@ -652,7 +709,7 @@ async function handleScorecardRequest(request, env, ctx, url) {
   const slug = sanitizeSlug(url.searchParams.get("slug"));
   const entityId = String(url.searchParams.get("id") || url.searchParams.get("entityId") || "").trim();
   const entityType = normalizeScorecardType(url.searchParams.get("type"));
-  if (!slug || !entityId) {
+  if (!slug || !entityId || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(entityId)) {
     return jsonResponse({ ok: false, error: "INVALID_PARAMS" }, 400, { "Cache-Control": "no-store" });
   }
 
@@ -764,11 +821,15 @@ async function handleScorecardRequest(request, env, ctx, url) {
   }
 
   if (!result || result.notFound) {
-    return jsonResponse(
+    const notFoundResp = jsonResponse(
       { ok: false, notFound: true, slug, entityId },
       404,
       { "Cache-Control": "public, max-age=3, s-maxage=8", "X-Edge-Cache": "MISS" }
     );
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(cache.put(cacheKey, notFoundResp.clone()));
+    }
+    return notFoundResp;
   }
 
   if (result.hiddenByPrivacy && result.entityType !== "flight") {
@@ -872,22 +933,31 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
   cacheKeyUrl.searchParams.set("page", String(page));
   cacheKeyUrl.searchParams.set("perPage", String(perPage));
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
+  const freshCacheKeyUrl = new URL(cacheKeyUrl.toString());
+  freshCacheKeyUrl.searchParams.set("__fresh", "1");
+  const freshCacheKey = new Request(freshCacheKeyUrl.toString(), { method: "GET" });
 
   const cache = caches.default;
-  const cached = wantsFresh ? null : await cache.match(cacheKey);
+  const cached = wantsFresh ? await cache.match(freshCacheKey) : await cache.match(cacheKey);
   if (cached) {
     const cachedEtag = cached.headers.get("ETag") || "";
+    const hitMode = wantsFresh ? "FRESH-HIT" : "HIT";
     if (clientIfNoneMatch && cachedEtag && etagMatchesIfNoneMatch(clientIfNoneMatch, cachedEtag)) {
       return buildNotModifiedResponse({
-        "X-Edge-Cache": "HIT",
+        "X-Edge-Cache": hitMode,
         ETag: cachedEtag,
-        "Cache-Control": cached.headers.get("Cache-Control") || "public, max-age=0, s-maxage=10, stale-while-revalidate=20",
+        "Cache-Control": wantsFresh
+          ? "no-store"
+          : cached.headers.get("Cache-Control") || "public, max-age=0, s-maxage=10, stale-while-revalidate=20",
         Vary: "If-None-Match",
         "X-Source-Engine": cached.headers.get("X-Source-Engine") || engineHint
       });
     }
     const h = new Headers(cached.headers);
-    h.set("X-Edge-Cache", "HIT");
+    if (wantsFresh) {
+      h.set("Cache-Control", "no-store");
+    }
+    h.set("X-Edge-Cache", hitMode);
     return new Response(cached.body, { status: cached.status, headers: h });
   }
 
@@ -988,6 +1058,13 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
   );
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    if (wantsFresh) {
+      const freshResp = response.clone();
+      const freshHeaders = new Headers(freshResp.headers);
+      freshHeaders.set("Cache-Control", `public, max-age=0, s-maxage=${FRESH_COALESCE_TTL_SECONDS}`);
+      freshHeaders.set("X-Edge-Cache", "FRESH-HIT");
+      ctx.waitUntil(cache.put(freshCacheKey, new Response(freshResp.body, { status: freshResp.status, headers: freshHeaders })));
+    }
   }
 
   if (clientIfNoneMatch && etagMatchesIfNoneMatch(clientIfNoneMatch, etag)) {
@@ -998,6 +1075,32 @@ async function handlePortalIndexRequest(request, env, ctx, url) {
       "X-Edge-Cache": "MISS",
       "X-Source-Engine": sourceEngine
     });
+  }
+
+  if (wantsFresh) {
+    return jsonResponse(
+      {
+        ok: true,
+        sourceEngine,
+        items,
+        page,
+        perPage,
+        totalItems,
+        totalPages,
+        hasMore,
+        etag,
+        cachedAt: Date.now()
+      },
+      200,
+      {
+        "Cache-Control": "no-store",
+        ETag: etag,
+        Vary: "If-None-Match",
+        "X-Edge-Cache": "BYPASS",
+        "X-Source-Engine": sourceEngine,
+        "Access-Control-Allow-Origin": "*"
+      }
+    );
   }
 
   return response;
@@ -1428,7 +1531,9 @@ async function handleOgImageRequest(request, env, ctx, url) {
   const cache = typeof caches !== "undefined" ? caches.default : null;
   const imgCacheKeyUrl = new URL(`${url.origin}/api/og-image`);
   imgCacheKeyUrl.searchParams.set("slug", slug);
-  const versionParam = String(url.searchParams.get("v") || "").trim();
+  const versionParam = String(url.searchParams.get("v") || "")
+    .replace(/[^a-zA-Z0-9_.-]/g, "")
+    .slice(0, 32);
   if (versionParam) imgCacheKeyUrl.searchParams.set("v", versionParam);
   const imgCacheKey = new Request(imgCacheKeyUrl.toString(), { method: "GET" });
 
@@ -1449,10 +1554,16 @@ async function handleOgImageRequest(request, env, ctx, url) {
   }
 
   if (/^https?:\/\//i.test(rawImg)) {
-    return Response.redirect(rawImg, 302);
+    return Response.redirect(fallbackLogoUrl, 302);
   }
-  if (rawImg.startsWith("/")) {
-    return Response.redirect(`${url.origin}${rawImg}`, 302);
+  if (rawImg.startsWith("/") && !/^\/[\/\\]/.test(rawImg)) {
+    try {
+      const target = new URL(rawImg, url.origin);
+      if (target.origin === url.origin) {
+        return Response.redirect(target.toString(), 302);
+      }
+    } catch (_) {}
+    return Response.redirect(fallbackLogoUrl, 302);
   }
 
   const decoded = decodeDataImageUri(rawImg);

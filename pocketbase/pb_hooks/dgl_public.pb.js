@@ -278,6 +278,7 @@ routerAdd(
 
       const tournCol = txApp.findCollectionByNameOrId("tournaments");
       let tourn = lib.findTournamentBySlug(txApp, slug);
+      const isNewTournament = !tourn;
       if (!tourn) {
         if (!actor.isSystemAdmin) {
           throw lib.fail(403, "PERMISSION_DENIED", "Chỉ Admin hệ thống mới được tạo giải đấu mới.");
@@ -287,25 +288,81 @@ routerAdd(
         tourn.set("mirroredRev", 0);
       }
 
-      const cleanSettings = lib.sanitizeSettingsForPublic(body.settings || {});
-      const meta = body.meta && typeof body.meta === "object" ? body.meta : {};
+      const prevSettings = !isNewTournament ? lib.readJsonField(tourn, "settings", {}) : {};
+      const existingMeta = !isNewTournament ? lib.readJsonField(tourn, "meta", {}) : {};
+      const cleanSettings = lib.sanitizePlainObjectKeys(
+        lib.sanitizeSettingsForPublic(body.settings || {})
+      );
+      const incomingMeta =
+        body.meta && typeof body.meta === "object" && !Array.isArray(body.meta) ? body.meta : {};
+
+      // Bảo toàn các khóa nội bộ server (đặc biệt `rtdbPurgedAt`) & chống Prototype Pollution (Wave 3)
+      const mergedMeta = lib.sanitizePlainObjectKeys(existingMeta);
+      const incomingMetaKeys = Object.keys(incomingMeta);
+      for (let i = 0; i < incomingMetaKeys.length; i++) {
+        const k = incomingMetaKeys[i];
+        if (!k || lib.isForbiddenObjectKey(k) || k === "rtdbPurgedAt") continue;
+        mergedMeta[k] = incomingMeta[k];
+      }
+
+      if (!actor.isSystemAdmin) {
+        // Tournament PIN Admin không bao giờ được tự đặt/kéo dài `resultStatusUpdatedAt` để lách lệnh tạm dừng mirror
+        const prevUpdatedAt = Number(prevSettings && prevSettings.resultStatusUpdatedAt) || 0;
+        if (prevUpdatedAt > 0) {
+          cleanSettings.resultStatusUpdatedAt = prevUpdatedAt;
+        } else {
+          delete cleanSettings.resultStatusUpdatedAt;
+        }
+      }
+
+      if (actor.isSystemAdmin) {
+        const hasExplicitStatus =
+          body.settings &&
+          typeof body.settings === "object" &&
+          body.settings.resultStatus !== undefined &&
+          body.settings.resultStatus !== null &&
+          String(body.settings.resultStatus).trim() !== "";
+        const prevStatus = String(prevSettings && prevSettings.resultStatus ? prevSettings.resultStatus : "LIVE")
+          .trim()
+          .toUpperCase();
+        const nextStatus = hasExplicitStatus
+          ? String(cleanSettings.resultStatus).trim().toUpperCase()
+          : prevStatus;
+        if (!hasExplicitStatus && !isNewTournament && prevSettings && prevSettings.resultStatus !== undefined) {
+          cleanSettings.resultStatus = prevSettings.resultStatus;
+        }
+        const statusChangedToEligible =
+          !isNewTournament &&
+          hasExplicitStatus &&
+          nextStatus !== prevStatus &&
+          lib.isMirrorEligibleStatus(cleanSettings);
+        if (isNewTournament || body.clearRtdbPurgePause === true || statusChangedToEligible) {
+          delete mergedMeta.rtdbPurgedAt;
+          if (!isNewTournament && (body.clearRtdbPurgePause === true || statusChangedToEligible)) {
+            tourn.set("mirroredRev", 0);
+          }
+        }
+      }
+
       const nextTournRev = (tourn.getInt("rev") || 0) + 1;
 
       tourn.set("schemaVersion", Number(body.schemaVersion) || 6);
       tourn.set("storageLayout", String(body.storageLayout || "sharded_v2"));
-      tourn.set(
-        "isPublicOnPortal",
-        Boolean(
-          body.isPublicOnPortal !== undefined
-            ? body.isPublicOnPortal
-            : meta.isPublicOnPortal !== undefined
-              ? meta.isPublicOnPortal
-              : tourn.getBool("isPublicOnPortal")
-        )
-      );
+      if (actor.isSystemAdmin) {
+        tourn.set(
+          "isPublicOnPortal",
+          Boolean(
+            body.isPublicOnPortal !== undefined
+              ? body.isPublicOnPortal
+              : mergedMeta.isPublicOnPortal !== undefined
+                ? mergedMeta.isPublicOnPortal
+                : tourn.getBool("isPublicOnPortal")
+          )
+        );
+      }
       tourn.set("settings", cleanSettings);
       tourn.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(cleanSettings));
-      tourn.set("meta", meta);
+      tourn.set("meta", mergedMeta);
       tourn.set("updatedAt", nowMs);
       tourn.set("rev", nextTournRev);
       txApp.save(tourn);
@@ -320,18 +377,20 @@ routerAdd(
         const existingFlights = txApp.findRecordsByFilter("flights", "tournament = {:tid}", "", 500, 0, {
           tid: tid
         });
-        const existingMap = {};
+        const existingMap = Object.create(null);
         for (let i = 0; i < existingFlights.length; i++) {
-          existingMap[existingFlights[i].getString("flight_id")] = existingFlights[i];
+          const efid = existingFlights[i].getString("flight_id");
+          if (!efid || lib.isForbiddenObjectKey(efid)) continue;
+          existingMap[efid] = existingFlights[i];
         }
 
         const incomingList = Array.isArray(body.flights) ? body.flights : Object.values(body.flights);
-        const keepIds = {};
+        const keepIds = Object.create(null);
         for (let i = 0; i < incomingList.length; i++) {
           const item = incomingList[i];
           if (!item || typeof item !== "object") continue;
           const fid = String(item.id || item.flight_id || "").trim();
-          if (!fid) continue;
+          if (!fid || lib.isForbiddenObjectKey(fid)) continue;
           keepIds[fid] = true;
 
           let rec = existingMap[fid];
@@ -354,7 +413,7 @@ routerAdd(
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
           rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
           rec.set("players", Array.isArray(item.players) ? item.players : []);
-          rec.set("scores", item.scores && typeof item.scores === "object" ? item.scores : {});
+          rec.set("scores", lib.sanitizeNestedScoreMap(item.scores));
           rec.set("updatedAt", nowMs);
           rec.set("rev", (rec.getInt("rev") || 0) + 1);
           txApp.save(rec);
@@ -377,18 +436,20 @@ routerAdd(
         const existingMatches = txApp.findRecordsByFilter("matches", "tournament = {:tid}", "", 500, 0, {
           tid: tid
         });
-        const existingMap = {};
+        const existingMap = Object.create(null);
         for (let i = 0; i < existingMatches.length; i++) {
-          existingMap[existingMatches[i].getString("match_id")] = existingMatches[i];
+          const emid = existingMatches[i].getString("match_id");
+          if (!emid || lib.isForbiddenObjectKey(emid)) continue;
+          existingMap[emid] = existingMatches[i];
         }
 
         const incomingList = Array.isArray(body.matches) ? body.matches : Object.values(body.matches);
-        const keepIds = {};
+        const keepIds = Object.create(null);
         for (let i = 0; i < incomingList.length; i++) {
           const item = incomingList[i];
           if (!item || typeof item !== "object") continue;
           const mid = String(item.id || item.match_id || "").trim();
-          if (!mid) continue;
+          if (!mid || lib.isForbiddenObjectKey(mid)) continue;
           keepIds[mid] = true;
 
           let rec = existingMap[mid];
@@ -413,7 +474,7 @@ routerAdd(
           rec.set("locked", Boolean(item.locked));
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
           rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
-          rec.set("holes", item.holes && typeof item.holes === "object" ? item.holes : {});
+          rec.set("holes", lib.sanitizePlainObjectKeys(item.holes));
           rec.set("updatedAt", nowMs);
           rec.set("rev", (rec.getInt("rev") || 0) + 1);
           txApp.save(rec);
@@ -444,7 +505,7 @@ routerAdd(
           vaultRec.set("tournament", tid);
           vaultRec.set("slug", slug);
         }
-        vaultRec.set("data", body.privatePins);
+        vaultRec.set("data", lib.sanitizeNestedPinVault(body.privatePins));
         vaultRec.set("updatedAt", nowMs);
         txApp.save(vaultRec);
       }
@@ -522,6 +583,318 @@ routerAdd(
     });
 
     return e.json(200, result);
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "GET",
+  "/api/dgl/admin/firebase-inspect",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    if (!lib.isSystemAdminAuthRecord(e.auth)) {
+      throw lib.fail(403, "PERMISSION_DENIED", "Chỉ Admin hệ thống mới được quét dữ liệu Firebase RTDB.");
+    }
+
+    const env = lib.readRtdbPurgeEnv(typeof $os !== "undefined" ? $os : null);
+    if (!env.rtdbUrl || !env.rtdbSecret) {
+      return e.json(200, {
+        ok: true,
+        configuredOnVps: false,
+        rtdbSlugs: [],
+        activeLiveSlugs: [],
+        pausedLiveSlugs: [],
+        inactiveOrOrphanSlugs: [],
+        activeBranches: [],
+        protectedBranches: ["system_admins"],
+        checkedAt: Date.now()
+      });
+    }
+
+    const authQs = `auth=${encodeURIComponent(env.rtdbSecret)}&shallow=true`;
+    const rootRes = $http.send({
+      url: `${env.rtdbUrl}/${env.rtdbPath}.json?${authQs}`,
+      method: "GET",
+      timeout: 15
+    });
+    if (rootRes.statusCode < 200 || rootRes.statusCode >= 300) {
+      throw lib.fail(502, "RTDB_INSPECT_FAILED", `Không đọc được danh sách nhánh Firebase RTDB (HTTP ${rootRes.statusCode}).`);
+    }
+
+    const rootShallow = lib.parseHttpJsonBody(rootRes);
+    const rootKeys =
+      rootShallow && typeof rootShallow === "object" && !Array.isArray(rootShallow)
+        ? Object.keys(rootShallow)
+        : [];
+    const activeBranches = [];
+    const rootHasBranch = Object.create(null);
+    for (let i = 0; i < rootKeys.length; i++) {
+      const k = rootKeys[i];
+      if (!k || lib.isForbiddenObjectKey(k) || k === "system_admins") continue;
+      rootHasBranch[k] = true;
+      if (lib.RTDB_PURGE_SLUG_BRANCHES.indexOf(k) !== -1 || k === "system_config") {
+        activeBranches.push(k);
+      }
+    }
+
+    const rtdbSlugSet = Object.create(null);
+    for (let b = 0; b < lib.RTDB_PURGE_SLUG_BRANCHES.length; b++) {
+      const br = lib.RTDB_PURGE_SLUG_BRANCHES[b];
+      if (!rootHasBranch[br]) continue;
+      try {
+        const brRes = $http.send({
+          url: `${env.rtdbUrl}/${env.rtdbPath}/${br}.json?${authQs}`,
+          method: "GET",
+          timeout: 10
+        });
+        if (brRes.statusCode < 200 || brRes.statusCode >= 300) continue;
+        const brShallow = lib.parseHttpJsonBody(brRes);
+        if (!brShallow || typeof brShallow !== "object" || Array.isArray(brShallow)) continue;
+        const keys = Object.keys(brShallow);
+        for (let i = 0; i < keys.length; i++) {
+          const rawKey = keys[i];
+          if (!rawKey || lib.isForbiddenObjectKey(rawKey)) continue;
+          rtdbSlugSet[rawKey] = true;
+        }
+      } catch (_) {}
+    }
+
+    const pbRecords = lib.findAllTournaments($app);
+    const activeLiveMap = Object.create(null);
+    const pausedLiveMap = Object.create(null);
+    for (let i = 0; i < pbRecords.length; i++) {
+      const rec = pbRecords[i];
+      const slug = lib.sanitizeSlug(rec.getString("slug"));
+      if (!slug || lib.isForbiddenObjectKey(slug)) continue;
+      const settings = lib.readJsonField(rec, "settings", {});
+      if (!lib.isMirrorEligibleStatus(settings)) continue;
+      if (lib.isTournamentMirrorPaused(rec, settings)) {
+        pausedLiveMap[slug] = true;
+      } else {
+        activeLiveMap[slug] = true;
+      }
+    }
+
+    const rtdbSlugs = Object.keys(rtdbSlugSet);
+    const inactiveOrOrphanSlugs = [];
+    for (let i = 0; i < rtdbSlugs.length; i++) {
+      const rawKey = rtdbSlugs[i];
+      const cleanKey = lib.sanitizeSlug(rawKey);
+      if (!activeLiveMap[rawKey] && (!cleanKey || !activeLiveMap[cleanKey])) {
+        inactiveOrOrphanSlugs.push(rawKey);
+      }
+    }
+
+    return e.json(200, {
+      ok: true,
+      configuredOnVps: true,
+      rtdbSlugs: rtdbSlugs,
+      activeLiveSlugs: Object.keys(activeLiveMap),
+      pausedLiveSlugs: Object.keys(pausedLiveMap),
+      inactiveOrOrphanSlugs: inactiveOrOrphanSlugs,
+      activeBranches: activeBranches,
+      protectedBranches: ["system_admins"],
+      checkedAt: Date.now()
+    });
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "POST",
+  "/api/dgl/admin/firebase-purge",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    if (!lib.isSystemAdminAuthRecord(e.auth)) {
+      throw lib.fail(403, "PERMISSION_DENIED", "Chỉ Admin hệ thống mới có quyền xóa dữ liệu Firebase RTDB.");
+    }
+
+    const body = e.requestInfo().body || {};
+    const confirmToken = String(body.confirmToken || "").trim().toUpperCase();
+    if (confirmToken !== "XOA FIREBASE") {
+      throw lib.fail(400, "INVALID_CONFIRM_TOKEN", "Vui lòng nhập chính xác cụm từ xác nhận: XOA FIREBASE.");
+    }
+
+    const mode = String(body.mode || "inactive_only").trim().toLowerCase();
+    if (mode !== "inactive_only" && mode !== "all") {
+      throw lib.fail(400, "INVALID_MODE", "Chế độ xóa không hợp lệ (chỉ hỗ trợ inactive_only hoặc all).");
+    }
+
+    const env = lib.readRtdbPurgeEnv(typeof $os !== "undefined" ? $os : null);
+    if (!env.rtdbUrl || !env.rtdbSecret) {
+      return e.json(200, {
+        ok: true,
+        configuredOnVps: false,
+        mode: mode,
+        keptBranches: ["system_admins"]
+      });
+    }
+
+    const nowMs = Date.now();
+    const lastPurgeAt = lib.readLastFirebasePurgeAt($app);
+    if (
+      lastPurgeAt > 0 &&
+      nowMs >= lastPurgeAt &&
+      nowMs - lastPurgeAt < lib.FIREBASE_PURGE_COOLDOWN_MS
+    ) {
+      throw lib.fail(
+        429,
+        "RATE_LIMITED",
+        "Vui lòng đợi tối thiểu 5 giây trước khi thực hiện lệnh xóa Firebase RTDB tiếp theo."
+      );
+    }
+
+    const rootEndpoint = `${env.rtdbUrl}/${env.rtdbPath}.json?auth=${encodeURIComponent(env.rtdbSecret)}`;
+
+    if (mode === "all") {
+      // Tăng epoch ngay trước khi xóa để mọi cron dgl_mirror_rtdb đang chạy song song tự hủy PATCH cũ
+      lib.bumpFirebasePurgeEpoch($app);
+
+      const patch = Object.create(null);
+      for (let i = 0; i < lib.RTDB_PURGE_SLUG_BRANCHES.length; i++) {
+        patch[lib.RTDB_PURGE_SLUG_BRANCHES[i]] = null;
+      }
+      patch["system_config/tournaments_index"] = null;
+
+      const patchRes = $http.send({
+        url: rootEndpoint,
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+        timeout: 25
+      });
+      if (patchRes.statusCode < 200 || patchRes.statusCode >= 300) {
+        throw lib.fail(502, "RTDB_PURGE_FAILED", `Xóa trắng Firebase RTDB thất bại (HTTP ${patchRes.statusCode}).`);
+      }
+
+      const pausedSlugs = [];
+      let dbResetErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          pausedSlugs.length = 0;
+          $app.runInTransaction((txApp) => {
+            txApp.db().newQuery("UPDATE tournaments SET mirroredRev = 0").execute();
+            txApp.db().newQuery("UPDATE flights SET mirroredRev = 0").execute();
+            txApp.db().newQuery("UPDATE matches SET mirroredRev = 0").execute();
+
+            const allTourns = lib.findAllTournaments(txApp);
+            for (let i = 0; i < allTourns.length; i++) {
+              const tRec = allTourns[i];
+              const settings = lib.readJsonField(tRec, "settings", {});
+              if (!lib.isMirrorEligibleStatus(settings)) continue;
+              const existingMeta = lib.readJsonField(tRec, "meta", {});
+              const nextMeta = lib.sanitizePlainObjectKeys(existingMeta);
+              nextMeta.rtdbPurgedAt = nowMs;
+              tRec.set("meta", nextMeta);
+              tRec.set("mirroredRev", 0);
+              txApp.save(tRec);
+              const cleanSlug = lib.sanitizeSlug(tRec.getString("slug"));
+              if (cleanSlug) pausedSlugs.push(cleanSlug);
+            }
+          });
+          dbResetErr = null;
+          break;
+        } catch (err) {
+          dbResetErr = err;
+        }
+      }
+      if (dbResetErr) {
+        lib.writeLastFirebasePurgeAt($app, nowMs);
+        throw lib.fail(
+          500,
+          "PURGE_DB_RESET_FAILED",
+          "Firebase RTDB đã được xóa trắng nhưng đặt lại trạng thái mirror SQLite gặp lỗi. Vui lòng chạy lại lệnh xóa sau 5 giây hoặc kiểm tra khóa SQLite."
+        );
+      }
+
+      lib.writeLastFirebasePurgeAt($app, nowMs);
+      return e.json(200, {
+        ok: true,
+        configuredOnVps: true,
+        mode: "all",
+        clearedBranches: lib.RTDB_PURGE_SLUG_BRANCHES.concat(["system_config/tournaments_index"]),
+        keptBranches: ["system_admins"],
+        pausedSlugs: pausedSlugs,
+        purgedAt: nowMs
+      });
+    }
+
+    // mode === "inactive_only"
+    const allTourns = lib.findAllTournaments($app);
+    const keepSlugsMap = Object.create(null);
+    const keepPortalItems = [];
+    for (let i = 0; i < allTourns.length; i++) {
+      const tRec = allTourns[i];
+      const slug = lib.sanitizeSlug(tRec.getString("slug"));
+      if (!slug || lib.isForbiddenObjectKey(slug)) continue;
+      const settings = lib.readJsonField(tRec, "settings", {});
+      if (!lib.isMirrorEligibleStatus(settings) || lib.isTournamentMirrorPaused(tRec, settings)) {
+        continue;
+      }
+      keepSlugsMap[slug] = true;
+      if (tRec.getBool("isPublicOnPortal")) {
+        keepPortalItems.push(lib.projectPortalIndexRecord(tRec));
+      }
+    }
+
+    const authQs = `auth=${encodeURIComponent(env.rtdbSecret)}&shallow=true`;
+    const patch = Object.create(null);
+    const purgedSlugsMap = Object.create(null);
+    let patchCount = 0;
+
+    for (let b = 0; b < lib.RTDB_PURGE_SLUG_BRANCHES.length; b++) {
+      const br = lib.RTDB_PURGE_SLUG_BRANCHES[b];
+      const brRes = $http.send({
+        url: `${env.rtdbUrl}/${env.rtdbPath}/${br}.json?${authQs}`,
+        method: "GET",
+        timeout: 15
+      });
+      if (brRes.statusCode < 200 || brRes.statusCode >= 300) {
+        throw lib.fail(502, "RTDB_INSPECT_FAILED", `Không đọc được nhánh ${br} trên Firebase RTDB (HTTP ${brRes.statusCode}).`);
+      }
+      const brShallow = lib.parseHttpJsonBody(brRes);
+      if (!brShallow || typeof brShallow !== "object" || Array.isArray(brShallow)) continue;
+      const keys = Object.keys(brShallow);
+      for (let i = 0; i < keys.length; i++) {
+        const rawKey = keys[i];
+        if (!rawKey || lib.isForbiddenObjectKey(rawKey)) continue;
+        const cleanKey = lib.sanitizeSlug(rawKey);
+        if (keepSlugsMap[rawKey] || (cleanKey && keepSlugsMap[cleanKey])) {
+          continue;
+        }
+        patch[`${br}/${rawKey}`] = null;
+        purgedSlugsMap[rawKey] = true;
+        patchCount++;
+      }
+    }
+
+    patch["system_config/tournaments_index"] =
+      keepPortalItems.length > 0
+        ? { initialized: true, items: keepPortalItems, updatedAt: nowMs }
+        : null;
+
+    const patchRes = $http.send({
+      url: rootEndpoint,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+      timeout: 25
+    });
+    if (patchRes.statusCode < 200 || patchRes.statusCode >= 300) {
+      throw lib.fail(502, "RTDB_PURGE_FAILED", `Dọn dữ liệu giải cũ trên Firebase RTDB thất bại (HTTP ${patchRes.statusCode}).`);
+    }
+
+    lib.writeLastFirebasePurgeAt($app, nowMs);
+    return e.json(200, {
+      ok: true,
+      configuredOnVps: true,
+      mode: "inactive_only",
+      purgedSlugs: Object.keys(purgedSlugsMap),
+      keptSlugs: Object.keys(keepSlugsMap),
+      removedPathsCount: patchCount,
+      keptBranches: ["system_admins"],
+      purgedAt: nowMs
+    });
   },
   $apis.requireAuth()
 );
@@ -841,4 +1214,38 @@ if (typeof onRecordCreate === "function") {
 }
 if (typeof onRecordUpdate === "function") {
   onRecordUpdate(syncTournamentHideLaterDaysHook, "tournaments");
+}
+
+if (typeof onRecordAfterCreateSuccess === "function") {
+  onRecordAfterCreateSuccess((e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const app = (e && e.app) || $app;
+    const rec = e && e.record;
+    if (!app || !rec) return e.next();
+    try {
+      const slug = String(rec.getString("slug") || "").trim();
+      if (!slug) return e.next();
+      const maxKeep = Number(lib.MAX_BACKUPS_PER_TOURNAMENT) || 30;
+      const rows = app.findRecordsByFilter(
+        "tournament_backups",
+        "slug = {:slug}",
+        "-createdAt",
+        200,
+        0,
+        { slug: slug }
+      );
+      if (rows && rows.length > maxKeep) {
+        for (let i = maxKeep; i < rows.length; i++) {
+          if (rows[i].id !== rec.id) {
+            app.delete(rows[i]);
+          }
+        }
+      }
+    } catch (err) {
+      try {
+        app.logger().warn("tournament_backups pruning failed", "error", String(err));
+      } catch (_) {}
+    }
+    return e.next();
+  }, "tournament_backups");
 }

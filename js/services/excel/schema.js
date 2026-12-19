@@ -5,6 +5,7 @@
 import { MatchPlayEngine } from "../../engines/match-play-engine.js";
 
 export const SHEETJS_CDN_URL = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
+export const SHEETJS_CDN_INTEGRITY = "sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT";
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_UPLOAD_ROWS = 2000;
 
@@ -23,6 +24,8 @@ export function ensureSheetJsLoaded() {
     }
     const script = document.createElement("script");
     script.src = SHEETJS_CDN_URL;
+    script.integrity = SHEETJS_CDN_INTEGRITY;
+    script.crossOrigin = "anonymous";
     script.async = true;
     const timer = setTimeout(() => {
       _sheetJsLoadPromise = null;

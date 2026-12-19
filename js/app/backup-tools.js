@@ -68,6 +68,12 @@ export const backupToolsMixin = {
 
   closeEngineModal() {
     this.state.engineModalOpen = false;
+    if (this.state.firebasePurgeState) {
+      // Giữ nguyên cờ inFlight/loadingInspect nếu request mạng đang chạy để chặn double-submit khi mở lại modal
+      this.state.firebasePurgeState.open = false;
+      this.state.firebasePurgeState.confirmText = "";
+      this.state.firebasePurgeState.error = "";
+    }
     document.getElementById("modal-engine-switch")?.classList.add("hidden");
     if (!this.state.openScorecardId && !this.state.opsDashboardOpen && !this.state.auditModalOpen && !this.state.officialExportModalOpen && !this.state.htmlExportModalOpen && !this.state.preflightModalOpen) {
       document.body.style.overflow = "";
@@ -1130,7 +1136,10 @@ export const backupToolsMixin = {
     this.captureSnapshot(`Tự lưu trước khi chuyển DB sang ${targetEngine.toUpperCase()}`, true);
     try {
       const res = await DataService.switchDatabaseEngine(targetEngine, "global");
-      getAdminUI()?.renderEngineControlUI(this);
+      if (this.state.firebasePurgeState) {
+        this.state.firebasePurgeState.confirmText = "";
+      }
+      getAdminUI()?.renderEngineControlUI(this, { force: true });
       const ck = res?.switchRecord?.postSwitchChecksum ? ` (#${res.switchRecord.postSwitchChecksum})` : "";
       this.showToast(`✅ Đã đồng bộ, kiểm chứng & chuyển toàn hệ thống sang ${targetName}${ck}!`);
     } catch (err) {
@@ -1150,7 +1159,10 @@ export const backupToolsMixin = {
     this.state.lastEngineErrorDetail = "";
     try {
       await DataService.switchDatabaseEngine(targetEngine, "device");
-      getAdminUI()?.renderEngineControlUI(this);
+      if (this.state.firebasePurgeState) {
+        this.state.firebasePurgeState.confirmText = "";
+      }
+      getAdminUI()?.renderEngineControlUI(this, { force: true });
       this.showToast(`📱 Đã chuyển thử riêng máy này sang ${targetEngine.toUpperCase()}!`);
     } catch (err) {
       this.state.lastEngineErrorDetail = String(err?.message || "Lỗi kết nối");
@@ -1162,6 +1174,166 @@ export const backupToolsMixin = {
     DataService.clearDeviceEngineOverride();
     getAdminUI()?.renderEngineControlUI(this);
     this.showToast("Đã bỏ ghim riêng máy này!");
+  },
+
+  _isFirebasePurgeSystemAdmin() {
+    return Boolean(
+      DataService.authStatus?.isSystemAdmin || DataService.getPocketBaseAuthSummary?.()?.isSystemAdmin
+    );
+  },
+
+  _ensureFirebasePurgeState() {
+    if (!this.state.firebasePurgeState || typeof this.state.firebasePurgeState !== "object") {
+      this.state.firebasePurgeState = {
+        open: false,
+        mode: "inactive_only",
+        confirmText: "",
+        loadingInspect: false,
+        inFlight: false,
+        opGen: 0,
+        inspectReport: null,
+        lastResult: null,
+        error: ""
+      };
+    }
+    return this.state.firebasePurgeState;
+  },
+
+  onFirebasePurgeDetailsToggle(isOpen) {
+    if (!this._isFirebasePurgeSystemAdmin()) return;
+    const st = this._ensureFirebasePurgeState();
+    st.open = Boolean(isOpen);
+  },
+
+  async inspectFirebasePurgeTargets() {
+    const st = this._ensureFirebasePurgeState();
+    if (st.loadingInspect || st.inFlight) return;
+    const myGen = (st.opGen = (Number(st.opGen) || 0) + 1);
+    st.open = true;
+    st.loadingInspect = true;
+    st.error = "";
+    getAdminUI()?.renderEngineControlUI(this, { force: true });
+    try {
+      const report = await DataService.inspectFirebaseRtdbData();
+      if (this.state.firebasePurgeState !== st || st.opGen !== myGen) return;
+      st.inspectReport = report;
+      if (this.state.engineModalOpen) {
+        const total = Array.isArray(report?.rtdbSlugs) ? report.rtdbSlugs.length : 0;
+        const inactive = Array.isArray(report?.inactiveOrOrphanSlugs)
+          ? report.inactiveOrOrphanSlugs.length
+          : 0;
+        this.showToast(`🔍 Đã quét Firebase RTDB: ${total} giải (${inactive} giải cũ/mồ côi).`);
+      }
+    } catch (err) {
+      if (this.state.firebasePurgeState !== st || st.opGen !== myGen) return;
+      const msg = String(err?.userMessage || err?.message || "Không quét được dữ liệu Firebase RTDB.");
+      st.error = msg;
+      if (this.state.engineModalOpen) {
+        this.showToast(`⚠️ ${msg}`);
+      }
+    } finally {
+      if (this.state.firebasePurgeState === st && st.opGen === myGen) {
+        st.loadingInspect = false;
+        if (this.state.engineModalOpen) {
+          getAdminUI()?.renderEngineControlUI(this, { force: true });
+        }
+      }
+    }
+  },
+
+  setFirebasePurgeMode(mode) {
+    if (!this._isFirebasePurgeSystemAdmin()) return;
+    const st = this._ensureFirebasePurgeState();
+    st.open = true;
+    st.mode = mode === "all" ? "all" : "inactive_only";
+    st.error = "";
+    getAdminUI()?.renderEngineControlUI(this, { force: true });
+  },
+
+  onFirebasePurgeConfirmInput(value) {
+    if (!this._isFirebasePurgeSystemAdmin()) return;
+    const st = this._ensureFirebasePurgeState();
+    st.open = true;
+    st.confirmText = String(value || "");
+    const btn = document.getElementById("btn-execute-firebase-purge");
+    if (!btn) return;
+    const lockedByEngine = Boolean(
+      DataService.engine === "rtdb" || DataService.failoverState?.active
+    );
+    const enabled =
+      !lockedByEngine &&
+      !st.inFlight &&
+      st.confirmText.trim().toUpperCase() === "XOA FIREBASE";
+    btn.disabled = !enabled;
+    btn.className = enabled
+      ? "w-full py-2.5 px-3 rounded-xl text-xs font-black transition bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer"
+      : "w-full py-2.5 px-3 rounded-xl text-xs font-black transition bg-slate-200 text-slate-500 cursor-not-allowed";
+  },
+
+  async executeFirebasePurge() {
+    const st = this._ensureFirebasePurgeState();
+    if (st.inFlight) return;
+    st.open = true;
+    st.error = "";
+    const confirmToken = String(st.confirmText || "").trim().toUpperCase();
+    if (confirmToken !== "XOA FIREBASE") {
+      st.error = "Vui lòng nhập chính xác cụm từ xác nhận: XOA FIREBASE.";
+      getAdminUI()?.renderEngineControlUI(this, { force: true });
+      this.showToast("⚠️ Vui lòng nhập chính xác XOA FIREBASE.");
+      return;
+    }
+
+    const myGen = (st.opGen = (Number(st.opGen) || 0) + 1);
+    st.inFlight = true;
+    st.lastResult = null;
+    getAdminUI()?.renderEngineControlUI(this, { force: true });
+    let purgedOk = false;
+    try {
+      const res = await DataService.purgeFirebaseRtdbData({
+        mode: st.mode,
+        confirmToken
+      });
+      if (this.state.firebasePurgeState !== st || st.opGen !== myGen) return;
+      st.confirmText = "";
+      st.lastResult = res;
+      st.inFlight = false;
+      purgedOk = true;
+      if (this.state.engineModalOpen) {
+        getAdminUI()?.renderEngineControlUI(this, { force: true });
+        this.showToast(
+          res?.mode === "all"
+            ? "✅ Đã xóa trắng 100% dữ liệu giải đấu trên Firebase RTDB!"
+            : "✅ Đã dọn sạch các giải cũ trên Firebase RTDB!"
+        );
+      }
+    } catch (err) {
+      if (this.state.firebasePurgeState !== st || st.opGen !== myGen) return;
+      const msg = String(err?.userMessage || err?.message || "Xóa dữ liệu Firebase RTDB thất bại.");
+      st.error = msg;
+      st.inFlight = false;
+      if (this.state.engineModalOpen) {
+        this.showToast(`⚠️ ${msg}`);
+        getAdminUI()?.renderEngineControlUI(this, { force: true });
+      }
+      return;
+    }
+
+    if (purgedOk && this.state.firebasePurgeState === st && st.opGen === myGen && this.state.engineModalOpen) {
+      st.loadingInspect = true;
+      getAdminUI()?.renderEngineControlUI(this, { force: true });
+      try {
+        const nextReport = await DataService.inspectFirebaseRtdbData();
+        if (this.state.firebasePurgeState === st && st.opGen === myGen) {
+          st.inspectReport = nextReport;
+        }
+      } catch (_) {}
+      if (this.state.firebasePurgeState === st && st.opGen === myGen) {
+        st.loadingInspect = false;
+        if (this.state.engineModalOpen) {
+          getAdminUI()?.renderEngineControlUI(this, { force: true });
+        }
+      }
+    }
   },
 
   async loginPocketBaseAdminUI() {
@@ -1213,9 +1385,13 @@ export const backupToolsMixin = {
     this.state.lastEngineErrorDetail = "";
     try {
       const res = await DataService.syncToStandbyDatabase(this.state.tournament);
-      getAdminUI()?.renderEngineControlUI(this);
+      getAdminUI()?.renderEngineControlUI(this, { force: true });
       const statusSuffix = res?.parity?.inSync ? ` • Khớp 100% (#${res.parity.sourceDigest.checksum})` : "";
-      this.showToast(`🔄 Đã sao chép dự phòng sang ${res.targetEngine.toUpperCase()}${statusSuffix}!`);
+      if (res?.pauseClearError) {
+        this.showToast(`⚠️ Đã chép dự phòng sang ${res.targetEngine.toUpperCase()}${statusSuffix}, nhưng chưa mở lại cron 5 phút: ${res.pauseClearError}`);
+      } else {
+        this.showToast(`🔄 Đã sao chép dự phòng sang ${res.targetEngine.toUpperCase()}${statusSuffix}!`);
+      }
     } catch (err) {
       this.state.lastEngineErrorDetail = String(err?.message || "Lỗi đồng bộ");
       getAdminUI()?.renderEngineControlUI(this);
@@ -1300,26 +1476,28 @@ export const backupToolsMixin = {
 
   async copyRtdbRules() {
     const rtdbPath = String(window.FIREBASE_TOURNAMENT_PATH || "dragon_livescore_tournament").trim();
-    const isAdminExpr =
-      `auth != null && (root.child('${rtdbPath}/system_admins/' + auth.uid).exists() || ` +
+    const isAdminOrClause =
+      `root.child('${rtdbPath}/system_admins/' + auth.uid).exists() || ` +
       `(root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/role').val() === 'admin' && ` +
       `root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').isString() && ` +
-      `root.child('${rtdbPath}/pin_claims/' + $slug + '/' + root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').val() + '/role').val() === 'admin'))`;
+      `root.child('${rtdbPath}/pin_claims/' + $slug + '/' + root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').val() + '/role').val() === 'admin')`;
+    const isAdminExpr = `auth != null && (${isAdminOrClause})`;
 
-    const buildCaddieAuth = (entityType, idVar) =>
-      `auth != null && root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/role').val() === 'caddie' && ` +
+    const buildCaddieScope = (entityType, idVar) =>
+      `root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/role').val() === 'caddie' && ` +
       `root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/entityType').val() === '${entityType}' && ` +
       `root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/entityId').val() === ${idVar} && ` +
       `root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').isString() && ` +
       `root.child('${rtdbPath}/pin_claims/' + $slug + '/' + root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').val() + '/entityId').val() === ${idVar}`;
+
+    const buildCaddieAuth = (entityType, idVar) => `auth != null && ${buildCaddieScope(entityType, idVar)}`;
 
     const statusNotLockedExpr =
       `root.child('${rtdbPath}/tournaments/' + $slug + '/settings/resultStatus').val() !== 'OFFICIAL' && ` +
       `root.child('${rtdbPath}/tournaments/' + $slug + '/settings/resultStatus').val() !== 'ARCHIVED' && ` +
       `root.child('${rtdbPath}/tournaments/' + $slug + '/settings/resultStatus').val() !== 'DRAFT'`;
 
-    const entityOpenExpr =
-      `${statusNotLockedExpr} && ` +
+    const entityTimeOpenExpr =
       `data.parent().child('locked').val() !== true && (` +
       `data.parent().child('adminUnlockedOverride').val() === true || (` +
       `root.child('${rtdbPath}/tournaments/' + $slug + '/settings/scoringLocked').val() !== true && (` +
@@ -1327,8 +1505,13 @@ export const backupToolsMixin = {
       `root.child('${rtdbPath}/tournaments/' + $slug + '/settings/autoLockEnabled').val() === false || ` +
       `now <= data.parent().child('finishedAt').val() + ((root.child('${rtdbPath}/tournaments/' + $slug + '/settings/autoLockDelaySeconds').isNumber() ? root.child('${rtdbPath}/tournaments/' + $slug + '/settings/autoLockDelaySeconds').val() : 60) * 1000) + 5000)))`;
 
+    const buildCaddieWriteOpen = (entityType, idVar) =>
+      `auth != null && ${statusNotLockedExpr} && ${buildCaddieScope(entityType, idVar)} && ${entityTimeOpenExpr}`;
+
     const flAuth = buildCaddieAuth("flight", "$flightId");
     const mchAuth = buildCaddieAuth("match", "$matchId");
+    const flOpen = buildCaddieWriteOpen("flight", "$flightId");
+    const mchOpen = buildCaddieWriteOpen("match", "$matchId");
 
     const rulesObj = {
       rules: {
@@ -1354,11 +1537,17 @@ export const backupToolsMixin = {
             "$slug": {
               ".read": isAdminExpr,
               "$sessionId": {
-                ".write": "auth != null && (!newData.exists() || newData.child('uid').val() === auth.uid)"
+                ".write": `auth != null && (newData.exists() ? (newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid)) : (data.child('uid').val() === auth.uid || root.child('${rtdbPath}/system_admins/' + auth.uid).exists()))`
               }
             }
           },
           private_pins: {
+            "$slug": {
+              ".read": isAdminExpr,
+              ".write": isAdminExpr
+            }
+          },
+          private_matches: {
             "$slug": {
               ".read": isAdminExpr,
               ".write": isAdminExpr
@@ -1399,7 +1588,9 @@ export const backupToolsMixin = {
                 ".write":
                   `auth != null && !data.exists() && newData.exists() && ` +
                   `newData.child('eventId').isString() && newData.child('actorUid').val() === auth.uid && ` +
-                  `(${isAdminExpr} || (root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/role').val() === 'caddie' && newData.child('role').val() === 'caddie'))`
+                  `(${isAdminOrClause} || (root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/role').val() === 'caddie' && root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').isString() && root.child('${rtdbPath}/pin_claims/' + $slug + '/' + root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/pinHash').val() + '/entityId').val() === root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/entityId').val() && newData.child('role').val() === 'caddie' && newData.child('entityType').val() === root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/entityType').val() && newData.child('entityId').val() === root.child('${rtdbPath}/caddie_sessions/' + $slug + '/' + auth.uid + '/entityId').val()))`,
+                ".validate":
+                  "newData.child('eventId').isString() && newData.child('eventId').val().length <= 120 && (!newData.child('reason').exists() || (newData.child('reason').isString() && newData.child('reason').val().length <= 500))"
               }
             }
           },
@@ -1410,10 +1601,22 @@ export const backupToolsMixin = {
               ".write": isAdminExpr,
               flights: {
                 "$flightId": {
-                  scores: { ".write": `${flAuth} && ${entityOpenExpr}` },
-                  startHole: { ".write": `${flAuth} && ${entityOpenExpr}` },
-                  startHoleExplicit: { ".write": `${flAuth} && ${entityOpenExpr}` },
-                  finishedAt: { ".write": `${flAuth} && ${entityOpenExpr}` },
+                  scores: {
+                    ".write": flOpen,
+                    "$playerId": {
+                      "$holeKey": {
+                        ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 25 && newData.val() % 1 === 0 && $holeKey.matches(/^([1-9]|1[0-9]|2[0-7])$/)"
+                      }
+                    }
+                  },
+                  startHole: {
+                    ".write": flOpen,
+                    ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 27 && newData.val() % 1 === 0"
+                  },
+                  startHoleExplicit: { ".write": flOpen },
+                  finishedAt: {
+                    ".write": `${flOpen} && (!newData.exists() || (!data.exists() && newData.isNumber() && newData.val() <= now + 15000 && newData.val() >= now - 60000))`
+                  },
                   locked: { ".write": `${flAuth} && newData.val() === true` },
                   adminUnlockedOverride: { ".write": `${flAuth} && newData.val() === false` },
                   updatedAt: { ".write": flAuth }
@@ -1421,10 +1624,20 @@ export const backupToolsMixin = {
               },
               matches: {
                 "$matchId": {
-                  holes: { ".write": `${mchAuth} && ${entityOpenExpr}` },
-                  startHole: { ".write": `${mchAuth} && ${entityOpenExpr}` },
-                  startHoleExplicit: { ".write": `${mchAuth} && ${entityOpenExpr}` },
-                  finishedAt: { ".write": `${mchAuth} && ${entityOpenExpr}` },
+                  holes: {
+                    ".write": mchOpen,
+                    "$holeKey": {
+                      ".validate": "$holeKey.matches(/^([1-9]|1[0-9]|2[0-7])$/) && newData.isString() && (newData.val() === 'TIGER' || newData.val() === 'LION' || newData.val() === 'TIED' || newData.val() === 'A' || newData.val() === 'B' || newData.val() === 'H' || newData.val() === 'AS')"
+                    }
+                  },
+                  startHole: {
+                    ".write": mchOpen,
+                    ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 27 && newData.val() % 1 === 0"
+                  },
+                  startHoleExplicit: { ".write": mchOpen },
+                  finishedAt: {
+                    ".write": `${mchOpen} && (!newData.exists() || (!data.exists() && newData.isNumber() && newData.val() <= now + 15000 && newData.val() >= now - 60000))`
+                  },
                   locked: { ".write": `${mchAuth} && newData.val() === true` },
                   adminUnlockedOverride: { ".write": `${mchAuth} && newData.val() === false` },
                   updatedAt: { ".write": mchAuth }

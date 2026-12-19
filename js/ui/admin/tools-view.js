@@ -622,7 +622,7 @@ export const adminToolsMixin = {
     pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span><span>${escapeHtml(labelText)}</span>`;
   },
 
-  renderEngineControlUI(app) {
+  renderEngineControlUI(app, options = {}) {
     this.renderPresenceBadge(app);
     const modalBody = document.getElementById("modal-engine-body");
     const quickBtn = document.getElementById("btn-admin-quick-engine");
@@ -640,6 +640,17 @@ export const adminToolsMixin = {
     }
 
     if (!modalBody) return;
+
+    // Không ghi đè DOM khi người dùng đang gõ ô xác nhận XOA FIREBASE / thông tin đăng nhập PB từ tick nền
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (
+      !options.force &&
+      activeEl &&
+      modalBody.contains(activeEl) &&
+      ["input-firebase-purge-confirm", "pb-admin-email", "pb-admin-password"].includes(activeEl.id)
+    ) {
+      return;
+    }
 
     const oppositeEngine = isRtdb ? "pocketbase" : "rtdb";
     const oppositeLabel = isRtdb ? "PocketBase (VPS Chính)" : "Firebase Realtime DB (Dự Phòng)";
@@ -757,17 +768,22 @@ export const adminToolsMixin = {
     const standby = report?.standby;
     const standbyBadgeHtml =
       DataService.mode === "firebase" && standby
-        ? standby.readinessStatus === "READY_INSTANT"
-          ? `<div class="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-emerald-950">
-              <span>🟢 <strong>Dự phòng (${escapeHtml(standby.targetEngine.toUpperCase())}):</strong> Sẵn sàng chuyển tức thì • #${escapeHtml(standby.targetChecksum || standby.sourceChecksum)}</span>
-              <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black shrink-0">Khớp 100%</span>
+        ? standby.error === "STANDBY_PURGED" && standby.targetEngine === "rtdb"
+          ? `<div class="rounded-xl bg-slate-100 border border-slate-300 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-900">
+              <span>🧹 <strong>Dự phòng (${escapeHtml(standby.targetEngine.toUpperCase())}):</strong> Firebase đang trống (đã dọn sạch dữ liệu) — bấm &quot;Chép dự phòng&quot; khi cần</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-600 text-white text-[10px] font-black shrink-0">Đã dọn sạch</span>
             </div>`
-          : standby.readinessStatus === "STANDBY_UNAVAILABLE"
-            ? `<div class="rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-[11px] text-slate-700 font-semibold">⚠️ Engine dự phòng chưa sẵn sàng trong cấu hình.</div>`
-            : `<div class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-amber-950">
-                <span>🟡 <strong>Dự phòng (${escapeHtml(standby.targetEngine.toUpperCase())}):</strong> ${standby.scoreLag > 0 ? `Lệch ~${standby.scoreLag} thao tác mới` : "Chưa kiểm chứng đồng bộ mới nhất"}</span>
-                <span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black shrink-0">Nên chép bù</span>
+          : standby.readinessStatus === "READY_INSTANT"
+            ? `<div class="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-emerald-950">
+                <span>🟢 <strong>Dự phòng (${escapeHtml(standby.targetEngine.toUpperCase())}):</strong> Sẵn sàng chuyển tức thì • #${escapeHtml(standby.targetChecksum || standby.sourceChecksum)}</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black shrink-0">Khớp 100%</span>
               </div>`
+            : standby.readinessStatus === "STANDBY_UNAVAILABLE"
+              ? `<div class="rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-[11px] text-slate-700 font-semibold">⚠️ Engine dự phòng chưa sẵn sàng trong cấu hình.</div>`
+              : `<div class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-amber-950">
+                  <span>🟡 <strong>Dự phòng (${escapeHtml(standby.targetEngine.toUpperCase())}):</strong> ${standby.scoreLag > 0 ? `Lệch ~${standby.scoreLag} thao tác mới` : "Chưa kiểm chứng đồng bộ mới nhất"}</span>
+                  <span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black shrink-0">Nên chép bù</span>
+                </div>`
         : "";
 
     const mirrorMatrixRowsHtml = Array.isArray(report?.mirrorMatrix)
@@ -855,6 +871,147 @@ export const adminToolsMixin = {
           }
         </div>`
       : "";
+
+    const purgeDetailsEl = document.getElementById("admin-firebase-purge-details");
+    const wasPurgeDetailsOpen =
+      typeof app?.state?.firebasePurgeState?.open === "boolean"
+        ? app.state.firebasePurgeState.open
+        : Boolean(purgeDetailsEl?.open);
+    const isSystemAdmin = Boolean(DataService.authStatus?.isSystemAdmin || pbAuth.isSystemAdmin);
+    const purgeState = app?.state?.firebasePurgeState || {
+      open: false,
+      mode: "inactive_only",
+      confirmText: "",
+      loadingInspect: false,
+      inFlight: false,
+      inspectReport: null,
+      lastResult: null,
+      error: ""
+    };
+    const purgeMode = purgeState.mode === "all" ? "all" : "inactive_only";
+    const purgeLockedByEngine = Boolean(isRtdb || fm.active);
+    const purgeConfirmNormalized = String(purgeState.confirmText || "").trim().toUpperCase();
+    const canExecutePurge = Boolean(
+      !purgeLockedByEngine && !purgeState.inFlight && purgeConfirmNormalized === "XOA FIREBASE"
+    );
+
+    const inspectReport = purgeState.inspectReport;
+    const inspectBoxHtml = purgeState.loadingInspect
+      ? `<div class="rounded-lg bg-white border border-slate-200 p-2.5 text-[11px] text-slate-600 font-semibold">⏳ Đang quét nhanh các nhánh dữ liệu trên Firebase RTDB...</div>`
+      : inspectReport
+        ? `<div class="rounded-lg bg-white border border-slate-200 p-2.5 space-y-1.5 text-[11px] text-slate-800">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="font-extrabold">Kết quả quét (${inspectReport.configuredOnVps ? "VPS RTDB_SECRET" : "Fallback Client SDK"}):</span>
+              <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">${escapeHtml(String((inspectReport.rtdbSlugs || []).length))} giải trên Firebase</span>
+            </div>
+            <div>• <strong>Giải LIVE / PROVISIONAL (giữ ở Chế độ 1):</strong> ${
+              (inspectReport.activeLiveSlugs || []).length > 0
+                ? escapeHtml(inspectReport.activeLiveSlugs.join(", "))
+                : "Không có"
+            }</div>
+            <div>• <strong>Giải cũ / kết thúc / nháp / mồ côi:</strong> ${
+              (inspectReport.inactiveOrOrphanSlugs || []).length > 0
+                ? escapeHtml(inspectReport.inactiveOrOrphanSlugs.join(", "))
+                : "Không có"
+            }</div>
+            <div>• <strong>Các nhánh đang có dữ liệu:</strong> ${
+              (inspectReport.activeBranches || []).length > 0
+                ? escapeHtml(inspectReport.activeBranches.join(", "))
+                : "Trống (chỉ còn system_admins được bảo vệ)"
+            }</div>
+            ${
+              Array.isArray(inspectReport.pausedLiveSlugs) && inspectReport.pausedLiveSlugs.length > 0
+                ? `<div class="text-amber-800">• <strong>Đang tạm dừng mirror sau xóa trắng:</strong> ${escapeHtml(inspectReport.pausedLiveSlugs.join(", "))}</div>`
+                : ""
+            }
+            ${
+              inspectReport.note
+                ? `<div class="text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 text-[10.5px]">⚠️ ${escapeHtml(String(inspectReport.note))}</div>`
+                : ""
+            }
+          </div>`
+        : "";
+
+    const purgeResultHtml = purgeState.error
+      ? `<div class="rounded-lg bg-rose-100 border border-rose-300 px-2.5 py-2 text-[11px] text-rose-950 font-semibold">⚠️ ${escapeHtml(String(purgeState.error))}</div>`
+      : purgeState.lastResult
+        ? `<div class="rounded-lg bg-emerald-50 border border-emerald-300 px-2.5 py-2 text-[11px] text-emerald-950 space-y-1">
+            <div class="font-extrabold">✅ Đã dọn dữ liệu Firebase RTDB thành công (${purgeState.lastResult.mode === "all" ? "Xóa trắng 100%" : "Chỉ xóa giải cũ"}).</div>
+            <div>Nguồn thực thi: <strong>${purgeState.lastResult.source === "vps" ? "VPS (RTDB_SECRET)" : "Client SDK Fallback"}</strong> • Giữ nguyên: <code>system_admins</code></div>
+            ${
+              Array.isArray(purgeState.lastResult.purgedSlugs) && purgeState.lastResult.purgedSlugs.length > 0
+                ? `<div>Đã xóa giải: ${escapeHtml(purgeState.lastResult.purgedSlugs.join(", "))}</div>`
+                : ""
+            }
+            ${
+              Array.isArray(purgeState.lastResult.skippedServerOnlyBranches) &&
+              purgeState.lastResult.skippedServerOnlyBranches.length > 0
+                ? `<div class="text-amber-900">Lưu ý: Chưa xóa được nhánh chỉ dành cho VPS (${escapeHtml(purgeState.lastResult.skippedServerOnlyBranches.join(", "))}). Vui lòng cấu hình <code>RTDB_SECRET</code> trên VPS để xóa triệt để.</div>`
+                : ""
+            }
+          </div>`
+        : "";
+
+    const firebasePurgeDetailsHtml =
+      DataService.mode === "firebase" && isSystemAdmin
+        ? `<details id="admin-firebase-purge-details" ${wasPurgeDetailsOpen ? "open" : ""} ontoggle="App.onFirebasePurgeDetailsToggle(this.open)" class="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
+            <summary class="cursor-pointer select-none text-xs font-black text-rose-900 flex items-center justify-between gap-2">
+              <span>🛡️ Quyền riêng tư &amp; Dọn sạch dữ liệu Firebase RTDB (Nâng cao)</span>
+              <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold shrink-0">System Admin</span>
+            </summary>
+            <div class="mt-3 space-y-2.5 text-xs">
+              ${
+                purgeLockedByEngine
+                  ? `<div class="rounded-lg bg-rose-100 border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-950">
+                      🔒 Đang vận hành trực tiếp trên Firebase RTDB — Đã khóa chức năng xóa để bảo vệ giải đấu. Vui lòng chuyển hệ thống về PocketBase (VPS) trước.
+                    </div>`
+                  : `<div class="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-950">
+                      Dữ liệu gốc trên VPS PocketBase tại Việt Nam và quyền đăng nhập <code>system_admins</code> luôn được giữ nguyên 100%.
+                    </div>`
+              }
+
+              <div class="space-y-1.5">
+                <button id="btn-inspect-firebase-purge" type="button" onclick="App.inspectFirebasePurgeTargets()" ${purgeState.loadingInspect || purgeState.inFlight ? "disabled" : ""} class="w-full py-2 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-[11px] font-extrabold transition disabled:opacity-50 disabled:cursor-not-allowed">
+                  ${purgeState.loadingInspect ? "⏳ Đang quét Firebase RTDB..." : "🔍 Quét dữ liệu đang lưu trên Firebase"}
+                </button>
+                ${inspectBoxHtml}
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-2 cursor-pointer">
+                  <input type="radio" name="firebase-purge-mode" value="inactive_only" ${purgeMode === "inactive_only" ? "checked" : ""} ${purgeLockedByEngine || purgeState.inFlight ? "disabled" : ""} onchange="App.setFirebasePurgeMode('inactive_only')" class="mt-0.5 accent-rose-600" />
+                  <span class="text-[11px] leading-snug text-slate-800">
+                    <strong>Chỉ xóa giải cũ / đã kết thúc</strong><br />
+                    <span class="text-slate-600">Giữ nguyên dự phòng nóng cho giải đang <code>LIVE</code> / <code>PROVISIONAL</code>.</span>
+                  </span>
+                </label>
+                <label class="flex items-start gap-2 rounded-lg border border-rose-200 bg-white p-2 cursor-pointer">
+                  <input type="radio" name="firebase-purge-mode" value="all" ${purgeMode === "all" ? "checked" : ""} ${purgeLockedByEngine || purgeState.inFlight ? "disabled" : ""} onchange="App.setFirebasePurgeMode('all')" class="mt-0.5 accent-rose-700" />
+                  <span class="text-[11px] leading-snug text-rose-950">
+                    <strong>Xóa TRẮNG 100% mọi giải đấu trên Firebase</strong><br />
+                    <span class="text-rose-800">Làm sạch hoàn toàn Firebase (tạm dừng mirror giải hiện tại cho đến khi bấm &quot;🔄 Chép dự phòng sang RTDB&quot;).</span>
+                  </span>
+                </label>
+              </div>
+
+              <div class="space-y-1.5">
+                <label for="input-firebase-purge-confirm" class="block text-[11px] font-bold text-slate-700">
+                  Nhập chính xác <code>XOA FIREBASE</code> để mở khóa nút xóa:
+                </label>
+                <input id="input-firebase-purge-confirm" type="text" autocomplete="off" placeholder="XOA FIREBASE" value="${escapeHtml(String(purgeState.confirmText || ""))}" ${purgeLockedByEngine || purgeState.inFlight ? "disabled" : ""} oninput="App.onFirebasePurgeConfirmInput(this.value)" class="w-full px-3 py-2 rounded-lg border border-rose-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-400 disabled:bg-slate-100 disabled:text-slate-400" />
+                <button id="btn-execute-firebase-purge" type="button" onclick="App.executeFirebasePurge()" ${canExecutePurge ? "" : "disabled"} class="w-full py-2.5 px-3 rounded-xl text-xs font-black transition ${
+                  canExecutePurge
+                    ? "bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer"
+                    : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                }">
+                  ${purgeState.inFlight ? "⏳ Đang thực thi xóa dữ liệu Firebase..." : "🗑️ Thực thi xóa dữ liệu Firebase RTDB"}
+                </button>
+              </div>
+
+              ${purgeResultHtml}
+            </div>
+          </details>`
+        : "";
 
     const html = `
       <div class="space-y-3.5">
@@ -945,6 +1102,7 @@ export const adminToolsMixin = {
             }
           </div>
         </div>
+        ${firebasePurgeDetailsHtml}
       </div>
     `;
 

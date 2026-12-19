@@ -65,7 +65,7 @@ migrate(
       listRule: `isPublicOnPortal = true || ${IS_SYSTEM_ADMIN}`,
       viewRule: "",
       createRule: IS_SYSTEM_ADMIN,
-      updateRule: IS_TOURNAMENT_ADMIN,
+      updateRule: IS_SYSTEM_ADMIN,
       deleteRule: IS_SYSTEM_ADMIN,
       fields: [
         { name: "slug", type: "text", required: true, min: 1, max: 120 },
@@ -268,7 +268,7 @@ migrate(
       listRule: IS_TOURNAMENT_ADMIN_CHILD,
       viewRule: IS_TOURNAMENT_ADMIN_CHILD,
       createRule:
-        '@request.auth.id != "" && actorUid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
+        '@request.auth.id != "" && actorUid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role && (@request.auth.role = "admin" || (entityType = @request.auth.entityType && entityId = @request.auth.entityId))))',
       updateRule: null,
       deleteRule: null,
       fields: [
@@ -289,7 +289,7 @@ migrate(
         { name: "entityType", type: "text", max: 40 },
         { name: "entityId", type: "text", max: 80 },
         { name: "clientTimestamp", type: "number" },
-        { name: "payload", type: "json", maxSize: 524288 }
+        { name: "payload", type: "json", maxSize: 32768 }
       ],
       indexes: [
         "CREATE UNIQUE INDEX idx_dgl_audit_slug_event ON audit_logs (slug, eventId)",
@@ -336,9 +336,9 @@ migrate(
       listRule: IS_TOURNAMENT_ADMIN_CHILD,
       viewRule: IS_TOURNAMENT_ADMIN_CHILD,
       createRule:
-        '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
+        '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role && (@request.auth.role = "admin" || ((entityType = "" || entityType = @request.auth.entityType) && (entityId = "" || entityId = @request.auth.entityId)))))',
       updateRule:
-        '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
+        '@request.auth.id != "" && uid = @request.auth.id && (@request.body.uid:isset = false || @request.body.uid = @request.auth.id) && tournament.slug = slug && (@request.body.slug:isset = false || @request.body.slug = slug) && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role && (@request.body.role:isset = false || @request.body.role = @request.auth.role) && (@request.auth.role = "admin" || ((@request.body.entityType:isset = false || @request.body.entityType = "" || @request.body.entityType = @request.auth.entityType) && (@request.body.entityId:isset = false || @request.body.entityId = "" || @request.body.entityId = @request.auth.entityId)))))',
       deleteRule: '@request.auth.id != "" && (uid = @request.auth.id || @request.auth.collectionName = "admins")',
       fields: [
         {
@@ -384,9 +384,32 @@ migrate(
         "CREATE INDEX idx_dgl_ops_applied ON applied_ops (appliedAt)"
       ]
     });
+
+    // 12. pin_login_attempts (chống brute-force mã PIN — chỉ server hook)
+    upsertCollection({
+      type: "base",
+      name: "pin_login_attempts",
+      listRule: null,
+      viewRule: null,
+      createRule: null,
+      updateRule: null,
+      deleteRule: null,
+      fields: [
+        { name: "scope_key", type: "text", required: true, min: 1, max: 160 },
+        { name: "slug", type: "text", max: 120 },
+        { name: "failCount", type: "number", onlyInt: true },
+        { name: "lastAttemptAt", type: "number" },
+        { name: "lockedUntil", type: "number" }
+      ],
+      indexes: [
+        "CREATE UNIQUE INDEX idx_dgl_pin_attempts_scope ON pin_login_attempts (scope_key)",
+        "CREATE INDEX idx_dgl_pin_attempts_last ON pin_login_attempts (lastAttemptAt)"
+      ]
+    });
   },
   (app) => {
     const names = [
+      "pin_login_attempts",
       "applied_ops",
       "presence",
       "tournament_backups",

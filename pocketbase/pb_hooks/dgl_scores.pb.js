@@ -68,34 +68,84 @@ routerAdd(
       }
 
       // Gộp nguyên tử từng golfer cho holeKey — giữ nguyên các hố & golfer khác
-      const scores = lib.readJsonField(flight, "scores", {});
+      const allowedPlayerIds = lib.buildAllowedFlightPlayerIds(flight);
+      const rawScores = lib.readJsonField(flight, "scores", {});
+      const scores = Object.create(null);
+      if (rawScores && typeof rawScores === "object") {
+        const existingPids = Object.keys(rawScores);
+        for (let i = 0; i < existingPids.length; i++) {
+          const ep = existingPids[i];
+          if (lib.isForbiddenObjectKey(ep)) continue;
+          const val = rawScores[ep];
+          if (val && typeof val === "object") {
+            scores[ep] = val;
+          }
+        }
+      }
       let clearedAnyHole = false;
+      let appliedCount = 0;
+      const skippedPlayerIds = [];
       const keys = Object.keys(patchMap);
+      if (keys.length > 16) {
+        throw lib.fail(400, "VALIDATION", "Danh sách điểm gửi lên vượt quá giới hạn cho phép.");
+      }
       for (let i = 0; i < keys.length; i++) {
         const pid = String(keys[i] || "").trim();
         if (!pid) continue;
+        if (lib.isForbiddenObjectKey(pid)) {
+          throw lib.fail(400, "VALIDATION", "Mã golfer không hợp lệ.");
+        }
         const rawVal = patchMap[pid];
+        if (!allowedPlayerIds[pid]) {
+          // Cho phép xóa điểm mồ côi nếu golfer đã rời nhóm; bỏ qua ID lạ khi patch chứa người hợp lệ (tránh kẹt offline-queue)
+          if (rawVal === null || rawVal === undefined || rawVal === "") {
+            clearedAnyHole = true;
+            if (Object.prototype.hasOwnProperty.call(scores, pid) && scores[pid] && typeof scores[pid] === "object") {
+              delete scores[pid][holeKey];
+              if (Object.keys(scores[pid]).length === 0) {
+                delete scores[pid];
+              }
+            }
+            appliedCount++;
+            continue;
+          }
+          skippedPlayerIds.push(pid);
+          continue;
+        }
         if (rawVal === null || rawVal === undefined || rawVal === "") {
           clearedAnyHole = true;
-          if (scores[pid] && typeof scores[pid] === "object") {
+          if (Object.prototype.hasOwnProperty.call(scores, pid) && scores[pid] && typeof scores[pid] === "object") {
             delete scores[pid][holeKey];
             if (Object.keys(scores[pid]).length === 0) {
               delete scores[pid];
             }
           }
+          appliedCount++;
         } else {
           const strokes = parseInt(String(rawVal), 10);
           if (isNaN(strokes) || strokes < 1 || strokes > 25) {
             throw lib.fail(400, "VALIDATION", `Số gậy không hợp lệ cho ${pid} tại hố ${holeKey}.`);
           }
-          if (!scores[pid] || typeof scores[pid] !== "object") {
+          if (!Object.prototype.hasOwnProperty.call(scores, pid) || !scores[pid] || typeof scores[pid] !== "object") {
             scores[pid] = {};
           }
           scores[pid][holeKey] = strokes;
+          appliedCount++;
         }
       }
 
-      flight.set("scores", scores);
+      if (appliedCount === 0 && skippedPlayerIds.length > 0) {
+        throw lib.fail(400, "VALIDATION", "Mã golfer không thuộc nhóm (Flight) này.");
+      }
+
+      const plainScores = {};
+      const outPids = Object.keys(scores);
+      for (let i = 0; i < outPids.length; i++) {
+        const op = outPids[i];
+        plainScores[op] = scores[op];
+      }
+
+      flight.set("scores", plainScores);
 
       if (body.autoStartHole !== null && body.autoStartHole !== undefined) {
         const autoHole = lib.clampHoleNumber(body.autoStartHole);
@@ -135,7 +185,8 @@ routerAdd(
         flightId: flightId,
         rev: nextRev,
         updatedAt: nowMs,
-        scores: scores,
+        scores: plainScores,
+        skippedPlayerIds: skippedPlayerIds.length > 0 ? skippedPlayerIds : undefined,
         startHole: flight.getInt("startHole"),
         finishedAt: finalFin > 0 ? finalFin : null
       };

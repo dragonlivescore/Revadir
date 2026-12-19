@@ -166,6 +166,7 @@ export const navigationMixin = {
     this._clearPeriodicBackupTimer?.();
     this._stopLeaderboardFreshnessTimer?.();
     this.closeScorecardModal?.({ skipHistoryBack: true });
+    this.closeEngineModal?.();
     this.closeOpsDashboard?.();
     this.closeAuditModal?.();
     this.closePreflightModal?.();
@@ -232,6 +233,7 @@ export const navigationMixin = {
     this.state.officialExportProgress = null;
     this.state.htmlExportOptions = null;
     this.state.lastDryRunParity = null;
+    this.state.firebasePurgeState = null;
     if (typeof document !== "undefined") {
       const strokeSearchEl = document.getElementById("stroke-search-input");
       if (strokeSearchEl) strokeSearchEl.value = "";

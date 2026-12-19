@@ -29,6 +29,11 @@ function extractRawIndexUpdatedAt(raw, normalizedList = []) {
   return Math.max(docUpdatedAt, maxItemAt);
 }
 
+function isMirrorEligiblePortalStatus(rawStatus) {
+  const s = String(rawStatus || "").trim().toUpperCase();
+  return !s || s === "LIVE" || s === "PROVISIONAL" || s === "ACTIVE";
+}
+
 /**
  * Chiếu 1 bản ghi giải đấu sang mục Portal Index gọn nhẹ (P1.8).
  * Luôn loại bỏ mọi trường nặng ngoài ý muốn (`flights`, `matches`, `auditLog`, `settings`, `bannerUrl` thô).
@@ -239,7 +244,11 @@ export const portalIndexMixin = {
     }
   },
 
-  _pickBestIndexReadResult(primaryRes, secondaryRes, { mergeWhenBothHaveData = false } = {}) {
+  _pickBestIndexReadResult(
+    primaryRes,
+    secondaryRes,
+    { mergeWhenBothHaveData = false, primaryAuthoritative = false } = {}
+  ) {
     const anyReadOk = Boolean(primaryRes?.ok || secondaryRes?.ok);
     const pExists = Boolean(primaryRes?.ok && primaryRes?.exists);
     const sExists = Boolean(secondaryRes?.ok && secondaryRes?.exists);
@@ -256,11 +265,16 @@ export const portalIndexMixin = {
       const pAt = Number(primaryRes.updatedAt) || 0;
       const sAt = Number(secondaryRes.updatedAt) || 0;
 
-      // Bảo vệ trường hợp RTDB chỉ lưu `{ initialized: true }` (bị lược bỏ mảng rỗng) trong khi engine còn lại (PocketBase) vẫn có dữ liệu mới hơn/bằng
-      if (pLen === 0 && sLen > 0 && sAt >= pAt) {
+      // Bảo vệ trường hợp RTDB trống (hoặc `{ initialized: true }` rỗng) có updatedAt mới hơn PocketBase
+      if (pLen === 0 && sLen > 0) {
         return { anyReadOk, foundDoc: true, list: secondaryRes.list, updatedAt: sAt, error: null };
       }
-      if (sLen === 0 && pLen > 0 && pAt >= sAt) {
+      if (sLen === 0 && pLen > 0) {
+        return { anyReadOk, foundDoc: true, list: primaryRes.list, updatedAt: pAt, error: null };
+      }
+
+      // Khi PocketBase đang là engine chính và đọc thành công có dữ liệu, luôn ưu tiên danh mục đầy đủ của VPS
+      if (primaryAuthoritative && pLen > 0) {
         return { anyReadOk, foundDoc: true, list: primaryRes.list, updatedAt: pAt, error: null };
       }
 
@@ -325,7 +339,8 @@ export const portalIndexMixin = {
     const primaryRes = preferPb ? pbRes : rtdbRes;
     const secondaryRes = preferPb ? rtdbRes : pbRes;
     const picked = this._pickBestIndexReadResult(primaryRes, secondaryRes, {
-      mergeWhenBothHaveData: mergeRemoteSources
+      mergeWhenBothHaveData: mergeRemoteSources,
+      primaryAuthoritative: preferPb && Boolean(primaryRes?.ok)
     });
 
     if (picked.foundDoc) {
@@ -597,7 +612,8 @@ export const portalIndexMixin = {
       }
 
       const picked = this._pickBestIndexReadResult(primaryRes, secondaryRes, {
-        mergeWhenBothHaveData: isAdminViewer
+        mergeWhenBothHaveData: isAdminViewer,
+        primaryAuthoritative: preferPb && Boolean(primaryRes?.ok)
       });
       anyReadOk = picked.anyReadOk;
       foundDoc = picked.foundDoc;
@@ -686,9 +702,28 @@ export const portalIndexMixin = {
     }
     if (this.mode === "firebase" && this.rtdb) {
       try {
-        await this.rtdb
-          .ref(`${this.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`)
-          .set(payload);
+        const indexRef = this.rtdb.ref(
+          `${this.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`
+        );
+        const onPocketBase =
+          this.getEffectiveEngine() === "pocketbase" && this.isPocketBaseConfigured();
+        if (onPocketBase) {
+          // Chỉ đồng bộ danh mục giải LIVE / PROVISIONAL và đang công khai lên RTDB khi chạy chính trên PocketBase
+          const rtdbItems = items.filter(
+            (it) => isMirrorEligiblePortalStatus(it?.status) && it?.isPublicOnPortal === true
+          );
+          if (rtdbItems.length === 0) {
+            await indexRef.remove();
+          } else {
+            await indexRef.set({
+              initialized: true,
+              items: rtdbItems,
+              updatedAt: payload.updatedAt
+            });
+          }
+        } else {
+          await indexRef.set(payload);
+        }
         this.stats.rtdbWrites++;
         this._bumpStats();
       } catch (err) {
@@ -994,7 +1029,8 @@ export const portalIndexMixin = {
     if (this.mode === "firebase" && this.isPocketBaseConfigured()) {
       try {
         const pbAdapter = await this._loadPocketBaseAdapter();
-        if (typeof pbAdapter.updateTournamentPortalMeta === "function") {
+        const pbAuth = typeof pbAdapter.getAuthState === "function" ? pbAdapter.getAuthState() : null;
+        if (pbAuth?.isSystemAdmin && typeof pbAdapter.updateTournamentPortalMeta === "function") {
           const entry = existingList.find((x) => x.slug === cleanSlug);
           await pbAdapter.updateTournamentPortalMeta(cleanSlug, {
             isPublicOnPortal: typeof patch.isPublicOnPortal === "boolean" ? patch.isPublicOnPortal : undefined,

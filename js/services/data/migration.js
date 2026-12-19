@@ -4,7 +4,7 @@
 
 import { clampHoleForCombo, normalizeCourseComboId } from "../../config/courses.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
-import { StrokePlayEngine, isStrokePlayFormat, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
+import { StrokePlayEngine, isStrokePlayFormat, isPeoriaFormat, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
 import { sanitizeClubName } from "./branding.js";
 import { sanitizeTournamentSlug, formatDateRangeVN } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
@@ -153,6 +153,9 @@ export const migrationMixin = {
     if (typeof options.isPublicOnPortal === "boolean") {
       payload.isPublicOnPortal = options.isPublicOnPortal;
     }
+    if (options.clearRtdbPurgePause === true) {
+      payload.clearRtdbPurgePause = true;
+    }
 
     if (includeEntities) {
       payload.flights = normalized.flights.map((fl) =>
@@ -194,7 +197,11 @@ export const migrationMixin = {
     }
     this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
     this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(payload);
-    if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+    if (
+      options.skipStandbyLagBump !== true &&
+      this.standbyState &&
+      this.standbyState.targetEngine === "rtdb"
+    ) {
       this.standbyState.inSync = false;
       this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
     }
@@ -234,9 +241,34 @@ export const migrationMixin = {
     const publicSettings = this._sanitizeSettingsForPublic(normalized.settings);
     const vault = this._extractVaultFromNormalized(normalized, cleanSlug);
 
+    const shouldHidePeoria =
+      isPeoriaFormat(normalized.settings?.formatType) &&
+      !normalized.settings?.peoriaConfig?.revealPublic &&
+      !["OFFICIAL", "ARCHIVED"].includes(
+        String(normalized.settings?.resultStatus || "").trim().toUpperCase()
+      );
+    const rtdbPublicSettings = shouldHidePeoria
+      ? {
+          ...publicSettings,
+          peoriaConfig: {
+            ...(publicSettings.peoriaConfig && typeof publicSettings.peoriaConfig === "object"
+              ? publicSettings.peoriaConfig
+              : {}),
+            hiddenHolesByCombo: {}
+          },
+          peoriaHiddenByPrivacy: true
+        }
+      : publicSettings;
+
     const publicFlightsMap = {};
     normalized.flights.forEach((fl) => {
-      publicFlightsMap[fl.id] = this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now });
+      const serializedFl = this._serializeFlight(fl, normalized.settings, {
+        includePin: false,
+        updatedAt: now
+      });
+      publicFlightsMap[fl.id] = shouldHidePeoria
+        ? { ...serializedFl, scores: {} }
+        : serializedFl;
     });
 
     const hideLaterDays = this._shouldHideMatchPlayLaterDays?.(normalized.settings);
@@ -266,7 +298,7 @@ export const migrationMixin = {
       const rtdbPublicPayload = {
         schemaVersion: 6,
         storageLayout: "sharded_v2",
-        settings: publicSettings,
+        settings: rtdbPublicSettings,
         flights: publicFlightsMap,
         matches: publicMatchesMap,
         updatedAt: now

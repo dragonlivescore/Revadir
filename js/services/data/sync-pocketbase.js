@@ -93,23 +93,24 @@ export const syncPocketbaseMixin = {
   getPocketBaseAuthSummary() {
     try {
       const raw = typeof localStorage !== "undefined" ? localStorage.getItem("dgl_pb_auth_v1") : "";
-      if (!raw) return { isAdmin: false, email: "", collectionName: "" };
+      if (!raw) return { isAdmin: false, isSystemAdmin: false, email: "", collectionName: "" };
       const parsed = JSON.parse(raw);
       const token = String(parsed?.token || "");
       const rec = parsed?.record || parsed?.model || null;
-      if (!token || !rec) return { isAdmin: false, email: "", collectionName: "" };
+      if (!token || !rec) return { isAdmin: false, isSystemAdmin: false, email: "", collectionName: "" };
       const colName = String(rec.collectionName || "");
+      const isSystemAdmin = colName === "_superusers" || colName === "admins";
       const isAdmin =
-        colName === "_superusers" ||
-        colName === "admins" ||
+        isSystemAdmin ||
         (colName === "caddies" && rec.role === "admin");
       return {
         isAdmin,
+        isSystemAdmin,
         email: String(rec.email || ""),
         collectionName: colName
       };
     } catch (_) {
-      return { isAdmin: false, email: "", collectionName: "" };
+      return { isAdmin: false, isSystemAdmin: false, email: "", collectionName: "" };
     }
   },
 

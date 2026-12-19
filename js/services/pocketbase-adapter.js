@@ -110,11 +110,18 @@ export function mapPocketBaseError(err, fallbackMessage = "Lỗi kết nối má
       cause: err
     });
   }
-  if (hookCode === "PIN_INVALID" || hookCode === "WRONG_ROLE" || hookCode === "DAY_HIDDEN" || hookCode === "EMPTY_PIN") {
+  if (
+    hookCode === "PIN_INVALID" ||
+    hookCode === "PIN_RATE_LIMITED" ||
+    hookCode === "WRONG_ROLE" ||
+    hookCode === "DAY_HIDDEN" ||
+    hookCode === "EMPTY_PIN"
+  ) {
     return createAppError(ERROR_CODES.PIN_INVALID, {
       legacyCode: hookCode,
       message: rawMessage,
       userMessage: rawMessage,
+      caddieMessage: rawMessage,
       cause: err
     });
   }
@@ -141,7 +148,21 @@ export function mapPocketBaseError(err, fallbackMessage = "Lỗi kết nối má
       cause: err
     });
   }
-  if (status === 0 || status >= 500 || status === 429) {
+  if (status === 429) {
+    const rateMsg =
+      rawMessage && !rawMessage.toLowerCase().startsWith("something went wrong")
+        ? rawMessage
+        : "Thao tác quá nhanh. Vui lòng đợi giây lát rồi thử lại.";
+    return createAppError(ERROR_CODES.CONFLICT, {
+      legacyCode: hookCode || "HTTP_429",
+      message: rateMsg,
+      userMessage: rateMsg,
+      caddieMessage: rateMsg,
+      retryable: false,
+      cause: err
+    });
+  }
+  if (status === 0 || status >= 500) {
     return createAppError(ERROR_CODES.OFFLINE, {
       legacyCode: status >= 500 ? `HTTP_${status}` : "NETWORK_UNAVAILABLE",
       message: rawMessage || "Không kết nối được tới máy chủ PocketBase.",
@@ -667,6 +688,33 @@ export async function syncTournamentAdmin(payload, options = {}) {
   );
 }
 
+export async function inspectFirebaseStandbyAdmin(options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/admin/firebase-inspect", {
+        method: "GET",
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 20000
+  );
+}
+
+export async function purgeFirebaseStandbyAdmin(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/admin/firebase-purge", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 30000
+  );
+}
+
 /**
  * ============================================================================
  * COLLECTION CRUD HELPERS (Audit Logs, Backups, Private PINs, Presence)
@@ -1120,6 +1168,8 @@ export const PocketBaseAdapter = Object.freeze({
   writeStartHole,
   writeEntityLock,
   syncTournamentAdmin,
+  inspectFirebaseStandbyAdmin,
+  purgeFirebaseStandbyAdmin,
   getPrivatePins,
   appendAuditLog,
   listAuditLogs,

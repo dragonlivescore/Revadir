@@ -28,13 +28,14 @@ k6 run -e SLUG=giai-test -e CADDIE_PINS="FL01:fl_01:p1,FL02:fl_02:p2" -e SPECTAT
 ## Upload lên VPS (PowerShell từ thư mục gốc repo)
 
 ```powershell
-scp -r .\pocketbase\pb_migrations\* root@161.248.147.4:/opt/pocketbase/pb_migrations/
-scp -r .\pocketbase\pb_hooks\* root@161.248.147.4:/opt/pocketbase/pb_hooks/
-ssh root@161.248.147.4 "chown -R pocketbase:pocketbase /opt/pocketbase && systemctl restart pocketbase && journalctl -u pocketbase -n 30 --no-pager"
+scp -r .\pocketbase\pb_migrations\* root@<VPS_IP>:/opt/pocketbase/pb_migrations/
+scp -r .\pocketbase\pb_hooks\* root@<VPS_IP>:/opt/pocketbase/pb_hooks/
+ssh root@<VPS_IP> "chown -R pocketbase:pocketbase /opt/pocketbase && systemctl restart pocketbase && journalctl -u pocketbase -n 30 --no-pager"
 ```
 
 ## Lưu ý bảo mật & vận hành
 
 1. Tạo tài khoản BTC trong collection `admins` (qua `/_/`) hoặc dùng superuser để gọi `/api/dgl/admin/sync-tournament`.
-2. Để bật job chép dự phòng ấm sang RTDB, điền `RTDB_URL`, `RTDB_PATH`, `RTDB_SECRET` vào `/opt/pocketbase/.env` (quyền `600`) rồi `systemctl restart pocketbase`.
-3. Không đặt tên file helper dùng chung với đuôi `.pb.js` (`dgl_lib.js` chỉ được nạp qua `require(\`\${__hooks}/dgl_lib.js\`)` bên trong từng handler).
+2. Khuyến nghị chặn đường dẫn quản trị `/_/` của PocketBase khỏi Internet công cộng tại Nginx/Caddy (chỉ truy cập qua SSH tunnel `ssh -L 8090:127.0.0.1:8090 root@<VPS_IP>` khi cần).
+3. Để bật job chép dự phòng ấm sang RTDB, điền `RTDB_URL`, `RTDB_PATH`, `RTDB_SECRET` vào `/opt/pocketbase/.env` (quyền `600`) rồi `systemctl restart pocketbase`.
+4. Không đặt tên file helper dùng chung với đuôi `.pb.js` (`dgl_lib.js` chỉ được nạp qua `require(\`\${__hooks}/dgl_lib.js\`)` bên trong từng handler).

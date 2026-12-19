@@ -9,6 +9,359 @@
 const PIN_HASH_NAMESPACE = "dgl_pin_v2";
 const AUTO_LOCK_GRACE_MS = 5000;
 const DEFAULT_AUTO_LOCK_DELAY_SEC = 60;
+const MAX_BACKUPS_PER_TOURNAMENT = 30;
+const PIN_RATE_LIMIT_CONFIG = {
+  maxFailuresBeforeLock: 5,
+  ipWindowMs: 15 * 60 * 1000,
+  globalWindowMs: 2 * 60 * 1000,
+  globalAdminThreshold: 20,
+  globalAdminLockSec: 30,
+  globalCaddieThreshold: 60,
+  globalCaddieLockSec: 20
+};
+
+/**
+ * Chuẩn hóa địa chỉ IP client: tách port/ngoặc vuông, gom IPv6 về prefix /64
+ * để chống xoay địa chỉ trong cùng mạng /64.
+ */
+function normalizeClientIp(rawIp) {
+  let s = String(rawIp || "").trim();
+  if (!s) return "unknown";
+
+  if (s.charAt(0) === "[") {
+    const closeIdx = s.indexOf("]");
+    if (closeIdx > 1) {
+      s = s.slice(1, closeIdx);
+    }
+  } else {
+    const firstColon = s.indexOf(":");
+    const lastColon = s.lastIndexOf(":");
+    if (firstColon > 0 && firstColon === lastColon) {
+      // IPv4:port
+      s = s.slice(0, firstColon);
+    }
+  }
+
+  s = s.trim().toLowerCase();
+  if (!s) return "unknown";
+
+  // Bóc IPv4-mapped IPv6 (`::ffff:192.0.2.1` hoặc `0:0:0:0:0:ffff:192.0.2.1`) về IPv4 thường
+  const v4Mapped = s.match(/^(?:::ffff:|0:0:0:0:0:ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (v4Mapped) {
+    return v4Mapped[1];
+  }
+
+  // Loại bỏ ký tự không hợp lệ
+  if (s.indexOf(":") !== -1) {
+    // IPv6: mở rộng đơn giản phần đầu về prefix /64 (4 hextets đầu)
+    const zoneIdx = s.indexOf("%");
+    if (zoneIdx !== -1) s = s.slice(0, zoneIdx);
+    const dblIdx = s.indexOf("::");
+    let parts = [];
+    if (dblIdx !== -1) {
+      const left = s.slice(0, dblIdx).split(":").filter(Boolean);
+      const right = s.slice(dblIdx + 2).split(":").filter(Boolean);
+      const fillCount = Math.max(0, 8 - left.length - right.length);
+      parts = left.slice();
+      for (let i = 0; i < fillCount; i++) parts.push("0");
+      parts = parts.concat(right);
+    } else {
+      parts = s.split(":");
+    }
+    const prefix = [];
+    for (let i = 0; i < 4; i++) {
+      const seg = String(parts[i] || "0").replace(/[^0-9a-f]/g, "");
+      const norm = seg.replace(/^0+/, "") || "0";
+      prefix.push(norm);
+    }
+    return prefix.join(":") + "::/64";
+  }
+
+  return s.replace(/[^0-9.a-z_-]/g, "").slice(0, 64) || "unknown";
+}
+
+/**
+ * Trích xuất IP client an toàn: chỉ tin `CF-Connecting-IP` khi có mặt `CF-Ray`
+ * (tránh giả mạo header khi kết nối thẳng vào VPS).
+ */
+function extractClientIp(e) {
+  const cfRay = getRequestHeader(e, "CF-Ray");
+  const cfIp = getRequestHeader(e, "CF-Connecting-IP");
+  if (cfRay && cfIp) {
+    return normalizeClientIp(cfIp);
+  }
+  try {
+    if (e && typeof e.realIP === "function") {
+      const rip = e.realIP();
+      if (rip) return normalizeClientIp(rip);
+    }
+  } catch (_) {}
+  try {
+    if (e && e.request && e.request.remoteAddr) {
+      return normalizeClientIp(e.request.remoteAddr);
+    }
+  } catch (_) {}
+  return "unknown";
+}
+
+/**
+ * Băm IP trước khi lưu khóa rate-limit vào SQLite (không lưu IP thô).
+ */
+function hashIpKey(ip) {
+  return hashStringShort("dgl_ip_v1:" + normalizeClientIp(ip));
+}
+
+/**
+ * Tính số giây khóa tạm thời lũy tiến dựa trên số lần nhập sai PIN.
+ */
+function computeLockoutSeconds(failCount, isGlobal, targetRole) {
+  const count = Number(failCount) || 0;
+  if (isGlobal) {
+    const isAdmin = String(targetRole || "").toLowerCase() === "admin";
+    const threshold = isAdmin
+      ? PIN_RATE_LIMIT_CONFIG.globalAdminThreshold
+      : PIN_RATE_LIMIT_CONFIG.globalCaddieThreshold;
+    if (count >= threshold) {
+      return isAdmin
+        ? PIN_RATE_LIMIT_CONFIG.globalAdminLockSec
+        : PIN_RATE_LIMIT_CONFIG.globalCaddieLockSec;
+    }
+    return 0;
+  }
+
+  if (count < PIN_RATE_LIMIT_CONFIG.maxFailuresBeforeLock) return 0;
+  if (count <= 6) return 120;
+  if (count <= 8) return 300;
+  return 900;
+}
+
+/**
+ * Chặn các khóa nguy hiểm gây Prototype Pollution trong JavaScript / JSVM.
+ */
+function isForbiddenObjectKey(key) {
+  const k = String(key || "");
+  return k === "__proto__" || k === "constructor" || k === "prototype";
+}
+
+/**
+ * Sao chép nông một object vào map an toàn (null-prototype), bỏ qua khóa nguy hiểm.
+ */
+function sanitizePlainObjectKeys(obj, options) {
+  const out = Object.create(null);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+  const skipKeys = options && Array.isArray(options.skipKeys) ? options.skipKeys : null;
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!k || isForbiddenObjectKey(k)) continue;
+    if (skipKeys && skipKeys.indexOf(k) !== -1) continue;
+    out[k] = obj[k];
+  }
+  return out;
+}
+
+const RTDB_PURGE_SLUG_BRANCHES = [
+  "tournaments",
+  "private_matches",
+  "private_pins",
+  "pin_claims",
+  "control",
+  "tournament_backups",
+  "presence",
+  "caddie_sessions",
+  "audit_logs"
+];
+const FIREBASE_PURGE_COOLDOWN_MS = 5000;
+const FIREBASE_PURGE_STORE_KEY = "dgl_last_firebase_purge_at";
+const FIREBASE_PURGE_EPOCH_STORE_KEY = "dgl_firebase_purge_epoch";
+
+/**
+ * Kiểm tra quyền System Admin (superuser hoặc collection `admins`).
+ */
+function isSystemAdminAuthRecord(authRecord) {
+  if (!authRecord) return false;
+  if (typeof authRecord.isSuperuser === "function" && authRecord.isSuperuser()) {
+    return true;
+  }
+  return Boolean(authRecord.collection && authRecord.collection().name === "admins");
+}
+
+/**
+ * Đọc biến môi trường kết nối Firebase RTDB từ `/opt/pocketbase/.env`.
+ */
+function readRtdbPurgeEnv(osRef) {
+  const osObj = osRef || (typeof $os !== "undefined" ? $os : null);
+  const getenv = (k) => (osObj && typeof osObj.getenv === "function" ? osObj.getenv(k) : "");
+  const rtdbUrl = String(getenv("RTDB_URL") || "").trim().replace(/\/+$/, "");
+  const rtdbPath = String(getenv("RTDB_PATH") || "dragon_livescore_tournament")
+    .trim()
+    .replace(/^\/+|\/+$/g, "");
+  const rtdbSecret = String(getenv("RTDB_SECRET") || "").trim();
+  return { rtdbUrl: rtdbUrl, rtdbPath: rtdbPath, rtdbSecret: rtdbSecret };
+}
+
+/**
+ * Đọc/ghi mốc cooldown xóa Firebase qua `$app.store()` (chia sẻ giữa mọi Goja VM của PocketBase).
+ */
+function readLastFirebasePurgeAt(app) {
+  try {
+    if (app && typeof app.store === "function") {
+      return Number(app.store().get(FIREBASE_PURGE_STORE_KEY)) || 0;
+    }
+  } catch (_) {}
+  return 0;
+}
+
+function writeLastFirebasePurgeAt(app, ts) {
+  try {
+    if (app && typeof app.store === "function") {
+      app.store().set(FIREBASE_PURGE_STORE_KEY, Number(ts) || Date.now());
+    }
+  } catch (_) {}
+}
+
+/**
+ * Đọc/tăng epoch mỗi lần xóa trắng Firebase để cron `dgl_mirror_rtdb` đang chạy song song tự hủy PATCH cũ.
+ */
+function readFirebasePurgeEpoch(app) {
+  try {
+    if (app && typeof app.store === "function") {
+      return Number(app.store().get(FIREBASE_PURGE_EPOCH_STORE_KEY)) || 0;
+    }
+  } catch (_) {}
+  return 0;
+}
+
+function bumpFirebasePurgeEpoch(app) {
+  try {
+    if (app && typeof app.store === "function") {
+      const next = (Number(app.store().get(FIREBASE_PURGE_EPOCH_STORE_KEY)) || 0) + 1;
+      app.store().set(FIREBASE_PURGE_EPOCH_STORE_KEY, next);
+      return next;
+    }
+  } catch (_) {}
+  return 0;
+}
+
+/**
+ * Parse JSON an toàn từ response của `$http.send` trong PocketBase Goja JSVM.
+ * Ưu tiên chuỗi raw/body trước `res.json` để tránh khác biệt kiểu Go map/slice.
+ */
+function parseHttpJsonBody(res) {
+  if (!res) return null;
+  try {
+    const raw =
+      typeof res.raw === "string" && res.raw.length > 0
+        ? res.raw
+        : typeof toString === "function" && res.body != null
+          ? toString(res.body)
+          : typeof res.body === "string"
+            ? res.body
+            : "";
+    if (raw) {
+      if (raw === "null") return null;
+      return JSON.parse(raw);
+    }
+  } catch (_) {}
+  if (res.json && typeof res.json === "object") return res.json;
+  return null;
+}
+
+/**
+ * Đọc toàn bộ bản ghi `tournaments` theo phân trang (không bao giờ cắt cụt ở ngưỡng 500 bản ghi).
+ */
+function findAllTournaments(app) {
+  const out = [];
+  const batchSize = 500;
+  let offset = 0;
+  while (true) {
+    const batch = app.findRecordsByFilter("tournaments", "", "-updatedAt", batchSize, offset);
+    if (!batch || !batch.length) break;
+    for (let i = 0; i < batch.length; i++) {
+      out.push(batch[i]);
+    }
+    if (batch.length < batchSize) break;
+    offset += batch.length;
+    if (offset > 50000) break;
+  }
+  return out;
+}
+
+/**
+ * Sao chép an toàn map điểm 2 cấp `{ [playerId]: { [holeKey]: stroke } }`, loại khóa gây Prototype Pollution.
+ */
+function sanitizeNestedScoreMap(rawScores) {
+  const out = Object.create(null);
+  if (!rawScores || typeof rawScores !== "object" || Array.isArray(rawScores)) return out;
+  const playerKeys = Object.keys(rawScores);
+  for (let i = 0; i < playerKeys.length; i++) {
+    const pid = playerKeys[i];
+    if (!pid || isForbiddenObjectKey(pid)) continue;
+    const holes = rawScores[pid];
+    if (!holes || typeof holes !== "object" || Array.isArray(holes)) continue;
+    out[pid] = sanitizePlainObjectKeys(holes);
+  }
+  return out;
+}
+
+/**
+ * Sao chép an toàn kho `private_pins` (cả cấp gốc lẫn map lồng `flightPins` / `matchPins`).
+ */
+function sanitizeNestedPinVault(vaultData) {
+  const out = sanitizePlainObjectKeys(vaultData);
+  if (out.flightPins && typeof out.flightPins === "object" && !Array.isArray(out.flightPins)) {
+    out.flightPins = sanitizePlainObjectKeys(out.flightPins);
+  }
+  if (out.matchPins && typeof out.matchPins === "object" && !Array.isArray(out.matchPins)) {
+    out.matchPins = sanitizePlainObjectKeys(out.matchPins);
+  }
+  return out;
+}
+
+/**
+ * Chỉ mirror tự động sang Firebase RTDB các giải đang LIVE / PROVISIONAL (hoặc alias cũ ACTIVE).
+ * Bỏ qua DRAFT, OFFICIAL, ARCHIVED để tránh lưu dữ liệu cá nhân dài hạn trên máy chủ nước ngoài.
+ */
+function isMirrorEligibleStatus(settings) {
+  const src = settings && typeof settings === "object" ? settings : {};
+  const raw =
+    src.resultStatus !== undefined && src.resultStatus !== null && String(src.resultStatus).trim() !== ""
+      ? src.resultStatus
+      : src.status;
+  const normalized = String(raw || "LIVE").trim().toUpperCase();
+  return normalized === "LIVE" || normalized === "PROVISIONAL" || normalized === "ACTIVE";
+}
+
+/**
+ * Kiểm tra xem giải đấu đang bị tạm dừng mirror sang Firebase RTDB sau lệnh xóa trắng 100% hay không.
+ */
+function isTournamentMirrorPaused(tournRecord, settings) {
+  if (!tournRecord) return false;
+  const meta = readJsonField(tournRecord, "meta", {});
+  const pausedAt = Number(meta && meta.rtdbPurgedAt) || 0;
+  if (pausedAt <= 0) return false;
+  const srcSettings =
+    settings && typeof settings === "object" ? settings : readJsonField(tournRecord, "settings", {});
+  const statusUpdatedAt = Number(srcSettings && srcSettings.resultStatusUpdatedAt) || 0;
+  return statusUpdatedAt <= pausedAt;
+}
+
+/**
+ * Dựng bảng tra cứu null-prototype chứa các player.id hợp lệ thuộc flight.players.
+ */
+function buildAllowedFlightPlayerIds(flightRecord) {
+  const allowed = Object.create(null);
+  const players = readJsonField(flightRecord, "players", []);
+  if (!Array.isArray(players)) return allowed;
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    if (!p || typeof p !== "object") continue;
+    const pid = String(p.id || "").trim();
+    if (!pid || isForbiddenObjectKey(pid)) continue;
+    allowed[pid] = true;
+  }
+  return allowed;
+}
 
 /**
  * Tạo ApiError có mang mã lỗi chuẩn DGL trong `data.code.code` (PocketBase v0.40.6
@@ -1048,6 +1401,31 @@ module.exports = {
   PIN_HASH_NAMESPACE,
   AUTO_LOCK_GRACE_MS,
   DEFAULT_AUTO_LOCK_DELAY_SEC,
+  MAX_BACKUPS_PER_TOURNAMENT,
+  PIN_RATE_LIMIT_CONFIG,
+  normalizeClientIp,
+  extractClientIp,
+  hashIpKey,
+  computeLockoutSeconds,
+  isForbiddenObjectKey,
+  RTDB_PURGE_SLUG_BRANCHES,
+  FIREBASE_PURGE_COOLDOWN_MS,
+  FIREBASE_PURGE_STORE_KEY,
+  FIREBASE_PURGE_EPOCH_STORE_KEY,
+  isSystemAdminAuthRecord,
+  readRtdbPurgeEnv,
+  readLastFirebasePurgeAt,
+  writeLastFirebasePurgeAt,
+  readFirebasePurgeEpoch,
+  bumpFirebasePurgeEpoch,
+  parseHttpJsonBody,
+  findAllTournaments,
+  sanitizePlainObjectKeys,
+  sanitizeNestedScoreMap,
+  sanitizeNestedPinVault,
+  isMirrorEligibleStatus,
+  isTournamentMirrorPaused,
+  buildAllowedFlightPlayerIds,
   fail,
   sanitizeSlug,
   normalizePinValue,
