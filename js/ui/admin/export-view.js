@@ -128,6 +128,7 @@ export const adminExportMixin = {
         .join("");
 
       const manualPrizeOverrideCount = Object.keys(normalizeManualPrizes(tournament.settings?.manualPrizes)).length;
+      const wordLangViActive = options.lang !== "en";
       const manualPrizeShortcutHtml = isStroke
         ? `<button type="button" onclick="App.openManualPrizeOverrideFromExport()" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold transition">🏆 Chỉ định giải đặc biệt${manualPrizeOverrideCount > 0 ? ` (${manualPrizeOverrideCount})` : ""}</button>`
         : "";
@@ -199,8 +200,24 @@ export const adminExportMixin = {
 
           <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <h4 class="text-xs font-black uppercase tracking-wide text-slate-800">⚙️ Chọn Nội Dung Đưa Vào Bản Xem Trước &amp; File Word</h4>
-              <span class="text-[11px] font-semibold text-slate-500">Khớp 100% với Bảng Xếp Hạng tại thời điểm hiện tại • Không xuất mã PIN</span>
+              <div>
+                <h4 class="text-xs font-black uppercase tracking-wide text-slate-800">⚙️ Ngôn ngữ &amp; Nội Dung Đưa Vào Bản Xem Trước &amp; File Word</h4>
+                <span class="text-[11px] font-semibold text-slate-500">Khớp 100% với Bảng Xếp Hạng tại thời điểm hiện tại • Không xuất mã PIN</span>
+              </div>
+              <div class="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 gap-1 shrink-0">
+                <button type="button" onclick="App.setOfficialExportOption('lang', 'vi')"
+                  class="px-3 py-1 rounded-lg text-xs font-extrabold transition ${
+                    wordLangViActive ? "bg-emerald-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  }">
+                  🇻🇳 Tiếng Việt
+                </button>
+                <button type="button" onclick="App.setOfficialExportOption('lang', 'en')"
+                  class="px-3 py-1 rounded-lg text-xs font-extrabold transition ${
+                    !wordLangViActive ? "bg-emerald-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  }">
+                  🇬🇧 English
+                </button>
+              </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               ${togglesHtml}

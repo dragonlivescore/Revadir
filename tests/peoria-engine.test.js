@@ -1776,7 +1776,21 @@ describe("9. Preflight, Score Entry, Leaderboard, Exports & Scale 144 Golfer", (
           lang,
           criteria: "all_combined"
         });
+        expect(htmlDoc).toContain(lang === "en" ? "Secret holes: Course CA" : "Hố bí mật (Secret holes): Sân CA");
         expect(htmlDoc).toContain(lang === "en" ? "Peoria Hidden Holes" : "Hố ẩn Peoria");
+        if (lang === "en") {
+          expect(htmlDoc).toContain("Course CA (Holes");
+          expect(htmlDoc).not.toContain("Sân CA");
+          expect(htmlDoc).toContain("Secret (+/-)");
+          expect(htmlDoc).toContain("Peoria Hcap");
+          expect(htmlDoc).not.toContain(">Handicap Index</th>");
+          expect(htmlDoc).not.toContain(">Hcap Allow</th>");
+        } else {
+          expect(htmlDoc).toContain("Over Hố Ẩn");
+          expect(htmlDoc).toContain("HDC Peoria");
+          expect(htmlDoc).not.toContain(">HDC Index</th>");
+          expect(htmlDoc).not.toContain(">% HDC</th>");
+        }
         expect(htmlDoc).toContain(roundingMode === "integer" ? "14" : "14.4");
         expect(htmlDoc).toContain(roundingMode === "integer" ? "72" : "71.6");
         expect(htmlDoc).not.toContain("NaN");

@@ -105,7 +105,7 @@ function buildTableXml(colWidthsDxa, rowsXml, opts = {}) {
   return `<w:tbl><w:tblPr><w:tblW w:w="${totalWidth}" w:type="dxa"/><w:jc w:val="center"/>${bordersXml}</w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
 }
 
-function buildTechnicalSectionXml(model, romanNum) {
+function buildTechnicalSectionXml(model, romanNum, lang = "vi") {
   const tech = model.technicalPrizes;
   if (!tech) return "";
   // Tổng bề rộng ~ 9500 dxa (khớp A4 trừ lề) — 5 cột sạch không dấu chấm để BTC gõ trực tiếp vào ô
@@ -127,7 +127,7 @@ function buildTechnicalSectionXml(model, romanNum) {
     .join("")}</w:tr>`;
 
   return (
-    buildSectionHeadingXml(`${toRoman(romanNum)}. GIẢI KỸ THUẬT:`) +
+    buildSectionHeadingXml(`${toRoman(romanNum)}. ${lang === "en" ? "TECHNICAL PRIZES:" : "GIẢI KỸ THUẬT:"}`) +
     buildTableXml(
       cols,
       makeGroupRows(tech.longestDriveRows || []) + spacerRow + makeGroupRows(tech.nearestToPinRows || []),
@@ -187,17 +187,19 @@ function buildPrizeTableXml(headerCells, dataRows) {
   return buildTableXml(cols, headerRowXml + bodyRowsXml, { bordered: true }) + buildParagraphXml("", { spaceBefore: 0, spaceAfter: 120, size: 14 });
 }
 
-function buildStrokeMainPrizesXml(model, romanNum) {
+function buildStrokeMainPrizesXml(model, romanNum, lang = "vi") {
   const mp = model.mainPrizes;
   if (!mp) return "";
-  const parts = [buildSectionHeadingXml(`${toRoman(romanNum)}. GIẢI THƯỞNG CHÍNH`)];
+  const isEn = lang === "en";
+  const golferColLabel = isEn ? "GOLFER NAME" : "TÊN GOLFER";
+  const parts = [buildSectionHeadingXml(`${toRoman(romanNum)}. ${isEn ? "MAIN PRIZES" : "GIẢI THƯỞNG CHÍNH"}`)];
 
   if (mp.grandPrizes && mp.grandPrizes.length > 0) {
     parts.push(
       buildPrizeTableXml(
         [
           { text: "" },
-          { text: "TÊN GOLFER" },
+          { text: golferColLabel },
           { text: "GROSS" },
           { text: "HDC" },
           { text: "NET" }
@@ -213,7 +215,7 @@ function buildStrokeMainPrizesXml(model, romanNum) {
       buildPrizeTableXml(
         [
           { text: div.headerTitle, underline: true },
-          { text: "TÊN GOLFER" },
+          { text: golferColLabel },
           { text: "GROSS" },
           { text: "HDC" },
           { lines: netLines }
@@ -226,9 +228,10 @@ function buildStrokeMainPrizesXml(model, romanNum) {
   return parts.join("");
 }
 
-function buildLeaderboardTableXml(title, rows, formatType, showDivCol = true) {
+function buildLeaderboardTableXml(title, rows, formatType, showDivCol = true, lang = "vi") {
   const isStableford = formatType === "stroke_stableford";
-  let out = buildParagraphXml(`${title} (${rows.length} Golfer)`, {
+  const isEn = lang === "en";
+  let out = buildParagraphXml(`${title} (${rows.length} ${isEn ? "Golfers" : "Golfer"})`, {
     bold: true,
     size: 22,
     spaceBefore: 120,
@@ -237,15 +240,19 @@ function buildLeaderboardTableXml(title, rows, formatType, showDivCol = true) {
   });
 
   if (!rows || rows.length === 0) {
-    return out + buildParagraphXml("Chưa có dữ liệu golfer thi đấu.", { italic: true, size: 20 });
+    return out + buildParagraphXml(isEn ? "No golfer score data yet." : "Chưa có dữ liệu golfer thi đấu.", { italic: true, size: 20 });
   }
 
   const cols = showDivCol
     ? [700, 3100, 1100, 950, 950, 950, 950, 1000]
     : [800, 3600, 1050, 1050, 1050, 1050, 1100];
   const headers = showDivCol
-    ? ["HẠNG", "TÊN GOLFER", "BẢNG", "SÂN", "THRU", "HDC", "GROSS", isStableford ? "ĐIỂM" : "NET"]
-    : ["HẠNG", "TÊN GOLFER", "SÂN", "THRU", "HDC", "GROSS", isStableford ? "ĐIỂM" : "NET"];
+    ? isEn
+      ? ["RANK", "GOLFER NAME", "DIV", "COURSE", "THRU", "HDC", "GROSS", isStableford ? "POINTS" : "NET"]
+      : ["HẠNG", "TÊN GOLFER", "BẢNG", "SÂN", "THRU", "HDC", "GROSS", isStableford ? "ĐIỂM" : "NET"]
+    : isEn
+      ? ["RANK", "GOLFER NAME", "COURSE", "THRU", "HDC", "GROSS", isStableford ? "POINTS" : "NET"]
+      : ["HẠNG", "TÊN GOLFER", "SÂN", "THRU", "HDC", "GROSS", isStableford ? "ĐIỂM" : "NET"];
 
   const headerXml = `<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>${headers
     .map((h, i) =>
@@ -285,12 +292,19 @@ function buildLeaderboardTableXml(title, rows, formatType, showDivCol = true) {
   return out + buildTableXml(cols, headerXml + rowsXml, { bordered: true });
 }
 
-function buildTeamCompetitionSectionXml(model, romanNum) {
+function buildTeamCompetitionSectionXml(model, romanNum, lang = "vi") {
   const tc = model.teamCompetition;
   if (!tc || !tc.enabled) return "";
+  const isEn = lang === "en";
 
-  const headingUpper = String(tc.title || "GIẢI ĐỒNG ĐỘI").trim().toUpperCase();
-  const headingText = headingUpper.startsWith("KẾT QUẢ") ? headingUpper : `KẾT QUẢ ${headingUpper}`;
+  const headingUpper = String(tc.title || (isEn ? "TEAM COMPETITION" : "GIẢI ĐỒNG ĐỘI")).trim().toUpperCase();
+  const headingText = isEn
+    ? headingUpper.startsWith("RESULTS")
+      ? headingUpper
+      : `RESULTS — ${headingUpper}`
+    : headingUpper.startsWith("KẾT QUẢ")
+      ? headingUpper
+      : `KẾT QUẢ ${headingUpper}`;
   const parts = [
     buildSectionHeadingXml(`${toRoman(romanNum)}. ${headingText}`, { pageBreakBefore: true }),
     buildParagraphXml(tc.ruleSummary || "", {
@@ -306,19 +320,22 @@ function buildTeamCompetitionSectionXml(model, romanNum) {
   const divisions = tc.divisions || [];
 
   if (standings.length === 0) {
-    parts.push(buildParagraphXml("Chưa có dữ liệu đội thi đấu đồng đội.", { italic: true, size: 20 }));
+    parts.push(buildParagraphXml(isEn ? "No team competition data yet." : "Chưa có dữ liệu đội thi đấu đồng đội.", { italic: true, size: 20 }));
     return parts.join("");
   }
 
   // 1. Bảng Tổng Sắp Giải Đồng Đội (tổng bề rộng 9700 dxa)
   parts.push(
-    buildParagraphXml(`1. Bảng Tổng Sắp ${tc.title} (${standings.length} Đội)`, {
-      bold: true,
-      size: 22,
-      spaceBefore: 40,
-      spaceAfter: 60,
-      keepNext: true
-    })
+    buildParagraphXml(
+      isEn ? `1. ${tc.title} Standings (${standings.length} Teams)` : `1. Bảng Tổng Sắp ${tc.title} (${standings.length} Đội)`,
+      {
+        bold: true,
+        size: 22,
+        spaceBefore: 40,
+        spaceAfter: 60,
+        keepNext: true
+      }
+    )
   );
 
   const divCount = Math.max(1, divisions.length);
@@ -329,12 +346,13 @@ function buildTeamCompetitionSectionXml(model, romanNum) {
   const clubColW = Math.max(1800, 9700 - rankColW - netColW - hdcColW - divColW * divCount);
   const standingsCols = [rankColW, clubColW, ...divisions.map(() => divColW), netColW, hdcColW];
 
+  const playerUnit = isEn ? "Players" : "VĐV";
   const standingsHeaders = [
-    "GIẢI / HẠNG",
-    "CLB / ĐỘI",
+    isEn ? "AWARD / RANK" : "GIẢI / HẠNG",
+    isEn ? "CLUB / TEAM" : "CLB / ĐỘI",
     ...divisions.map((d) => `${d.name.toUpperCase()}\n(Top ${tc.countBestPerDiv})`),
-    `TỔNG NET\n(${tc.targetCountedTotal} VĐV)`,
-    `TỔNG HDC\n(${tc.targetCountedTotal} VĐV)`
+    isEn ? `TOTAL NET\n(${tc.targetCountedTotal} ${playerUnit})` : `TỔNG NET\n(${tc.targetCountedTotal} VĐV)`,
+    isEn ? `TOTAL HDC\n(${tc.targetCountedTotal} ${playerUnit})` : `TỔNG HDC\n(${tc.targetCountedTotal} VĐV)`
   ];
 
   const standingsHeaderRowXml = `<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>${standingsHeaders
@@ -413,7 +431,7 @@ function buildTeamCompetitionSectionXml(model, romanNum) {
   const details = tc.teamDetails || [];
   if (details.length > 0) {
     parts.push(
-      buildParagraphXml(`2. Chi Tiết Kết Quả Vận Động Viên Theo Từng Đội`, {
+      buildParagraphXml(isEn ? `2. Player Breakdown by Team` : `2. Chi Tiết Kết Quả Vận Động Viên Theo Từng Đội`, {
         bold: true,
         size: 22,
         spaceBefore: 100,
@@ -423,7 +441,9 @@ function buildTeamCompetitionSectionXml(model, romanNum) {
     );
 
     const detailCols = [900, 3100, 850, 900, 1200, 1150, 1600]; // 9700 dxa
-    const detailHeaders = ["BẢNG", "TÊN VĐV", "THRU", "GROSS", "HDC ĐĐ", "NET ĐĐ", "GHI CHÚ"];
+    const detailHeaders = isEn
+      ? ["DIV", "PLAYER NAME", "THRU", "GROSS", "TEAM HDC", "TEAM NET", "STATUS"]
+      : ["BẢNG", "TÊN VĐV", "THRU", "GROSS", "HDC ĐĐ", "NET ĐĐ", "GHI CHÚ"];
 
     details.forEach((td, tIdx) => {
       parts.push(
@@ -437,7 +457,7 @@ function buildTeamCompetitionSectionXml(model, romanNum) {
       );
 
       if (!td.rows || td.rows.length === 0) {
-        parts.push(buildParagraphXml("Chưa có VĐV nào được đánh dấu cho đội này.", { italic: true, size: 19 }));
+        parts.push(buildParagraphXml(isEn ? "No players assigned to this team yet." : "Chưa có VĐV nào được đánh dấu cho đội này.", { italic: true, size: 19 }));
         return;
       }
 
@@ -483,19 +503,24 @@ function buildTeamCompetitionSectionXml(model, romanNum) {
   return parts.join("");
 }
 
-function buildMatchPlaySectionXml(model, romanNum) {
+function buildMatchPlaySectionXml(model, romanNum, lang = "vi") {
   const mp = model.matchPlay;
   if (!mp) return "";
+  const isEn = lang === "en";
   const parts = [
-    buildSectionHeadingXml(`${toRoman(romanNum)}. KẾT QUẢ ĐỐI KHÁNG THEO NGÀY`),
+    buildSectionHeadingXml(`${toRoman(romanNum)}. ${isEn ? "MATCH PLAY RESULTS BY DAY" : "KẾT QUẢ ĐỐI KHÁNG THEO NGÀY"}`),
     buildParagraphXml(
-      `${mp.teamAName}: ${mp.confirmedA} điểm  |  ${mp.teamBName}: ${mp.confirmedB} điểm  |  Kết luận: ${mp.championLabel} (${mp.countFinished}/${mp.totalMatches} trận)`,
+      isEn
+        ? `${mp.teamAName}: ${mp.confirmedA} pts  |  ${mp.teamBName}: ${mp.confirmedB} pts  |  Status: ${mp.championLabel} (${mp.countFinished}/${mp.totalMatches} matches)`
+        : `${mp.teamAName}: ${mp.confirmedA} điểm  |  ${mp.teamBName}: ${mp.confirmedB} điểm  |  Kết luận: ${mp.championLabel} (${mp.countFinished}/${mp.totalMatches} trận)`,
       { align: "center", bold: true, size: 22, spaceBefore: 40, spaceAfter: 100 }
     )
   ];
 
   const cols = [850, 800, 2650, 2650, 1100, 1650];
-  const headers = ["TRẬN", "TT", mp.teamAName, mp.teamBName, "CHẤP", "KẾT QUẢ"];
+  const headers = isEn
+    ? ["MATCH", "FMT", mp.teamAName, mp.teamBName, "H-CAP", "RESULT"]
+    : ["TRẬN", "TT", mp.teamAName, mp.teamBName, "CHẤP", "KẾT QUẢ"];
 
   (mp.days || []).forEach((day) => {
     parts.push(
@@ -505,7 +530,7 @@ function buildMatchPlaySectionXml(model, romanNum) {
       )
     );
     if (!day.matches || day.matches.length === 0) {
-      parts.push(buildParagraphXml("Chưa có trận đấu trong ngày này.", { italic: true, size: 20 }));
+      parts.push(buildParagraphXml(isEn ? "No matches scheduled for this day." : "Chưa có trận đấu trong ngày này.", { italic: true, size: 20 }));
       return;
     }
 
@@ -546,11 +571,17 @@ function buildMatchPlaySectionXml(model, romanNum) {
   return parts.join("");
 }
 
-function buildScorecardsSectionXml(model, romanNum, onProgress = null) {
+function buildScorecardsSectionXml(model, romanNum, onProgress = null, lang = "vi") {
   const cards = model.scorecards || [];
-  const parts = [buildSectionHeadingXml(`${toRoman(romanNum)}. PHIẾU KẾT QUẢ CHI TIẾT (18 HỐ)`, { pageBreakBefore: true })];
+  const isEn = lang === "en";
+  const parts = [
+    buildSectionHeadingXml(
+      `${toRoman(romanNum)}. ${isEn ? "DETAILED SCORECARDS (18 HOLES)" : "PHIẾU KẾT QUẢ CHI TIẾT (18 HỐ)"}`,
+      { pageBreakBefore: true }
+    )
+  ];
   if (cards.length === 0) {
-    parts.push(buildParagraphXml("Chưa có phiếu điểm chi tiết.", { italic: true, size: 20 }));
+    parts.push(buildParagraphXml(isEn ? "No detailed scorecards yet." : "Chưa có phiếu điểm chi tiết.", { italic: true, size: 20 }));
     return parts.join("");
   }
 
@@ -560,7 +591,7 @@ function buildScorecardsSectionXml(model, romanNum, onProgress = null) {
     const hCells = [nineLabel, ...holes.map((h) => String(h.holeNumber)), sumLabel];
     const pCells = ["Par", ...holes.map((h) => String(h.par)), String(parSum)];
     const sCells = [
-      kind === "stroke" ? "Gậy" : "Thắng",
+      kind === "stroke" ? (isEn ? "Score" : "Gậy") : isEn ? "Win" : "Thắng",
       ...holes.map((h) => h.text),
       scoreSum !== undefined ? String(scoreSum) : "-"
     ];
@@ -701,6 +732,8 @@ function buildHeaderXml(model, options, hasLogoMedia) {
 export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = {}) {
   const safeModel = model || {};
   const opts = rawOptions || safeModel.options || {};
+  const lang = opts.lang === "en" ? "en" : "vi";
+  const isEn = lang === "en";
   const h = safeModel.header || {};
   const onProgress =
     typeof assetOptions?.onProgress === "function"
@@ -720,16 +753,22 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
 
   let romanIdx = 1;
   const bodyBlocks = [
-    buildParagraphXml(h.title || "KẾT QUẢ GIẢI GOLF", { align: "center", bold: true, size: 28, spaceBefore: 0, spaceAfter: 40 }),
+    buildParagraphXml(h.title || (isEn ? "TOURNAMENT RESULTS" : "KẾT QUẢ GIẢI GOLF"), { align: "center", bold: true, size: 28, spaceBefore: 0, spaceAfter: 40 }),
     buildParagraphXml(h.dateLine || "", { align: "center", italic: true, size: 22, spaceBefore: 0, spaceAfter: 60 })
   ];
 
   if (opts.includeMetadata) {
+    const metaLine = isEn
+      ? `Course: ${h.coursesText || ""} | Format: ${h.formatLabel || ""} | Status: ${h.resultStatusLabel || ""} (${h.officialLockedAtText || h.exportedAtText || ""})`
+      : `Sân: ${h.coursesText || ""} | Thể thức: ${h.formatLabel || ""} | Trạng thái: ${h.resultStatusLabel || ""} (${h.officialLockedAtText || h.exportedAtText || ""})`;
     bodyBlocks.push(
-      buildParagraphXml(
-        `Sân: ${h.coursesText || ""} | Thể thức: ${h.formatLabel || ""} | Trạng thái: ${h.resultStatusLabel || ""} (${h.officialLockedAtText || h.exportedAtText || ""})`,
-        { align: "center", size: 18, color: "475569", spaceBefore: 0, spaceAfter: h.peoriaSummaryText ? 40 : 120 }
-      )
+      buildParagraphXml(metaLine, {
+        align: "center",
+        size: 18,
+        color: "475569",
+        spaceBefore: 0,
+        spaceAfter: h.peoriaSummaryText ? 40 : 120
+      })
     );
     if (h.peoriaSummaryText) {
       bodyBlocks.push(
@@ -746,43 +785,43 @@ export function buildOfficialDocxBytes(model, rawOptions = null, assetOptions = 
   }
 
   if (opts.includeTechnicalPrizes) {
-    bodyBlocks.push(buildTechnicalSectionXml(safeModel, romanIdx++));
+    bodyBlocks.push(buildTechnicalSectionXml(safeModel, romanIdx++, lang));
   }
 
   if (safeModel.mode === "stroke") {
     if (opts.includeMainPrizes) {
-      bodyBlocks.push(buildStrokeMainPrizesXml(safeModel, romanIdx++));
+      bodyBlocks.push(buildStrokeMainPrizesXml(safeModel, romanIdx++, lang));
     }
     if (opts.includeGrossLeaderboard) {
       bodyBlocks.push(
-        buildSectionHeadingXml(`${toRoman(romanIdx++)}. BẢNG XẾP HẠNG GROSS`, { pageBreakBefore: true }),
-        buildLeaderboardTableXml("Tổng sắp Gross toàn giải", safeModel.grossLeaderboard || [], safeModel.formatType, true)
+        buildSectionHeadingXml(`${toRoman(romanIdx++)}. ${isEn ? "GROSS LEADERBOARD" : "BẢNG XẾP HẠNG GROSS"}`, { pageBreakBefore: true }),
+        buildLeaderboardTableXml(isEn ? "Overall Gross Standings" : "Tổng sắp Gross toàn giải", safeModel.grossLeaderboard || [], safeModel.formatType, true, lang)
       );
     }
     if (opts.includeNetLeaderboard) {
-      const label = safeModel.formatType === "stroke_stableford" ? "ĐIỂM STABLEFORD" : "NET";
+      const label = safeModel.formatType === "stroke_stableford" ? (isEn ? "STABLEFORD POINTS" : "ĐIỂM STABLEFORD") : "NET";
       bodyBlocks.push(
-        buildSectionHeadingXml(`${toRoman(romanIdx++)}. BẢNG XẾP HẠNG ${label}`, { pageBreakBefore: true }),
-        buildLeaderboardTableXml(`Tổng sắp ${label} toàn giải`, safeModel.netLeaderboard || [], safeModel.formatType, true)
+        buildSectionHeadingXml(`${toRoman(romanIdx++)}. ${isEn ? `${label} LEADERBOARD` : `BẢNG XẾP HẠNG ${label}`}`, { pageBreakBefore: true }),
+        buildLeaderboardTableXml(isEn ? `Overall ${label} Standings` : `Tổng sắp ${label} toàn giải`, safeModel.netLeaderboard || [], safeModel.formatType, true, lang)
       );
     }
     if (opts.includeDivisionLeaderboards) {
-      bodyBlocks.push(buildSectionHeadingXml(`${toRoman(romanIdx++)}. BẢNG XẾP HẠNG THEO BẢNG ĐẤU`, { pageBreakBefore: true }));
+      bodyBlocks.push(buildSectionHeadingXml(`${toRoman(romanIdx++)}. ${isEn ? "DIVISION LEADERBOARDS" : "BẢNG XẾP HẠNG THEO BẢNG ĐẤU"}`, { pageBreakBefore: true }));
       (safeModel.divisionLeaderboards || []).forEach((div) => {
-        bodyBlocks.push(buildLeaderboardTableXml(div.headerTitle, div.rows || [], safeModel.formatType, false));
+        bodyBlocks.push(buildLeaderboardTableXml(div.headerTitle, div.rows || [], safeModel.formatType, false, lang));
       });
     }
     if (opts.includeTeamCompetition && safeModel.teamCompetition?.enabled) {
-      bodyBlocks.push(buildTeamCompetitionSectionXml(safeModel, romanIdx++));
+      bodyBlocks.push(buildTeamCompetitionSectionXml(safeModel, romanIdx++, lang));
     }
   } else if (opts.includeMatchPlayByDay) {
-    bodyBlocks.push(buildMatchPlaySectionXml(safeModel, romanIdx++));
+    bodyBlocks.push(buildMatchPlaySectionXml(safeModel, romanIdx++, lang));
   }
 
   emitProgress(onProgress, 48, "Đang hoàn thiện bảng kết quả chính...");
 
   if (opts.includeScorecards) {
-    bodyBlocks.push(buildScorecardsSectionXml(safeModel, romanIdx++, onProgress));
+    bodyBlocks.push(buildScorecardsSectionXml(safeModel, romanIdx++, onProgress, lang));
   }
 
   emitProgress(onProgress, 88, "Đang đóng gói tệp Word (.docx) và manifest...");

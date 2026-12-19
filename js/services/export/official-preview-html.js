@@ -12,9 +12,10 @@ function toRoman(num) {
   return map[num - 1] || String(num);
 }
 
-function renderTechnicalSectionHtml(model, romanNum) {
+function renderTechnicalSectionHtml(model, romanNum, lang = "vi") {
   const tech = model.technicalPrizes;
   if (!tech) return "";
+  const isEn = lang === "en";
 
   const renderGroupRows = (rows) =>
     rows
@@ -34,8 +35,8 @@ function renderTechnicalSectionHtml(model, romanNum) {
   return `
     <section class="doc-section">
       <div class="doc-section-heading">
-        <span>${escapeHtml(`${toRoman(romanNum)}. GIẢI KỸ THUẬT:`)}</span>
-        <span class="tech-placeholder-pill">Khu vực để trống (BTC nhập thủ công trong Word)</span>
+        <span>${escapeHtml(`${toRoman(romanNum)}. ${isEn ? "TECHNICAL PRIZES:" : "GIẢI KỸ THUẬT:"}`)}</span>
+        <span class="tech-placeholder-pill">${isEn ? "Blank area (Committee fills manually in Word)" : "Khu vực để trống (BTC nhập thủ công trong Word)"}</span>
       </div>
       <table class="tech-table">
         <tbody>
@@ -48,9 +49,11 @@ function renderTechnicalSectionHtml(model, romanNum) {
   `;
 }
 
-function renderStrokeMainPrizesHtml(model, romanNum) {
+function renderStrokeMainPrizesHtml(model, romanNum, lang = "vi") {
   const mp = model.mainPrizes;
   if (!mp) return "";
+  const isEn = lang === "en";
+  const golferColLabel = isEn ? "GOLFER NAME" : "TÊN GOLFER";
 
   const grandHtml =
     mp.grandPrizes && mp.grandPrizes.length > 0
@@ -59,7 +62,7 @@ function renderStrokeMainPrizesHtml(model, romanNum) {
           <thead>
             <tr>
               <th class="col-award"></th>
-              <th class="col-golfer">TÊN GOLFER</th>
+              <th class="col-golfer">${golferColLabel}</th>
               <th class="col-num">GROSS</th>
               <th class="col-num">HDC</th>
               <th class="col-num">NET</th>
@@ -94,7 +97,7 @@ function renderStrokeMainPrizesHtml(model, romanNum) {
           <thead>
             <tr>
               <th class="col-award cell-div-title">${escapeHtml(div.headerTitle)}</th>
-              <th class="col-golfer">TÊN GOLFER</th>
+              <th class="col-golfer">${golferColLabel}</th>
               <th class="col-num">GROSS</th>
               <th class="col-num">HDC</th>
               <th class="col-num">
@@ -128,38 +131,39 @@ function renderStrokeMainPrizesHtml(model, romanNum) {
 
   return `
     <section class="doc-section">
-      <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. GIẢI THƯỞNG CHÍNH`)}</div>
+      <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. ${isEn ? "MAIN PRIZES" : "GIẢI THƯỞNG CHÍNH"}`)}</div>
       ${grandHtml}
       ${divisionsHtml}
     </section>
   `;
 }
 
-function renderStrokeLeaderboardTableHtml(title, rows, formatType, showDivisionCol = true) {
+function renderStrokeLeaderboardTableHtml(title, rows, formatType, showDivisionCol = true, lang = "vi") {
   const isStableford = formatType === "stroke_stableford";
+  const isEn = lang === "en";
   if (!rows || rows.length === 0) {
     return `
       <div class="sub-block">
         <div class="sub-block-title">${escapeHtml(title)}</div>
-        <div class="empty-note">Chưa có dữ liệu golfer thi đấu.</div>
+        <div class="empty-note">${isEn ? "No golfer score data yet." : "Chưa có dữ liệu golfer thi đấu."}</div>
       </div>
     `;
   }
 
   return `
     <div class="sub-block">
-      <div class="sub-block-title">${escapeHtml(title)} (${rows.length} Golfer)</div>
+      <div class="sub-block-title">${escapeHtml(title)} (${rows.length} ${isEn ? "Golfers" : "Golfer"})</div>
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width:7%">HẠNG</th>
-            <th style="width:31%">TÊN GOLFER</th>
-            ${showDivisionCol ? `<th style="width:12%">BẢNG</th>` : ""}
-            <th style="width:10%">SÂN</th>
+            <th style="width:7%">${isEn ? "RANK" : "HẠNG"}</th>
+            <th style="width:31%">${isEn ? "GOLFER NAME" : "TÊN GOLFER"}</th>
+            ${showDivisionCol ? `<th style="width:12%">${isEn ? "DIV" : "BẢNG"}</th>` : ""}
+            <th style="width:10%">${isEn ? "COURSE" : "SÂN"}</th>
             <th style="width:10%">THRU</th>
             <th style="width:10%">HDC</th>
             <th style="width:10%">GROSS</th>
-            <th style="width:10%">${isStableford ? "ĐIỂM" : "NET"}</th>
+            <th style="width:10%">${isStableford ? (isEn ? "POINTS" : "ĐIỂM") : "NET"}</th>
           </tr>
         </thead>
         <tbody>
@@ -188,12 +192,19 @@ function renderStrokeLeaderboardTableHtml(title, rows, formatType, showDivisionC
   `;
 }
 
-function renderTeamCompetitionSectionHtml(model, romanNum) {
+function renderTeamCompetitionSectionHtml(model, romanNum, lang = "vi") {
   const tc = model.teamCompetition;
   if (!tc || !tc.enabled) return "";
+  const isEn = lang === "en";
 
-  const headingUpper = String(tc.title || "GIẢI ĐỒNG ĐỘI").trim().toUpperCase();
-  const headingText = headingUpper.startsWith("KẾT QUẢ") ? headingUpper : `KẾT QUẢ ${headingUpper}`;
+  const headingUpper = String(tc.title || (isEn ? "TEAM COMPETITION" : "GIẢI ĐỒNG ĐỘI")).trim().toUpperCase();
+  const headingText = isEn
+    ? headingUpper.startsWith("RESULTS")
+      ? headingUpper
+      : `RESULTS — ${headingUpper}`
+    : headingUpper.startsWith("KẾT QUẢ")
+      ? headingUpper
+      : `KẾT QUẢ ${headingUpper}`;
   const standings = tc.standings || [];
   const divisions = tc.divisions || [];
   const details = tc.teamDetails || [];
@@ -202,27 +213,28 @@ function renderTeamCompetitionSectionHtml(model, romanNum) {
     return `
       <section class="doc-section">
         <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. ${headingText}`)}</div>
-        <div class="empty-note">Chưa có dữ liệu đội thi đấu đồng đội.</div>
+        <div class="empty-note">${isEn ? "No team competition data yet." : "Chưa có dữ liệu đội thi đấu đồng đội."}</div>
       </section>
     `;
   }
 
+  const playerUnit = isEn ? "Players" : "VĐV";
   const standingsTableHtml = `
     <div class="sub-block">
-      <div class="sub-block-title">1. Bảng Tổng Sắp ${escapeHtml(tc.title)} (${standings.length} Đội)</div>
+      <div class="sub-block-title">${isEn ? `1. ${escapeHtml(tc.title)} Standings (${standings.length} Teams)` : `1. Bảng Tổng Sắp ${escapeHtml(tc.title)} (${standings.length} Đội)`}</div>
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width:15%">GIẢI / HẠNG</th>
-            <th style="width:27%">CLB / ĐỘI</th>
+            <th style="width:15%">${isEn ? "AWARD / RANK" : "GIẢI / HẠNG"}</th>
+            <th style="width:27%">${isEn ? "CLUB / TEAM" : "CLB / ĐỘI"}</th>
             ${divisions
               .map(
                 (d) =>
                   `<th>${escapeHtml(d.name.toUpperCase())}<div class="cut-sub">(Top ${tc.countBestPerDiv})</div></th>`
               )
               .join("")}
-            <th style="width:14%">TỔNG NET<div class="cut-sub">(${tc.targetCountedTotal} VĐV)</div></th>
-            <th style="width:12%">TỔNG HDC<div class="cut-sub">(${tc.targetCountedTotal} VĐV)</div></th>
+            <th style="width:14%">${isEn ? "TOTAL NET" : "TỔNG NET"}<div class="cut-sub">(${tc.targetCountedTotal} ${playerUnit})</div></th>
+            <th style="width:12%">${isEn ? "TOTAL HDC" : "TỔNG HDC"}<div class="cut-sub">(${tc.targetCountedTotal} ${playerUnit})</div></th>
           </tr>
         </thead>
         <tbody>
@@ -261,7 +273,7 @@ function renderTeamCompetitionSectionHtml(model, romanNum) {
     details.length > 0
       ? `
         <div class="sub-block">
-          <div class="sub-block-title">2. Chi Tiết Kết Quả Vận Động Viên Theo Từng Đội</div>
+          <div class="sub-block-title">${isEn ? "2. Player Breakdown by Team" : "2. Chi Tiết Kết Quả Vận Động Viên Theo Từng Đội"}</div>
           ${details
             .map(
               (td, idx) => `
@@ -276,13 +288,13 @@ function renderTeamCompetitionSectionHtml(model, romanNum) {
                         <table class="data-table">
                           <thead>
                             <tr>
-                              <th style="width:10%">BẢNG</th>
-                              <th style="width:32%">TÊN VĐV</th>
+                              <th style="width:10%">${isEn ? "DIV" : "BẢNG"}</th>
+                              <th style="width:32%">${isEn ? "PLAYER NAME" : "TÊN VĐV"}</th>
                               <th style="width:9%">THRU</th>
                               <th style="width:9%">GROSS</th>
-                              <th style="width:13%">HDC ĐĐ</th>
-                              <th style="width:12%">NET ĐĐ</th>
-                              <th style="width:15%">GHI CHÚ</th>
+                              <th style="width:13%">${isEn ? "TEAM HDC" : "HDC ĐĐ"}</th>
+                              <th style="width:12%">${isEn ? "TEAM NET" : "NET ĐĐ"}</th>
+                              <th style="width:15%">${isEn ? "STATUS" : "GHI CHÚ"}</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -310,7 +322,7 @@ function renderTeamCompetitionSectionHtml(model, romanNum) {
                           </tbody>
                         </table>
                       `
-                      : `<div class="empty-note">Chưa có VĐV nào được đánh dấu cho đội này.</div>`
+                      : `<div class="empty-note">${isEn ? "No players assigned to this team yet." : "Chưa có VĐV nào được đánh dấu cho đội này."}</div>`
                   }
                 </div>
               `
@@ -330,17 +342,18 @@ function renderTeamCompetitionSectionHtml(model, romanNum) {
   `;
 }
 
-function renderMatchPlayDaysHtml(model, romanNum) {
+function renderMatchPlayDaysHtml(model, romanNum, lang = "vi") {
   const mp = model.matchPlay;
   if (!mp) return "";
+  const isEn = lang === "en";
 
   const summaryHtml = `
     <div class="mp-summary-box">
-      <span><strong>${escapeHtml(mp.teamAName)}:</strong> ${escapeHtml(String(mp.confirmedA))} điểm</span>
+      <span><strong>${escapeHtml(mp.teamAName)}:</strong> ${escapeHtml(String(mp.confirmedA))} ${isEn ? "pts" : "điểm"}</span>
       <span>•</span>
-      <span><strong>${escapeHtml(mp.teamBName)}:</strong> ${escapeHtml(String(mp.confirmedB))} điểm</span>
+      <span><strong>${escapeHtml(mp.teamBName)}:</strong> ${escapeHtml(String(mp.confirmedB))} ${isEn ? "pts" : "điểm"}</span>
       <span>•</span>
-      <span><strong>Kết luận:</strong> ${escapeHtml(mp.championLabel)} (${mp.countFinished}/${mp.totalMatches} trận)</span>
+      <span><strong>${isEn ? "Status:" : "Kết luận:"}</strong> ${escapeHtml(mp.championLabel)} (${mp.countFinished}/${mp.totalMatches} ${isEn ? "matches" : "trận"})</span>
     </div>
   `;
 
@@ -350,7 +363,7 @@ function renderMatchPlayDaysHtml(model, romanNum) {
         return `
           <div class="sub-block">
             <div class="sub-block-title">${escapeHtml(day.title)}</div>
-            <div class="empty-note">Chưa có trận đấu trong ngày này.</div>
+            <div class="empty-note">${isEn ? "No matches scheduled for this day." : "Chưa có trận đấu trong ngày này."}</div>
           </div>
         `;
       }
@@ -360,12 +373,12 @@ function renderMatchPlayDaysHtml(model, romanNum) {
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width:9%">TRẬN</th>
-                <th style="width:8%">THỂ THỨC</th>
+                <th style="width:9%">${isEn ? "MATCH" : "TRẬN"}</th>
+                <th style="width:8%">${isEn ? "FORMAT" : "THỂ THỨC"}</th>
                 <th style="width:27%">${escapeHtml(mp.teamAName)}</th>
                 <th style="width:27%">${escapeHtml(mp.teamBName)}</th>
-                <th style="width:11%">CHẤP</th>
-                <th style="width:18%">KẾT QUẢ</th>
+                <th style="width:11%">${isEn ? "H-CAP" : "CHẤP"}</th>
+                <th style="width:18%">${isEn ? "RESULT" : "KẾT QUẢ"}</th>
               </tr>
             </thead>
             <tbody>
@@ -392,14 +405,15 @@ function renderMatchPlayDaysHtml(model, romanNum) {
 
   return `
     <section class="doc-section">
-      <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. KẾT QUẢ ĐỐI KHÁNG THEO NGÀY`)}</div>
+      <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. ${isEn ? "MATCH PLAY RESULTS BY DAY" : "KẾT QUẢ ĐỐI KHÁNG THEO NGÀY"}`)}</div>
       ${summaryHtml}
       ${dayTables}
     </section>
   `;
 }
 
-function renderScorecardBlockHtml(card) {
+function renderScorecardBlockHtml(card, lang = "vi") {
+  const isEn = lang === "en";
   const renderNineTable = (nineLabel, holes, sumLabel, parSum, scoreSum) => `
     <table class="sc-table">
       <thead>
@@ -416,7 +430,7 @@ function renderScorecardBlockHtml(card) {
           <td class="cell-bold">${parSum}</td>
         </tr>
         <tr>
-          <td class="cell-bold">${card.kind === "stroke" ? "Gậy" : "Thắng"}</td>
+          <td class="cell-bold">${card.kind === "stroke" ? (isEn ? "Score" : "Gậy") : isEn ? "Win" : "Thắng"}</td>
           ${holes.map((h) => `<td class="cell-bold">${escapeHtml(h.text)}</td>`).join("")}
           <td class="cell-bold">${scoreSum !== undefined ? escapeHtml(String(scoreSum)) : "-"}</td>
         </tr>
@@ -437,20 +451,22 @@ function renderScorecardBlockHtml(card) {
   `;
 }
 
-function renderScorecardsSectionHtml(model, romanNum) {
+function renderScorecardsSectionHtml(model, romanNum, lang = "vi") {
   const cards = model.scorecards || [];
+  const isEn = lang === "en";
+  const headingTitle = `${toRoman(romanNum)}. ${isEn ? "DETAILED SCORECARDS (18 HOLES)" : "PHIẾU KẾT QUẢ CHI TIẾT (18 HỐ)"}`;
   if (cards.length === 0) {
     return `
       <section class="doc-section">
-        <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. PHIẾU KẾT QUẢ CHI TIẾT (18 HỐ)`)}</div>
-        <div class="empty-note">Chưa có phiếu điểm chi tiết.</div>
+        <div class="doc-section-heading">${escapeHtml(headingTitle)}</div>
+        <div class="empty-note">${isEn ? "No detailed scorecards yet." : "Chưa có phiếu điểm chi tiết."}</div>
       </section>
     `;
   }
   return `
     <section class="doc-section">
-      <div class="doc-section-heading">${escapeHtml(`${toRoman(romanNum)}. PHIẾU KẾT QUẢ CHI TIẾT (18 HỐ)`)} (${cards.length})</div>
-      ${cards.map(renderScorecardBlockHtml).join("")}
+      <div class="doc-section-heading">${escapeHtml(headingTitle)} (${cards.length})</div>
+      ${cards.map((c) => renderScorecardBlockHtml(c, lang)).join("")}
     </section>
   `;
 }
@@ -727,55 +743,57 @@ export const PREVIEW_DOCUMENT_CSS = `
 export function renderOfficialExportPreviewHtml(model, rawOptions = null) {
   if (!model || !model.header) return "";
   const opts = rawOptions || model.options || {};
+  const lang = opts.lang === "en" ? "en" : "vi";
+  const isEn = lang === "en";
   const h = model.header;
 
   let romanIdx = 1;
   const sections = [];
 
   if (opts.includeTechnicalPrizes) {
-    sections.push(renderTechnicalSectionHtml(model, romanIdx++));
+    sections.push(renderTechnicalSectionHtml(model, romanIdx++, lang));
   }
 
   if (model.mode === "stroke") {
     if (opts.includeMainPrizes) {
-      sections.push(renderStrokeMainPrizesHtml(model, romanIdx++));
+      sections.push(renderStrokeMainPrizesHtml(model, romanIdx++, lang));
     }
     if (opts.includeGrossLeaderboard) {
       sections.push(`
         <section class="doc-section">
-          <div class="doc-section-heading">${escapeHtml(`${toRoman(romanIdx++)}. BẢNG XẾP HẠNG GROSS`)}</div>
-          ${renderStrokeLeaderboardTableHtml("Tổng sắp Gross toàn giải", model.grossLeaderboard, model.formatType, true)}
+          <div class="doc-section-heading">${escapeHtml(`${toRoman(romanIdx++)}. ${isEn ? "GROSS LEADERBOARD" : "BẢNG XẾP HẠNG GROSS"}`)}</div>
+          ${renderStrokeLeaderboardTableHtml(isEn ? "Overall Gross Standings" : "Tổng sắp Gross toàn giải", model.grossLeaderboard, model.formatType, true, lang)}
         </section>
       `);
     }
     if (opts.includeNetLeaderboard) {
-      const label = model.formatType === "stroke_stableford" ? "ĐIỂM STABLEFORD" : "NET";
+      const label = model.formatType === "stroke_stableford" ? (isEn ? "STABLEFORD POINTS" : "ĐIỂM STABLEFORD") : "NET";
       sections.push(`
         <section class="doc-section">
-          <div class="doc-section-heading">${escapeHtml(`${toRoman(romanIdx++)}. BẢNG XẾP HẠNG ${label}`)}</div>
-          ${renderStrokeLeaderboardTableHtml(`Tổng sắp ${label} toàn giải`, model.netLeaderboard, model.formatType, true)}
+          <div class="doc-section-heading">${escapeHtml(`${toRoman(romanIdx++)}. ${isEn ? `${label} LEADERBOARD` : `BẢNG XẾP HẠNG ${label}`}`)}</div>
+          ${renderStrokeLeaderboardTableHtml(isEn ? `Overall ${label} Standings` : `Tổng sắp ${label} toàn giải`, model.netLeaderboard, model.formatType, true, lang)}
         </section>
       `);
     }
     if (opts.includeDivisionLeaderboards) {
       sections.push(`
         <section class="doc-section">
-          <div class="doc-section-heading">${escapeHtml(`${toRoman(romanIdx++)}. BẢNG XẾP HẠNG THEO BẢNG ĐẤU`)}</div>
+          <div class="doc-section-heading">${escapeHtml(`${toRoman(romanIdx++)}. ${isEn ? "DIVISION LEADERBOARDS" : "BẢNG XẾP HẠNG THEO BẢNG ĐẤU"}`)}</div>
           ${(model.divisionLeaderboards || [])
-            .map((d) => renderStrokeLeaderboardTableHtml(d.headerTitle, d.rows, model.formatType, false))
+            .map((d) => renderStrokeLeaderboardTableHtml(d.headerTitle, d.rows, model.formatType, false, lang))
             .join("")}
         </section>
       `);
     }
     if (opts.includeTeamCompetition && model.teamCompetition?.enabled) {
-      sections.push(renderTeamCompetitionSectionHtml(model, romanIdx++));
+      sections.push(renderTeamCompetitionSectionHtml(model, romanIdx++, lang));
     }
   } else if (opts.includeMatchPlayByDay) {
-    sections.push(renderMatchPlayDaysHtml(model, romanIdx++));
+    sections.push(renderMatchPlayDaysHtml(model, romanIdx++, lang));
   }
 
   if (opts.includeScorecards) {
-    sections.push(renderScorecardsSectionHtml(model, romanIdx++));
+    sections.push(renderScorecardsSectionHtml(model, romanIdx++, lang));
   }
 
   const watermarkHtml = opts.includeWatermark
@@ -790,9 +808,9 @@ export function renderOfficialExportPreviewHtml(model, rawOptions = null) {
   const metaHtml = opts.includeMetadata
     ? `
       <div class="doc-meta-line">
-        <strong>Sân:</strong> ${escapeHtml(h.coursesText)} •
-        <strong>Thể thức:</strong> ${escapeHtml(h.formatLabel)} •
-        <strong>Trạng thái:</strong> ${escapeHtml(h.resultStatusLabel)} (${escapeHtml(h.officialLockedAtText || h.exportedAtText)})
+        <strong>${isEn ? "Course:" : "Sân:"}</strong> ${escapeHtml(h.coursesText)} •
+        <strong>${isEn ? "Format:" : "Thể thức:"}</strong> ${escapeHtml(h.formatLabel)} •
+        <strong>${isEn ? "Status:" : "Trạng thái:"}</strong> ${escapeHtml(h.resultStatusLabel)} (${escapeHtml(h.officialLockedAtText || h.exportedAtText)})
       </div>
       ${h.peoriaSummaryText ? `<div class="doc-meta-line" style="font-style:italic;margin-top:2px;">${escapeHtml(h.peoriaSummaryText)}</div>` : ""}
     `

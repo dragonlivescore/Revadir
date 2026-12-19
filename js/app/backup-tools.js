@@ -424,6 +424,18 @@ export const backupToolsMixin = {
     }
   },
 
+  async setOfficialExportOption(key, value) {
+    if (!this.state.tournament) return;
+    try {
+      const [ui, exportSvc] = await Promise.all([loadAdminUI(), loadOfficialExportService()]);
+      const next = { ...(this.state.officialExportOptions || {}), [key]: value };
+      this.state.officialExportOptions = exportSvc.resolveExportOptions(this.state.tournament, next);
+      ui.renderOfficialExportModal?.(this, exportSvc);
+    } catch (err) {
+      log.logError(err, { details: { action: "setOfficialExportOption", key } });
+    }
+  },
+
   async downloadOfficialExportWord() {
     if (!this.state.tournament) return null;
     try {

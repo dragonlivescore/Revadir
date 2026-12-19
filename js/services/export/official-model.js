@@ -33,6 +33,7 @@ import { sanitizeTournamentSlug } from "../data/constants.js";
 import { buildExportManifest, formatVietnamDateStamp } from "./manifest.js";
 
 export const DEFAULT_EXPORT_OPTIONS = Object.freeze({
+  lang: "vi",
   includeTechnicalPrizes: true,
   includeMainPrizes: true,
   includeGrossLeaderboard: false,
@@ -53,6 +54,7 @@ export function resolveExportOptions(tournament, overrides = {}) {
     ...(overrides && typeof overrides === "object" ? overrides : {})
   };
   return {
+    lang: merged.lang === "en" ? "en" : "vi",
     includeTechnicalPrizes: Boolean(merged.includeTechnicalPrizes),
     includeMainPrizes: Boolean(merged.includeMainPrizes),
     includeGrossLeaderboard: Boolean(merged.includeGrossLeaderboard),
@@ -118,25 +120,53 @@ export function formatDateTimeVN(ts) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
 }
 
-function formatFormalDateLine(settings = {}, fallbackTs = Date.now()) {
+const MONTH_ABBR_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatCourseLabel(cid, lang = "vi") {
+  const cData = getCourseData(cid);
+  const raw = String(cData.fullLabel || cData.name || cid || "");
+  if (lang !== "en") return raw;
+  return raw.replace(/^Sân\s+/i, "Course ").replace(/\bHố\s+/gi, "Holes ");
+}
+
+function formatCourseShortName(cid, lang = "vi") {
+  const cData = getCourseData(cid);
+  const raw = String(cData.name || cid || "");
+  if (lang !== "en") return raw;
+  return raw.replace(/^Sân\s+/i, "Course ");
+}
+
+function formatFormalDateLine(settings = {}, fallbackTs = Date.now(), lang = "vi") {
   const venueUpper = String(VENUE_INFO.name || "DRAGON GOLF LINKS").toUpperCase();
   const rawDate = String(settings.endDate || settings.startDate || "").trim();
   const ymdMatch = rawDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  let day;
+  let month;
+  let year;
   if (ymdMatch) {
-    const day = ymdMatch[3].padStart(2, "0");
-    const month = ymdMatch[2].padStart(2, "0");
-    const year = ymdMatch[1];
-    return `${venueUpper}, ngày ${day} tháng ${month} năm ${year}`;
+    day = ymdMatch[3].padStart(2, "0");
+    month = ymdMatch[2].padStart(2, "0");
+    year = ymdMatch[1];
+  } else {
+    const d = new Date(Number(fallbackTs) || Date.now());
+    day = String(d.getDate()).padStart(2, "0");
+    month = String(d.getMonth() + 1).padStart(2, "0");
+    year = String(d.getFullYear());
   }
-  const d = new Date(Number(fallbackTs) || Date.now());
-  const day = String(d.getDate()).padStart(2, "0");
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const year = d.getFullYear();
+  if (lang === "en") {
+    const monthIdx = Math.max(0, Math.min(11, parseInt(month, 10) - 1));
+    return `${venueUpper}, ${day}-${MONTH_ABBR_EN[monthIdx]}-${year}`;
+  }
   return `${venueUpper}, ngày ${day} tháng ${month} năm ${year}`;
 }
 
-function buildResultHeadline(rawName) {
-  const upper = String(rawName || "GIẢI GOLF").trim().toUpperCase();
+function buildResultHeadline(rawName, lang = "vi") {
+  const upper = String(rawName || (lang === "en" ? "GOLF TOURNAMENT" : "GIẢI GOLF")).trim().toUpperCase();
+  if (lang === "en") {
+    if (!upper) return "TOURNAMENT RESULTS";
+    if (upper.startsWith("TOURNAMENT RESULTS") || upper.startsWith("RESULTS")) return upper;
+    return `TOURNAMENT RESULTS — ${upper}`;
+  }
   if (!upper) return "KẾT QUẢ GIẢI GOLF";
   if (upper.startsWith("KẾT QUẢ")) return upper;
   if (upper.startsWith("GIẢI ")) return `KẾT QUẢ ${upper}`;
@@ -152,7 +182,17 @@ export function buildOfficialExportFilename(tournament, exportedAt = Date.now(),
   return `KetQua_${safeSlug}_${datePart}_${status}.docx`;
 }
 
-function getFormatLabel(formatType) {
+function getFormatLabel(formatType, lang = "vi") {
+  if (lang === "en") {
+    if (formatType === "stroke_sys36") return "Stroke Play • System 36";
+    if (formatType === "stroke_stableford") return "Stroke Play • Stableford";
+    if (formatType === "stroke_peoria") return "Stroke Play • Peoria";
+    if (formatType === "stroke_double_peoria") return "Stroke Play • Double Peoria";
+    if (formatType === "stroke_modified_peoria") return "Stroke Play • Modified Peoria";
+    if (formatType === "match_scratch") return "Match Play • Scratch (0 UP)";
+    if (formatType === "match_up_cap") return "Match Play • Starting UP";
+    return "Stroke Play • Net Score";
+  }
   const found = TOURNAMENT_FORMATS.find((f) => f.id === formatType);
   return found ? found.label : "Đấu Gậy (Stroke Play)";
 }
@@ -172,9 +212,13 @@ function sumSliceStats(golferEval, holeNumsSlice) {
   return count > 0 ? { strokes: sumStrokes, par: sumPar } : null;
 }
 
-function formatManualPrizeNote(reason) {
+function formatManualPrizeNote(reason, lang = "vi") {
   const clean = String(reason == null ? "" : reason).trim();
   if (!clean) return "";
+  if (lang === "en") {
+    if (/^\(Committee decision:/i.test(clean)) return clean;
+    return `(Committee decision: ${clean})`;
+  }
   if (/^\(BTC xác nhận:/i.test(clean)) return clean;
   return `(BTC xác nhận: ${clean})`;
 }
@@ -200,7 +244,7 @@ function hasMetricDiff(a, b, eps = 1e-6) {
 /**
  * Tạo giải thích countback / phân hạng khi đồng điểm giữa golfer đoạt giải và người xếp ngay sau cùng bảng/tiêu chí.
  */
-export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings = {}) {
+export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings = {}, lang = "vi") {
   if (!winner || !runnerUp) return "";
   if ((Number(winner.played) || 0) <= 0 || (Number(runnerUp.played) || 0) <= 0) return "";
   if (Boolean(winner.isFinished) !== Boolean(runnerUp.isFinished)) return "";
@@ -237,7 +281,9 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     rankingMode !== "gross" &&
     resolvePreferLowerHdcOnTie(settings, isBestNetScope ? "best_net" : "division");
   if (preferLowerHdc && hasMetricDiff(winner.numericHdc, runnerUp.numericHdc)) {
-    return `(thắng do HDC thấp hơn: ${formatHdcLabel(winner)} so với ${formatHdcLabel(runnerUp)} của ${runnerName})`;
+    return lang === "en"
+      ? `(won on lower Handicap: ${formatHdcLabel(winner)} vs ${formatHdcLabel(runnerUp)} of ${runnerName})`
+      : `(thắng do HDC thấp hơn: ${formatHdcLabel(winner)} so với ${formatHdcLabel(runnerUp)} của ${runnerName})`;
   }
 
   const rule = settings.countbackRule || "9_6_3_1";
@@ -259,34 +305,59 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
       const statsA = sumSliceStats(winner, sliceA);
       const statsB = sumSliceStats(runnerUp, sliceB);
       if (statsA && statsB && statsA.par === statsB.par) {
-        return `(thắng countback ${label} bằng ${statsA.strokes} gậy so với ${statsB.strokes} gậy của ${runnerName})`;
+        return lang === "en"
+          ? `(won countback ${label}: ${statsA.strokes} vs ${statsB.strokes} of ${runnerName})`
+          : `(thắng countback ${label} bằng ${statsA.strokes} gậy so với ${statsB.strokes} gậy của ${runnerName})`;
       }
     }
-    return `(thắng countback ${label} trước ${runnerName})`;
+    return lang === "en"
+      ? `(won countback ${label} over ${runnerName})`
+      : `(thắng countback ${label} trước ${runnerName})`;
   };
 
   if (rule === "9_6_3_1") {
     const slices =
       cbCtx.mode === "shared_nine" && cbCtx.sharedNineCode
-        ? [
-            [9, 18, `9 hố đường ${cbCtx.sharedNineCode}`],
-            [12, 18, `6 hố cuối đường ${cbCtx.sharedNineCode}`],
-            [15, 18, `3 hố cuối đường ${cbCtx.sharedNineCode}`],
-            [17, 18, `hố cuối đường ${cbCtx.sharedNineCode}`]
-          ]
-        : cbCtx.mode === "front_nine"
+        ? lang === "en"
           ? [
-              [9, 18, "9 hố đường đầu"],
-              [12, 18, "6 hố cuối đường đầu"],
-              [15, 18, "3 hố cuối đường đầu"],
-              [17, 18, "hố cuối đường đầu"]
+              [9, 18, `Course ${cbCtx.sharedNineCode} 9 holes`],
+              [12, 18, `Course ${cbCtx.sharedNineCode} last 6`],
+              [15, 18, `Course ${cbCtx.sharedNineCode} last 3`],
+              [17, 18, `Course ${cbCtx.sharedNineCode} last hole`]
             ]
           : [
-              [9, 18, "9 hố sau"],
-              [12, 18, "6 hố cuối"],
-              [15, 18, "3 hố cuối"],
-              [17, 18, "hố cuối"]
-            ];
+              [9, 18, `9 hố đường ${cbCtx.sharedNineCode}`],
+              [12, 18, `6 hố cuối đường ${cbCtx.sharedNineCode}`],
+              [15, 18, `3 hố cuối đường ${cbCtx.sharedNineCode}`],
+              [17, 18, `hố cuối đường ${cbCtx.sharedNineCode}`]
+            ]
+        : cbCtx.mode === "front_nine"
+          ? lang === "en"
+            ? [
+                [9, 18, "front 9"],
+                [12, 18, "front last 6"],
+                [15, 18, "front last 3"],
+                [17, 18, "front last hole"]
+              ]
+            : [
+                [9, 18, "9 hố đường đầu"],
+                [12, 18, "6 hố cuối đường đầu"],
+                [15, 18, "3 hố cuối đường đầu"],
+                [17, 18, "hố cuối đường đầu"]
+              ]
+          : lang === "en"
+            ? [
+                [9, 18, "back 9"],
+                [12, 18, "last 6"],
+                [15, 18, "last 3"],
+                [17, 18, "last hole"]
+              ]
+            : [
+                [9, 18, "9 hố sau"],
+                [12, 18, "6 hố cuối"],
+                [15, 18, "3 hố cuối"],
+                [17, 18, "hố cuối"]
+              ];
     for (const [sIdx, eIdx, label] of slices) {
       const txt = inspectSlice(sIdx, eIdx, label);
       if (txt) return txt;
@@ -299,13 +370,24 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
     const valA = StrokePlayEngine._getCountbackSliceMetric(winner, [hA], rankingMode, formatType);
     const valB = StrokePlayEngine._getCountbackSliceMetric(runnerUp, [hB], rankingMode, formatType);
     if (Math.abs(valA - valB) > 1e-6) {
-      const holeLabel = hA && hA === hB ? `hố #${hA}` : `lượt ${idx + 1}`;
-      return `(thắng countback ${holeLabel} trước ${runnerName})`;
+      const holeLabel =
+        hA && hA === hB
+          ? lang === "en"
+            ? `hole #${hA}`
+            : `hố #${hA}`
+          : lang === "en"
+            ? `step ${idx + 1}`
+            : `lượt ${idx + 1}`;
+      return lang === "en"
+        ? `(won countback ${holeLabel} over ${runnerName})`
+        : `(thắng countback ${holeLabel} trước ${runnerName})`;
     }
   }
 
   if (hasMetricDiff(winner.numericHdc, runnerUp.numericHdc)) {
-    return `(thắng nhờ HDC thấp hơn: ${formatHdcLabel(winner)} so với ${formatHdcLabel(runnerUp)} của ${runnerName})`;
+    return lang === "en"
+      ? `(won on lower Handicap: ${formatHdcLabel(winner)} vs ${formatHdcLabel(runnerUp)} of ${runnerName})`
+      : `(thắng nhờ HDC thấp hơn: ${formatHdcLabel(winner)} so với ${formatHdcLabel(runnerUp)} của ${runnerName})`;
   }
   return "";
 }
@@ -314,7 +396,7 @@ export function buildTieBreakExplanation(winner, runnerUp, rankingMode, settings
  * Khu vực Giải kỹ thuật luôn là placeholder để trống để BTC điền tay ngoài file Word.
  * Tuyệt đối không đồng bộ dữ liệu live vào đây.
  */
-export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"]) {
+export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"], lang = "vi") {
   const combos = Array.isArray(usedCourseCombos) && usedCourseCombos.length > 0 ? usedCourseCombos : ["AB"];
   const ntpSet = new Set();
   combos.forEach((cid) => {
@@ -365,7 +447,7 @@ export function buildTechnicalPrizePlaceholders(usedCourseCombos = ["AB"]) {
   }));
 
   return {
-    title: "I. GIẢI KỸ THUẬT:",
+    title: lang === "en" ? "I. TECHNICAL PRIZES:" : "I. GIẢI KỸ THUẬT:",
     isManualPlaceholder: true,
     longestDriveRows,
     nearestToPinRows
@@ -438,12 +520,21 @@ function projectGolferPublicRow(g, { useRawNet = false, settings = null } = {}) 
   };
 }
 
-function buildDivisionHeaderTitle(div) {
-  if (div?.isNoDivision) return "TOÀN GIẢI";
+function buildDivisionHeaderTitle(div, lang = "vi") {
+  if (div?.isNoDivision) return lang === "en" ? "OVERALL" : "TOÀN GIẢI";
   const rawName = String(div?.name || "").trim();
   const upper = rawName.toUpperCase();
-  if (upper === "TOÀN GIẢI") return "TOÀN GIẢI";
-  const prefix = upper.startsWith("BẢNG") ? upper : `BẢNG ${upper}`;
+  if (upper === "TOÀN GIẢI" || upper === "OVERALL") return lang === "en" ? "OVERALL" : "TOÀN GIẢI";
+  const prefix =
+    lang === "en"
+      ? upper.startsWith("DIVISION")
+        ? upper
+        : upper.startsWith("BẢNG ")
+          ? `DIVISION ${upper.replace(/^BẢNG\s+/, "").trim()}`
+          : `DIVISION ${upper}`
+      : upper.startsWith("BẢNG")
+        ? upper
+        : `BẢNG ${upper}`;
   const hasRangeInName = /\(\s*-?\d+\s*[-–]\s*-?\d+\s*\)/.test(upper);
   const isSpecialGroup = /LADY|NỮ|WOMAN|LADIES/.test(upper);
   if (!hasRangeInName && !isSpecialGroup && Number.isFinite(div?.minHdc) && Number.isFinite(div?.maxHdc)) {
@@ -452,7 +543,7 @@ function buildDivisionHeaderTitle(div) {
   return prefix;
 }
 
-function buildStrokeMainPrizes(ev, settings, formatType) {
+function buildStrokeMainPrizes(ev, settings, formatType, lang = "vi") {
   const prizeConfig = ev.prizeConfig || {};
   const guestConfig = normalizeGuestConfig(ev.guestConfig || settings?.guestConfig);
   const isPeoria = isPeoriaFormat(formatType);
@@ -491,13 +582,13 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
         : null;
     const manualBgNote =
       winner?.prizeBadge?.isManualOverride && winner.prizeBadge.manualReason
-        ? formatManualPrizeNote(winner.prizeBadge.manualReason)
+        ? formatManualPrizeNote(winner.prizeBadge.manualReason, lang)
         : "";
     grandPrizes.push({
       prizeCode: "BEST_GROSS",
       awardLabel: "BEST GROSS",
-      golferName: winner ? winner.name : "Chưa có dữ liệu",
-      tieBreakNote: manualBgNote || (winner ? buildTieBreakExplanation(winner, runnerUp, "gross", settings) : ""),
+      golferName: winner ? winner.name : lang === "en" ? "No data yet" : "Chưa có dữ liệu",
+      tieBreakNote: manualBgNote || (winner ? buildTieBreakExplanation(winner, runnerUp, "gross", settings, lang) : ""),
       isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
       manualReason: String(winner?.prizeBadge?.manualReason || ""),
       grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
@@ -524,13 +615,13 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
     const bestNetVal = winner ? (winner.rawNet ?? winner.officialNet) : null;
     const manualBnNote =
       winner?.prizeBadge?.isManualOverride && winner.prizeBadge.manualReason
-        ? formatManualPrizeNote(winner.prizeBadge.manualReason)
+        ? formatManualPrizeNote(winner.prizeBadge.manualReason, lang)
         : "";
     grandPrizes.push({
       prizeCode: "BEST_NET",
       awardLabel: formatType === "stroke_stableford" ? "BEST POINTS" : "BEST NET",
-      golferName: winner ? winner.name : "Chưa có dữ liệu",
-      tieBreakNote: manualBnNote || (winner ? buildTieBreakExplanation(winner, runnerUp, bestNetModeKey, settings) : ""),
+      golferName: winner ? winner.name : lang === "en" ? "No data yet" : "Chưa có dữ liệu",
+      tieBreakNote: manualBnNote || (winner ? buildTieBreakExplanation(winner, runnerUp, bestNetModeKey, settings, lang) : ""),
       isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
       manualReason: String(winner?.prizeBadge?.manualReason || ""),
       grossText: winner && winner.rawGrossTotal !== null ? String(winner.rawGrossTotal) : "-",
@@ -540,7 +631,7 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
   }
 
   const maxDivPrizes = Number(prizeConfig.divisionPrizesCount) === 2 ? 2 : 3;
-  const awardLabels = ["GIẢI NHẤT", "GIẢI NHÌ", "GIẢI BA"].slice(0, maxDivPrizes);
+  const awardLabels = (lang === "en" ? ["1ST PLACE", "2ND PLACE", "3RD PLACE"] : ["GIẢI NHẤT", "GIẢI NHÌ", "GIẢI BA"]).slice(0, maxDivPrizes);
   const netModeKey = formatType === "stroke_stableford" ? "stableford" : "net";
 
   const divisionTables = (ev.divisions || []).map((div) => {
@@ -571,14 +662,14 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
           : null;
       const manualDivNote =
         winner?.prizeBadge?.isManualOverride && winner.prizeBadge.manualReason
-          ? formatManualPrizeNote(winner.prizeBadge.manualReason)
+          ? formatManualPrizeNote(winner.prizeBadge.manualReason, lang)
           : "";
       const tieBreakNote =
-        manualDivNote || (winner ? buildTieBreakExplanation(winner, nextSameDiv, netModeKey, settings) : "");
+        manualDivNote || (winner ? buildTieBreakExplanation(winner, nextSameDiv, netModeKey, settings, lang) : "");
       return {
         prizeCode,
         awardLabel,
-        golferName: winner ? winner.name : "Chưa có dữ liệu",
+        golferName: winner ? winner.name : lang === "en" ? "No data yet" : "Chưa có dữ liệu",
         tieBreakNote,
         isManualOverride: Boolean(winner?.prizeBadge?.isManualOverride),
         manualReason: String(winner?.prizeBadge?.manualReason || ""),
@@ -590,37 +681,39 @@ function buildStrokeMainPrizes(ev, settings, formatType) {
 
     return {
       divisionId: div.id,
-      headerTitle: buildDivisionHeaderTitle(div),
-      netColumnLabel: formatType === "stroke_stableford" ? "ĐIỂM" : "NET",
+      headerTitle: buildDivisionHeaderTitle(div, lang),
+      netColumnLabel: formatType === "stroke_stableford" ? (lang === "en" ? "POINTS" : "ĐIỂM") : "NET",
       netHeaderSub: cutText,
       rows
     };
   });
 
   return {
-    title: "II. GIẢI THƯỞNG CHÍNH",
+    title: lang === "en" ? "II. MAIN PRIZES" : "II. GIẢI THƯỞNG CHÍNH",
     grandPrizes,
     divisionTables
   };
 }
 
-function buildStrokeTeamExportSection(ev) {
+function buildStrokeTeamExportSection(ev, lang = "vi") {
   const tc = ev?.teamCompetition;
   if (!tc || !tc.enabled) return null;
 
   const divisions = (tc.divisions || []).map((d) => ({
     code: String(d.code || ""),
-    name: String(d.name || `Bảng ${d.code}`),
+    name: String(d.name || (lang === "en" ? `Div ${d.code}` : `Bảng ${d.code}`)),
     minHdc: Number(d.minHdc) || 0,
     maxHdc: Number(d.maxHdc) || 36,
-    headerLabel: `${String(d.name || `Bảng ${d.code}`).toUpperCase()} (${d.minHdc}-${d.maxHdc})`
+    headerLabel: `${String(d.name || (lang === "en" ? `Div ${d.code}` : `Bảng ${d.code}`)).toUpperCase()} (${d.minHdc}-${d.maxHdc})`
   }));
 
   const standings = (tc.teams || []).map((team) => {
     const awardText = team.award?.shortLabel
       ? team.award.shortLabel.toUpperCase()
       : team.rankLabel !== "-"
-        ? `HẠNG ${team.rankLabel}`
+        ? lang === "en"
+          ? `RANK ${team.rankLabel}`
+          : `HẠNG ${team.rankLabel}`
         : "-";
 
     const divScores = divisions.map((d) => {
@@ -630,11 +723,13 @@ function buildStrokeTeamExportSection(ev) {
       }
       const primary = dr.isAllCountedFinished
         ? String(dr.totalOfficialNet)
-        : `${dr.totalNetToParText} (Tạm ${dr.totalProjectedNet})`;
+        : `${dr.totalNetToParText} (${lang === "en" ? "Proj" : "Tạm"} ${dr.totalProjectedNet})`;
       return {
         code: d.code,
         text: primary,
-        subText: dr.isAllCountedFinished ? `HDC ${dr.totalTeamHdc}` : `${dr.countedCount}/${dr.targetCounted} VĐV`
+        subText: dr.isAllCountedFinished
+          ? `HDC ${dr.totalTeamHdc}`
+          : `${dr.countedCount}/${dr.targetCounted} ${lang === "en" ? "Players" : "VĐV"}`
       };
     });
 
@@ -642,7 +737,7 @@ function buildStrokeTeamExportSection(ev) {
       team.countedTotal > 0
         ? team.isAllCountedFinished
           ? String(team.totalOfficialNet)
-          : `${team.totalNetToParText} (Tạm ${team.totalProjectedNet})`
+          : `${team.totalNetToParText} (${lang === "en" ? "Proj" : "Tạm"} ${team.totalProjectedNet})`
         : "-";
 
     return {
@@ -668,13 +763,27 @@ function buildStrokeTeamExportSection(ev) {
   });
 
   const teamDetails = (tc.teams || []).map((team) => {
-    const awardText = team.award?.shortLabel || (team.rankLabel !== "-" ? `Hạng ${team.rankLabel}` : "Chưa có điểm");
+    const awardText =
+      team.award?.shortLabel ||
+      (team.rankLabel !== "-"
+        ? lang === "en"
+          ? `Rank ${team.rankLabel}`
+          : `Hạng ${team.rankLabel}`
+        : lang === "en"
+          ? "No score yet"
+          : "Chưa có điểm");
     const totalNetSummary =
       team.countedTotal > 0
         ? team.isAllCountedFinished
-          ? `Tổng Net: ${team.totalOfficialNet} (${team.totalNetToParText}) | Tổng HDC: ${team.totalTeamHdc}`
-          : `Net tạm: ${team.totalNetToParText} (Quy đổi ${team.totalProjectedNet}) | Tổng HDC: ${team.totalTeamHdc}`
-        : "Chưa có điểm";
+          ? lang === "en"
+            ? `Total Net: ${team.totalOfficialNet} (${team.totalNetToParText}) | Total HDC: ${team.totalTeamHdc}`
+            : `Tổng Net: ${team.totalOfficialNet} (${team.totalNetToParText}) | Tổng HDC: ${team.totalTeamHdc}`
+          : lang === "en"
+            ? `Live Net: ${team.totalNetToParText} (Proj ${team.totalProjectedNet}) | Total HDC: ${team.totalTeamHdc}`
+            : `Net tạm: ${team.totalNetToParText} (Quy đổi ${team.totalProjectedNet}) | Tổng HDC: ${team.totalTeamHdc}`
+        : lang === "en"
+          ? "No score yet"
+          : "Chưa có điểm";
 
     const rows = [];
     (team.divisions || []).forEach((dr) => {
@@ -685,20 +794,28 @@ function buildStrokeTeamExportSection(ev) {
           m.played > 0
             ? m.isFinished
               ? String(m.teamNet)
-              : `${m.teamNetToParText} (Tạm ${m.projectedTeamNet})`
+              : `${m.teamNetToParText} (${lang === "en" ? "Proj" : "Tạm"} ${m.projectedTeamNet})`
             : "-";
         const statusLabel =
           m.role === "counted"
-            ? "Tính điểm"
+            ? lang === "en"
+              ? "Counted"
+              : "Tính điểm"
             : m.role === "dropped"
-              ? "Bỏ điểm"
+              ? lang === "en"
+                ? "Dropped"
+                : "Bỏ điểm"
               : m.role === "excluded"
-                ? "OB (Loại)"
-                : "Chưa đấu";
+                ? lang === "en"
+                  ? "DQ / OB"
+                  : "OB (Loại)"
+                : lang === "en"
+                  ? "Not Started"
+                  : "Chưa đấu";
 
         rows.push({
           divisionCode: String(dr.code || ""),
-          divisionName: String(dr.name || `Bảng ${dr.code}`),
+          divisionName: String(dr.name || (lang === "en" ? `Div ${dr.code}` : `Bảng ${dr.code}`)),
           name: String(m.name || ""),
           vga: String(m.vga || ""),
           flightName: String(m.flightName || ""),
@@ -725,8 +842,11 @@ function buildStrokeTeamExportSection(ev) {
     };
   });
 
-  const title = String(tc.config?.title || "Giải Đồng Đội").trim();
-  const ruleSummary = `Mỗi bảng lấy ${tc.countBestPerDiv}/${tc.targetRosterPerDiv} VĐV có điểm Net tốt nhất (Tổng ${tc.targetCountedTotal} VĐV) • Không cắt âm • Vượt bảng áp trần HDC tối đa của bảng • Đồng điểm Net xét Tổng HDC ${tc.targetCountedTotal} VĐV thấp hơn, tiếp tục hòa sẽ bốc thăm.`;
+  const title = String(tc.config?.title || (lang === "en" ? "Team Competition" : "Giải Đồng Đội")).trim();
+  const ruleSummary =
+    lang === "en"
+      ? `Top ${tc.countBestPerDiv}/${tc.targetRosterPerDiv} Net scores per division (Total ${tc.targetCountedTotal} players) • No negative cut • Division cap applies max division HDC • Net ties broken by lower Total HDC of ${tc.targetCountedTotal} counted players, then draw.`
+      : `Mỗi bảng lấy ${tc.countBestPerDiv}/${tc.targetRosterPerDiv} VĐV có điểm Net tốt nhất (Tổng ${tc.targetCountedTotal} VĐV) • Không cắt âm • Vượt bảng áp trần HDC tối đa của bảng • Đồng điểm Net xét Tổng HDC ${tc.targetCountedTotal} VĐV thấp hơn, tiếp tục hòa sẽ bốc thăm.`;
 
   return {
     enabled: true,
@@ -744,7 +864,7 @@ function buildStrokeTeamExportSection(ev) {
   };
 }
 
-function buildStrokeScorecards(ev, formatType, settings = null) {
+function buildStrokeScorecards(ev, formatType, settings = null, lang = "vi") {
   const rankById = new Map();
   const primaryBoard =
     formatType === "stroke_gross"
@@ -791,10 +911,10 @@ function buildStrokeScorecards(ev, formatType, settings = null) {
           kind: "stroke",
           entityId: row.id,
           title: row.name,
-          subtitle: `${fl.flightName} • ${course.name} • HDC ${row.effectiveHdc} • ${row.divisionName}`,
+          subtitle: `${fl.flightName} • ${formatCourseShortName(course.id, lang)} • HDC ${row.effectiveHdc} • ${row.divisionName}`,
           summaryLine:
             formatType === "stroke_stableford"
-              ? `Gross: ${row.grossText} | Điểm Stableford: ${row.stablefordTotal}`
+              ? `Gross: ${row.grossText} | ${lang === "en" ? "Stableford Pts" : "Điểm Stableford"}: ${row.stablefordTotal}`
               : `Gross: ${row.grossText} (${row.grossToParText}) | Net: ${row.netText} (${row.netToParText})`,
           frontLabel: course.frontNine.shortLabel,
           backLabel: course.backNine.shortLabel,
@@ -822,9 +942,9 @@ function buildStrokeScorecards(ev, formatType, settings = null) {
   return cardEntries.map((entry) => entry.card);
 }
 
-function buildMatchPlayExportSection(ev, settings) {
-  const teamAName = String(settings.teamAName || "ĐỘI A").trim();
-  const teamBName = String(settings.teamBName || "ĐỘI B").trim();
+function buildMatchPlayExportSection(ev, settings, lang = "vi") {
+  const teamAName = String(settings.teamAName || (lang === "en" ? "TEAM A" : "ĐỘI A")).trim();
+  const teamBName = String(settings.teamBName || (lang === "en" ? "TEAM B" : "ĐỘI B")).trim();
   const matches = [...(ev.evaluatedMatches || [])].sort(compareMatchesDeterministic);
   const daysPresent = Array.from(
     new Set(matches.map((m) => normalizeMatchDay(m.day)))
@@ -835,10 +955,11 @@ function buildMatchPlayExportSection(ev, settings) {
     const dayMatches = matches.filter((m) => normalizeMatchDay(m.day) === dayNum);
     const bucket = dayNum === 3 ? ev.day3 : dayNum === 2 ? ev.day2 : ev.day1;
     const course = MatchPlayEngine.getCourseForDay(dayNum, settings);
+    const courseShort = formatCourseShortName(course.id, lang);
     return {
       day: dayNum,
-      title: `NGÀY ${dayNum} — ${course.name}`,
-      courseName: course.name,
+      title: lang === "en" ? `DAY ${dayNum} — ${courseShort}` : `NGÀY ${dayNum} — ${courseShort}`,
+      courseName: courseShort,
       totalMatches: dayMatches.length,
       finishedMatches: bucket?.countFinished || 0,
       confirmedA: bucket?.confirmedA ?? 0,
@@ -858,13 +979,13 @@ function buildMatchPlayExportSection(ev, settings) {
           matchCode: String(m.matchCode || `#${m.matchNumber}`),
           format: String(m.format || "SM"),
           courseCombo: String(s.courseCombo || course.id),
-          courseName: String(s.courseData?.name || course.name),
+          courseName: formatCourseShortName(s.courseData?.id || course.id, lang),
           teeTime: String(m.teeTime || ""),
           teamAText,
           teamBText,
           upLabel,
-          thruLabel: String(s.thruLabel || "Chưa đánh"),
-          resultText: String(s.fullStatus || s.shortStatus || "Chưa đánh"),
+          thruLabel: String(s.thruLabel || (lang === "en" ? "Not Started" : "Chưa đánh")),
+          resultText: String(s.fullStatus || s.shortStatus || (lang === "en" ? "Not Started" : "Chưa đánh")),
           shortStatus: String(s.shortStatus || "-"),
           winner: s.winner || null,
           ptsA: s.confirmedA ?? 0,
@@ -874,10 +995,10 @@ function buildMatchPlayExportSection(ev, settings) {
     };
   });
 
-  let championLabel = "Đang thi đấu";
-  if (ev.champion === "A") championLabel = `${teamAName} VÔ ĐỊCH`;
-  else if (ev.champion === "B") championLabel = `${teamBName} VÔ ĐỊCH`;
-  else if (ev.champion === "TIE") championLabel = "HÒA TOÀN GIẢI (TIED)";
+  let championLabel = lang === "en" ? "In Progress" : "Đang thi đấu";
+  if (ev.champion === "A") championLabel = lang === "en" ? `${teamAName} CHAMPION` : `${teamAName} VÔ ĐỊCH`;
+  else if (ev.champion === "B") championLabel = lang === "en" ? `${teamBName} CHAMPION` : `${teamBName} VÔ ĐỊCH`;
+  else if (ev.champion === "TIE") championLabel = lang === "en" ? "MATCH TIED" : "HÒA TOÀN GIẢI (TIED)";
 
   return {
     teamAName,
@@ -895,7 +1016,7 @@ function buildMatchPlayExportSection(ev, settings) {
   };
 }
 
-function buildMatchPlayScorecards(ev, settings) {
+function buildMatchPlayScorecards(ev, settings, lang = "vi") {
   const teamAName = String(settings.teamAName || "ĐỘI A").trim();
   const teamBName = String(settings.teamBName || "ĐỘI B").trim();
   const shortA = String(settings.teamAShort || teamAName).trim();
@@ -927,9 +1048,15 @@ function buildMatchPlayScorecards(ev, settings) {
     return {
       kind: "matchplay",
       entityId: String(m.id || ""),
-      title: `Ngày ${normalizeMatchDay(m.day)} • Trận ${m.matchCode} (${m.format})`,
-      subtitle: `${teamAText} (${shortA}) vs ${teamBText} (${shortB}) • ${course.name}`,
-      summaryLine: `Kết quả: ${s.fullStatus || s.shortStatus || "Chưa đánh"} (${s.thruLabel || "0/18"})`,
+      title:
+        lang === "en"
+          ? `Day ${normalizeMatchDay(m.day)} • Match ${m.matchCode} (${m.format})`
+          : `Ngày ${normalizeMatchDay(m.day)} • Trận ${m.matchCode} (${m.format})`,
+      subtitle: `${teamAText} (${shortA}) vs ${teamBText} (${shortB}) • ${formatCourseShortName(course.id, lang)}`,
+      summaryLine:
+        lang === "en"
+          ? `Result: ${s.fullStatus || s.shortStatus || "Not Started"} (${s.thruLabel || "0/18"})`
+          : `Kết quả: ${s.fullStatus || s.shortStatus || "Chưa đánh"} (${s.thruLabel || "0/18"})`,
       frontLabel: course.frontNine.shortLabel,
       backLabel: course.backNine.shortLabel,
       frontPar: course.frontPar,
@@ -941,7 +1068,7 @@ function buildMatchPlayScorecards(ev, settings) {
   });
 }
 
-function buildPeoriaSummaryText(settings = {}, usedCombos = []) {
+function buildPeoriaSummaryText(settings = {}, usedCombos = [], lang = "vi") {
   const formatType = settings?.formatType || "";
   if (!isPeoriaFormat(formatType)) return "";
   const cfg = normalizePeoriaConfig(settings?.peoriaConfig, formatType);
@@ -957,14 +1084,23 @@ function buildPeoriaSummaryText(settings = {}, usedCombos = []) {
     const holes = cfg.hiddenHolesByCombo?.[normCid] || [];
     if (holes.length > 0) {
       if (!firstLen) firstLen = holes.length;
-      const course = getCourseData(normCid);
-      comboParts.push(`Hố ẩn ${course.name} (${holes.length} hố): ${holes.map((h) => `#${h}`).join(", ")}`);
+      const courseShort = formatCourseShortName(normCid, lang);
+      const holesStr = holes.map((h) => `#${h}`).join(", ");
+      comboParts.push(
+        lang === "en"
+          ? `Secret holes ${courseShort} (${holes.length} holes): ${holesStr}`
+          : `Hố ẩn ${courseShort} (${holes.length} hố): ${holesStr}`
+      );
     }
   }
   if (comboParts.length === 0) return "";
 
   const multVal =
     cfg.autoMultiplier && firstLen > 0 ? Math.round((18 / firstLen) * 1000) / 1000 : cfg.multiplier;
+  if (lang === "en") {
+    const roundingLabelEn = cfg.roundingMode === "integer" ? "Integer" : "1 decimal (0.1)";
+    return `${comboParts.join(" • ")} | Multiplier ×${multVal} × ${cfg.allowancePct}% (${roundingLabelEn})`;
+  }
   const roundingLabel = cfg.roundingMode === "integer" ? "Làm tròn nguyên" : "Thập phân 0.1";
   return `${comboParts.join(" • ")} | Hệ số ×${multVal} × ${cfg.allowancePct}% (${roundingLabel})`;
 }
@@ -994,6 +1130,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
       : MatchPlayEngine.evaluateTournament(safeTournament);
 
   const options = resolveExportOptions(safeTournament, effectiveRawOptions);
+  const lang = options.lang;
   const rawExportedAt = effectiveRawOptions.exportedAt;
   const exportedAt =
     rawExportedAt instanceof Date
@@ -1001,36 +1138,44 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
       : Number(rawExportedAt) || Date.now();
   const resultStatus = normalizeResultStatus(settings.resultStatus, "LIVE");
   const statusMeta = getResultStatusMeta(resultStatus);
+  const statusLabelEn =
+    resultStatus === "OFFICIAL"
+      ? "Official (Locked)"
+      : resultStatus === "ARCHIVED"
+        ? "Archived"
+        : resultStatus === "DRAFT"
+          ? "Draft"
+          : "In Progress";
   const usedCombos = Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
     ? ev.usedCourseCombos
     : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
 
-  const coursesText = usedCombos.map((cid) => getCourseData(cid).fullLabel).join(" • ");
+  const coursesText = usedCombos.map((cid) => formatCourseLabel(cid, lang)).join(" • ");
   const officialLockedTs =
     Number(settings.resultStatusUpdatedAt) > 0 ? Number(settings.resultStatusUpdatedAt) : exportedAt;
 
   const header = {
-    title: buildResultHeadline(settings.name),
-    tournamentName: String(settings.name || "GIẢI GOLF LIVE SCORE").trim(),
+    title: buildResultHeadline(settings.name, lang),
+    tournamentName: String(settings.name || (lang === "en" ? "GOLF LIVE SCORE" : "GIẢI GOLF LIVE SCORE")).trim(),
     subtitle: String(settings.subtitle || "").trim(),
-    dateLine: formatFormalDateLine(settings, exportedAt),
+    dateLine: formatFormalDateLine(settings, exportedAt, lang),
     venueName: VENUE_INFO.name,
     coursesText,
     usedCourseCombos: usedCombos,
     formatType,
-    formatLabel: getFormatLabel(formatType),
+    formatLabel: getFormatLabel(formatType, lang),
     resultStatus,
-    resultStatusLabel: statusMeta.label,
+    resultStatusLabel: lang === "en" ? statusLabelEn : statusMeta.label,
     isOfficial: resultStatus === "OFFICIAL" || resultStatus === "ARCHIVED",
     officialLockedAtText: formatDateTimeVN(officialLockedTs),
     exportedAtText: formatDateTimeVN(exportedAt),
     venueLogoUrl: "/logo-dragon.jpg",
     logoUrl: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl)[0] || "/logo-dragon.jpg",
     logoUrls: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl),
-    peoriaSummaryText: buildPeoriaSummaryText(settings, usedCombos)
+    peoriaSummaryText: buildPeoriaSummaryText(settings, usedCombos, lang)
   };
 
-  const technicalPrizes = buildTechnicalPrizePlaceholders(usedCombos);
+  const technicalPrizes = buildTechnicalPrizePlaceholders(usedCombos, lang);
 
   const resolvedSlug = String(effectiveRawOptions?.slug || safeTournament.slug || settings.slug || "").trim();
   const fileName = buildOfficialExportFilename(safeTournament, exportedAt, effectiveRawOptions?.slug || "");
@@ -1045,7 +1190,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
   });
 
   if (isStroke) {
-    const mainPrizes = buildStrokeMainPrizes(ev, settings, formatType);
+    const mainPrizes = buildStrokeMainPrizes(ev, settings, formatType, lang);
     const useRawBestNet = formatType !== "stroke_stableford";
     const grossLeaderboard = (ev.grossLeaderboard || []).map((g) => projectGolferPublicRow(g, { settings }));
     const netLeaderboard = (ev.netLeaderboard || []).map((g) =>
@@ -1056,12 +1201,16 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
       .map((g) => projectGolferPublicRow(g, { settings }));
     const divisionLeaderboards = (ev.divisions || []).map((div) => ({
       divisionId: div.id,
-      headerTitle: div.isNoDivision ? "BẢNG XẾP HẠNG TOÀN GIẢI" : buildDivisionHeaderTitle(div),
-      netColumnLabel: formatType === "stroke_stableford" ? "ĐIỂM" : "NET",
+      headerTitle: div.isNoDivision
+        ? lang === "en"
+          ? "OVERALL STANDINGS"
+          : "BẢNG XẾP HẠNG TOÀN GIẢI"
+        : buildDivisionHeaderTitle(div, lang),
+      netColumnLabel: formatType === "stroke_stableford" ? (lang === "en" ? "POINTS" : "ĐIỂM") : "NET",
       rows: (ev.divisionLeaderboards?.[div.id] || []).map((g) => projectGolferPublicRow(g, { settings }))
     }));
-    const teamCompetition = buildStrokeTeamExportSection(ev);
-    const scorecards = options.includeScorecards ? buildStrokeScorecards(ev, formatType, settings) : [];
+    const teamCompetition = buildStrokeTeamExportSection(ev, lang);
+    const scorecards = options.includeScorecards ? buildStrokeScorecards(ev, formatType, settings, lang) : [];
 
     return {
       mode: "stroke",
@@ -1089,8 +1238,8 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     };
   }
 
-  const matchPlay = buildMatchPlayExportSection(ev, settings);
-  const scorecards = options.includeScorecards ? buildMatchPlayScorecards(ev, settings) : [];
+  const matchPlay = buildMatchPlayExportSection(ev, settings, lang);
+  const scorecards = options.includeScorecards ? buildMatchPlayScorecards(ev, settings, lang) : [];
 
   return {
     mode: "matchplay",

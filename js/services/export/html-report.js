@@ -81,6 +81,11 @@ const I18N = {
       club: "CLB / Đội",
       division: "Bảng",
       score: "Gross",
+      out: "OUT",
+      in: "IN",
+      gross: "Gross",
+      secretOver: "Over Hố Ẩn",
+      peoriaHcp: "HDC Peoria",
       hcpIndex: "HDC Index",
       courseHcp: "HDC Sân",
       hcpAllow: "% HDC",
@@ -165,6 +170,11 @@ const I18N = {
       club: "Club / Team",
       division: "Division",
       score: "Score",
+      out: "Out",
+      in: "In",
+      gross: "Gross",
+      secretOver: "Secret (+/-)",
+      peoriaHcp: "Peoria Hcap",
       hcpIndex: "Handicap Index",
       courseHcp: "Course Hcap",
       hcpAllow: "Hcap Allow",
@@ -246,6 +256,20 @@ function formatDateLine(settings = {}, lang = "vi", fallbackTs = Date.now()) {
     return `${dayStr}-${MONTH_ABBR_EN[monthIdx]}-${yearStr}`;
   }
   return `${dayStr}/${String(monthIdx + 1).padStart(2, "0")}/${yearStr}`;
+}
+
+function formatCourseLabel(cid, lang = "vi") {
+  const cData = getCourseData(cid);
+  const raw = String(cData.fullLabel || cData.name || cid || "");
+  if (lang !== "en") return raw;
+  return raw.replace(/^Sân\s+/i, "Course ").replace(/\bHố\s+/gi, "Holes ");
+}
+
+function formatCourseShortName(cid, lang = "vi") {
+  const cData = getCourseData(cid);
+  const raw = String(cData.name || cid || "");
+  if (lang !== "en") return raw;
+  return raw.replace(/^Sân\s+/i, "Course ");
 }
 
 function getFormatDisplayName(formatType, lang = "vi") {
@@ -438,19 +462,33 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
   const isPeoria = isPeoriaFormat(formatType);
   const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings?.peoriaConfig, formatType) : null;
 
-  const headers = [
-    t.cols.rank,
-    t.cols.golfer,
-    ...(showClub ? [t.cols.club] : []),
-    ...(showDivisionCol ? [t.cols.division] : []),
-    t.cols.score,
-    t.cols.hcpIndex,
-    t.cols.courseHcp,
-    t.cols.hcpAllow,
-    t.cols.netHcp,
-    isStableford ? t.cols.points : t.cols.net,
-    t.cols.award
-  ];
+  const headers = isPeoria
+    ? [
+        t.cols.rank,
+        t.cols.golfer,
+        ...(showClub ? [t.cols.club] : []),
+        ...(showDivisionCol ? [t.cols.division] : []),
+        t.cols.out,
+        t.cols.in,
+        t.cols.gross,
+        t.cols.secretOver,
+        t.cols.peoriaHcp,
+        t.cols.net,
+        t.cols.award
+      ]
+    : [
+        t.cols.rank,
+        t.cols.golfer,
+        ...(showClub ? [t.cols.club] : []),
+        ...(showDivisionCol ? [t.cols.division] : []),
+        t.cols.score,
+        t.cols.hcpIndex,
+        t.cols.courseHcp,
+        t.cols.hcpAllow,
+        t.cols.netHcp,
+        isStableford ? t.cols.points : t.cols.net,
+        t.cols.award
+      ];
 
   tsvLines.push(sectionTitle);
   tsvLines.push(headers.join("\t"));
@@ -486,6 +524,14 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
           : "#ffffff";
 
     const grossText = g.played > 0 && g.rawGrossTotal !== null ? String(g.rawGrossTotal) : "-";
+    const outText = g.outStats?.played > 0 && g.outStats.rawGross !== null ? String(g.outStats.rawGross) : "-";
+    const inText = g.inStats?.played > 0 && g.inStats.rawGross !== null ? String(g.inStats.rawGross) : "-";
+    const secretOverText =
+      isPeoria && g.peoriaReady && g.peoriaHiddenOver !== null && g.peoriaHiddenOver !== undefined
+        ? g.peoriaHiddenOver > 0
+          ? `+${g.peoriaHiddenOver}`
+          : String(g.peoriaHiddenOver)
+        : "-";
     const hcpIdxText = formatHandicapIndexText(g, settings || { formatType });
     const courseHcpText = formatCourseHcpText(g, settings || { formatType });
     const allowText = isPeoria
@@ -514,19 +560,36 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
     const awardColor = prizeInfo.isGrand ? COLOR_GRAND_FG : prizeInfo.hasPrize ? COLOR_PRIZE_FG : "#475569";
     const awardWeight = prizeInfo.hasPrize ? "font-weight:700;" : "font-weight:400;";
 
+    const metricCells = isPeoria
+      ? [outText, inText, grossText, secretOverText, courseHcpText, netOrPtsText]
+      : [grossText, hcpIdxText, courseHcpText, allowText, netHcpText, netOrPtsText];
+
     pushTsvRow(tsvLines, [
       rankDisp,
       g.name,
       ...(showClub ? [g.club || ""] : []),
       ...(showDivisionCol ? [g.divisionName || ""] : []),
-      grossText,
-      hcpIdxText,
-      courseHcpText,
-      allowText,
-      netHcpText,
-      netOrPtsText,
+      ...metricCells,
       prizeInfo.text
     ]);
+
+    const metricCellsHtml = isPeoria
+      ? `
+        <td style="${tdBase}text-align:right;">${escapeHtml(outText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(inText)}</td>
+        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(grossText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(secretOverText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(courseHcpText)}</td>
+        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netOrPtsText)}</td>
+      `
+      : `
+        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(grossText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(hcpIdxText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(courseHcpText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(allowText)}</td>
+        <td style="${tdBase}text-align:right;">${escapeHtml(netHcpText)}</td>
+        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netOrPtsText)}</td>
+      `;
 
     bodyRowsHtml.push(`
       <tr>
@@ -534,12 +597,7 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
         <td style="${tdBase}text-align:left;font-weight:${prizeInfo.hasPrize ? "700" : "500"};white-space:nowrap;">${escapeHtml(g.name)}</td>
         ${showClub ? `<td style="${tdBase}text-align:left;">${escapeHtml(g.club || "")}</td>` : ""}
         ${showDivisionCol ? `<td style="${tdBase}text-align:center;">${escapeHtml(g.divisionName || "")}</td>` : ""}
-        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(grossText)}</td>
-        <td style="${tdBase}text-align:right;">${escapeHtml(hcpIdxText)}</td>
-        <td style="${tdBase}text-align:right;">${escapeHtml(courseHcpText)}</td>
-        <td style="${tdBase}text-align:right;">${escapeHtml(allowText)}</td>
-        <td style="${tdBase}text-align:right;">${escapeHtml(netHcpText)}</td>
-        <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netOrPtsText)}</td>
+        ${metricCellsHtml}
         <td style="${tdBase}text-align:left;color:${awardColor};${awardWeight}">${escapeHtml(prizeInfo.text)}</td>
       </tr>
     `);
@@ -683,7 +741,7 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
     .map((dayNum) => {
       const course = MatchPlayEngine.getCourseForDay(dayNum, settings);
       const dayMatches = matches.filter((m) => normalizeMatchDay(m.day) === dayNum);
-      const heading = t.matchDayHeading(dayNum, course.name);
+      const heading = t.matchDayHeading(dayNum, formatCourseShortName(course.id, lang));
       const headers = [
         t.matchCols.match,
         t.matchCols.format,
@@ -775,12 +833,36 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
   const usedCombos = Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
     ? ev.usedCourseCombos
     : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
-  const coursesText = usedCombos.map((cid) => getCourseData(cid).fullLabel).join(" • ");
+  const coursesText = usedCombos.map((cid) => formatCourseLabel(cid, lang)).join(" • ");
   const dateText = formatDateLine(settings, lang);
   const criteriaMeta = criteriaList.find((it) => it.id === criteria);
   const metaLine = `${dateText} - ${coursesText}${criteriaMeta ? ` - ${criteriaMeta.label}` : ""}`;
 
-  const tsvLines = [sanitizeTsvCell(settings.name || "Dragon Golf Links"), sanitizeTsvCell(metaLine), ""];
+  let secretHolesHeaderHtml = "";
+  const tsvLines = [sanitizeTsvCell(settings.name || "Dragon Golf Links"), sanitizeTsvCell(metaLine)];
+  if (isPeoriaFormat(formatType)) {
+    const peoriaCfg = normalizePeoriaConfig(settings?.peoriaConfig, formatType);
+    const comboHoleNotes = [];
+    for (const cid of usedCombos) {
+      const holes = peoriaCfg.hiddenHolesByCombo?.[cid] || [];
+      if (holes.length > 0) {
+        const courseShort = formatCourseShortName(cid, lang);
+        const holesStr = holes.map((h) => `#${h}`).join(", ");
+        comboHoleNotes.push(
+          usedCombos.length > 1
+            ? `${courseShort} (${holes.length}): ${holesStr}`
+            : `${courseShort} (${holes.length} ${lang === "en" ? "holes" : "hố"}): ${holesStr}`
+        );
+      }
+    }
+    const secretVal =
+      comboHoleNotes.length > 0 ? comboHoleNotes.join(" • ") : lang === "en" ? "Not selected" : "Chưa chọn";
+    const secretLine =
+      lang === "en" ? `Secret holes: ${secretVal}` : `Hố bí mật (Secret holes): ${secretVal}`;
+    tsvLines.push(sanitizeTsvCell(secretLine));
+    secretHolesHeaderHtml = `<div style="color:#0f172a;font-size:11.5px;font-weight:600;margin-top:4px;">${escapeHtml(secretLine)}</div>`;
+  }
+  tsvLines.push("");
   const bodyBlocks = [];
 
   if (isStroke) {
@@ -963,12 +1045,12 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
         const holes = peoriaCfg.hiddenHolesByCombo?.[cid] || [];
         if (holes.length > 0) {
           if (!firstLen) firstLen = holes.length;
-          const cData = getCourseData(cid);
+          const courseShort = formatCourseShortName(cid, lang);
           const holesStr = holes.map((h) => `#${h}`).join(", ");
           comboNotes.push(
             lang === "en"
-              ? `${cData.name} (${holes.length} hidden holes): ${holesStr}`
-              : `${cData.name} (${holes.length} hố ẩn): ${holesStr}`
+              ? `${courseShort} (${holes.length} hidden holes): ${holesStr}`
+              : `${courseShort} (${holes.length} hố ẩn): ${holesStr}`
           );
         }
       }
@@ -1004,6 +1086,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
         <div style="color:${COLOR_META_TEXT};font-size:13.5px;font-weight:700;text-transform:uppercase;">${escapeHtml(String(settings.name || "GIẢI GOLF DRAGON GOLF LINKS"))}</div>
         <div style="color:${COLOR_META_TEXT};font-size:12.5px;margin-top:2px;">${escapeHtml(metaLine)}</div>
         <div style="color:#475569;font-size:11px;margin-top:3px;">${escapeHtml(t.formatPrefix)}: ${escapeHtml(getFormatDisplayName(formatType, lang))} • ${escapeHtml(t.coursePrefix)}: ${escapeHtml(coursesText)}</div>
+        ${secretHolesHeaderHtml}
         <div style="border-bottom:2px solid ${COLOR_HEADER_BG};margin:10px auto 0 auto;width:88%;"></div>
       </div>
       ${bodyBlocks.join("")}

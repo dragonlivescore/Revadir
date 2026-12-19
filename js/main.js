@@ -466,6 +466,7 @@ bindLazyMethodStubs(
     "runAdminPreflight",
     "refreshAuditLogs",
     "printOfficialExportPreview",
+    "setOfficialExportOption",
     "downloadOfficialCsvFallback",
     "downloadOfficialExportWord",
     "openHtmlExportModal",

@@ -583,4 +583,44 @@ describe("Task P1.5 — Export kết quả chính thức (Preview HTML & Word .d
     expect(fetchedUrls).toEqual(["/logo-dragon.jpg"]);
     expect(res.byteLength).toBeGreaterThan(0);
   });
+
+  it("9. Xuất Word (.docx) & Preview HTML hỗ trợ song ngữ tiếng Anh (lang='en') đầy đủ", () => {
+    const t = makeRich27HoleStrokeTournament();
+    const modelEn = buildOfficialExportModel(t, null, {
+      lang: "en",
+      includeTechnicalPrizes: true,
+      includeMainPrizes: true,
+      includeGrossLeaderboard: true,
+      includeNetLeaderboard: true,
+      includeDivisionLeaderboards: true,
+      includeScorecards: true
+    });
+
+    expect(modelEn.options.lang).toBe("en");
+    expect(modelEn.header.title).toContain("TOURNAMENT RESULTS");
+    expect(modelEn.header.dateLine).toBe("DRAGON GOLF LINKS, 26-Nov-2026");
+    expect(modelEn.header.coursesText).toContain("Course AB (Holes");
+
+    const previewEn = renderOfficialExportPreviewHtml(modelEn, modelEn.options);
+    expect(previewEn).toContain("I. TECHNICAL PRIZES:");
+    expect(previewEn).toContain("II. MAIN PRIZES");
+    expect(previewEn).toContain("GOLFER NAME");
+    expect(previewEn).toContain("1ST PLACE");
+    expect(previewEn).toContain("GROSS LEADERBOARD");
+    expect(previewEn).toContain("DETAILED SCORECARDS (18 HOLES)");
+    expect(previewEn).not.toContain("GIẢI KỸ THUẬT");
+    expect(previewEn).not.toContain("TÊN GOLFER");
+
+    const docXml = readZipTextEntries(buildOfficialDocxBytes(modelEn, modelEn.options)).get("word/document.xml") || "";
+    expect(docXml).toContain("TOURNAMENT RESULTS");
+    expect(docXml).toContain("I. TECHNICAL PRIZES:");
+    expect(docXml).toContain("II. MAIN PRIZES");
+    expect(docXml).toContain("GOLFER NAME");
+    expect(docXml).toContain("1ST PLACE");
+    expect(docXml).toContain("Overall Gross Standings");
+    expect(docXml).toContain("DETAILED SCORECARDS (18 HOLES)");
+    expect(docXml).not.toContain("GIẢI KỸ THUẬT");
+    expect(docXml).not.toContain("GIẢI THƯỞNG CHÍNH");
+    expect(docXml).not.toContain("TÊN GOLFER");
+  });
 });
