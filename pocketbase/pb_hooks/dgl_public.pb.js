@@ -1059,10 +1059,17 @@ routerAdd(
     }
     const userContext = contextLines.join("\n");
 
+    const systemPrompt = [
+      lib.SCORECARD_SCAN_SYSTEM_PROMPT,
+      "Lưu ý bổ sung chống nhầm chữ viết tay:",
+      "- Phân biệt (3) khoanh tròn với 5: Caddie sân hay khoanh tròn điểm Par. Ở hố Par 3, nét vòng tròn quanh số 3 rất dễ nhìn nhầm thành 5 — luôn đối chiếu với dòng điểm Over (điểm chênh) ngay bên dưới (nếu dòng dưới ghi 0 thì điểm gross bắt buộc bằng Par của hố đó).",
+      "- Tự cộng kiểm chéo (Self-check) trước khi xuất JSON: Cộng tổng 9 hố vừa đọc và so với số viết tay ở cột TOTAL của sân đó; nếu bị lệch, rà soát lại các ô có khoanh tròn hoặc nét dễ nhầm (3/5, 7/6, 4/9) cùng dòng Over bên dưới để chốt số khớp nhất."
+    ].join("\n");
+
     const geminiUrl = lib.buildGeminiGenerateContentUrl(scanEnv.model, scanEnv.apiKey);
     const geminiPayload = {
       systemInstruction: {
-        parts: [{ text: lib.SCORECARD_SCAN_SYSTEM_PROMPT }]
+        parts: [{ text: systemPrompt }]
       },
       contents: [
         {
