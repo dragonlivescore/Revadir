@@ -9,6 +9,7 @@ import { adminStrokeRosterMixin } from "./admin/stroke-roster.js";
 import { adminMatchRosterMixin } from "./admin/match-roster.js";
 import { adminExcelPinsMixin } from "./admin/excel-pins.js";
 import { adminScoreEntryActionsMixin } from "./admin/score-entry-actions.js";
+import { adminScorecardScanActionsMixin } from "./admin/scorecard-scan-actions.js";
 import { adminTeamRosterActionsMixin } from "./admin/team-roster.js";
 import { adminBrandingActionsMixin, applyAdminBrandingWrappers } from "./admin/branding-actions.js";
 import { dashboardActionsMixin } from "./dashboard-actions.js";
@@ -23,5 +24,6 @@ export const adminActionsMixin = applyAdminBrandingWrappers({
   ...adminMatchRosterMixin,
   ...adminExcelPinsMixin,
   ...adminScoreEntryActionsMixin,
+  ...adminScorecardScanActionsMixin,
   ...adminTeamRosterActionsMixin
 });

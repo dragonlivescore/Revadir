@@ -174,6 +174,7 @@ export const navigationMixin = {
     this.closeHtmlExportModal?.();
     this.closeSwapGolfersModal?.();
     this.closeBannerDesignerModal?.();
+    this.scoreScanCleanup?.();
     this.closeSmartRosterUploadModal?.({ force: true });
 
     if (this.state.scoreEntry) {
@@ -1186,6 +1187,9 @@ export const navigationMixin = {
     }
     if (viewName !== "admin" && viewName !== "score-entry" && this.state.auditModalOpen) {
       this.closeAuditModal?.();
+    }
+    if (viewName !== "admin" && viewName !== "score-entry" && this.state.scorecardScan?.open) {
+      this.closeScorecardScanModal?.();
     }
     if (viewName !== "admin" && this.state.officialExportModalOpen) {
       this.closeOfficialExportModal?.();

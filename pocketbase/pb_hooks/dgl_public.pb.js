@@ -7,6 +7,7 @@
  *   - GET  /api/dgl/public/{slug}/scorecard/{entityId}  (chi tiết 1 phiếu điểm on-demand + ETag/304)
  *   - GET  /api/dgl/portal-index                        (danh sách giải phân trang gọn nhẹ + ETag/304)
  *   - GET  /api/dgl/stats                               (Admin: số kết nối SSE + presence)
+ *   - GET  /api/dgl/auth/verify-admin                   (Worker: xác thực phiên Admin theo slug)
  *   - POST /api/dgl/admin/sync-tournament               (Admin: ghi/đồng bộ nguyên tử toàn bộ giải + PIN claims)
  */
 
@@ -250,6 +251,45 @@ routerAdd(
       sseClients: sseClients,
       presence: presence,
       serverTime: Date.now()
+    });
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "GET",
+  "/api/dgl/auth/verify-admin",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    lib.setResponseHeader(e, "Cache-Control", "no-store");
+    const q = e.requestInfo().query || {};
+    const slug = lib.sanitizeSlug(q.slug || "");
+
+    let actor = null;
+    try {
+      actor = lib.resolveActor($app, e.auth, slug);
+    } catch (err) {
+      const status = err && typeof err.status === "number" ? err.status : 403;
+      return e.json(status, {
+        ok: false,
+        errorCode: status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN",
+        message: (err && err.message) || "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+      });
+    }
+
+    if (!actor || !actor.isAdmin) {
+      return e.json(403, {
+        ok: false,
+        errorCode: "FORBIDDEN",
+        message: "Tài khoản không có quyền Quản trị cho giải đấu này."
+      });
+    }
+
+    return e.json(200, {
+      ok: true,
+      role: "admin",
+      isSystemAdmin: Boolean(actor.isSystemAdmin),
+      label: String(actor.label || "admin")
     });
   },
   $apis.requireAuth()

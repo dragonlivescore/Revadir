@@ -1588,6 +1588,874 @@ async function handleOgImageRequest(request, env, ctx, url) {
   });
 }
 
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const SCAN_MAX_BODY_BYTES = 1_500_000;
+const SCAN_ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/webp", "image/png"]);
+const SCAN_ADMIN_CACHE_TTL_MS = 15_000;
+const SCAN_RATE_WINDOW_MS = 60_000;
+const SCAN_DEFAULT_MAX_RPM = 30;
+const SCAN_CACHE_MAX_ENTRIES = 256;
+const _scanAdminVerifyCache = new Map();
+const _scanRateLimitMap = new Map();
+
+const SCAN_PANEL_RANGES = {
+  A: { min: 1, max: 9 },
+  B: { min: 10, max: 18 },
+  C: { min: 19, max: 27 }
+};
+
+const SCORECARD_SCAN_SYSTEM_PROMPT = [
+  "Bạn là chuyên gia số hóa thẻ điểm golf viết tay tại sân Dragon Golf Links (27 hố: Cụm A 1-9, Cụm B 10-18, Cụm C 19-27).",
+  "Trả về duy nhất JSON đúng schema được yêu cầu và tuân thủ tuyệt đối 9 quy tắc sau:",
+  "1. Chỉ đọc thẻ chính ở trung tâm ảnh: Bỏ qua hoàn toàn mọi thẻ điểm khác xếp chồng hoặc lấp ló ở rìa trên/dưới/trái/phải của ảnh.",
+  "2. Tự động nhận diện hướng xoay ảnh (0, 90, 180 hoặc 270 độ): Căn theo dòng tiêu đề in sẵn HOLE 1..9, 10..18, 19..27 trước khi đọc các cột số.",
+  "3. Đọc tem dán ở góc trên bên trái (Sân A): Trích xuất nguyên văn stickerPlayerNameRaw (gồm cả chữ Hàn/Việt/Anh nếu có), tách phần chữ Latinh vào stickerPlayerNameLatin, đọc số FL: vào stickerFlightNumber, mã CD viết tay vào handwrittenCaddieCode, HDC viết tay (nếu có) vào handwrittenHdc, và khớp thử vào danh sách rosterHints để gợi ý suggestedPlayerId (nếu không chắc chắn trả chuỗi rỗng).",
+  "4. Cấu trúc cố định 3 cụm 9 hố của sân Dragon Golf Links: Cụm A là hố 1..9 Par [4,4,3,5,4,4,5,3,4] (Tổng Par 36); Cụm B là hố 10..18 Par [4,4,3,5,4,4,3,4,5] (Tổng Par 36); Cụm C là hố 19..27 Par [4,4,5,3,4,5,4,3,4] (Tổng Par 36). Xác định đúng các cụm có chữ số viết tay (activePanels, thường là 2 cụm). Cụm để trống trả hasScores: false, holes: [], writtenGrossTotal: null, writtenOverTotal: null.",
+  "5. Vị trí hàng linh hoạt: Trong mỗi cụm có điểm, tìm 2 hàng số viết tay nằm dưới dòng PAR. Hàng số nằm phía trên là gross (số gậy thực, thường từ 1 đến 15). Hàng số nằm phía dưới là over (điểm so với Par; lưu ý có thẻ bỏ cách 1 hàng trống ở giữa rồi mới viết hàng over ở hàng thứ 3). Bỏ qua hoàn toàn chữ ký ngoằn ngoèo ở các hàng dưới cùng.",
+  "6. Quy ước vòng tròn khoanh số: Caddie tại sân khoanh tròn điểm đạt PAR (ví dụ (4) ở hố Par 4, (3) ở hố Par 3) và khoanh tròn các ô tổng (44), (51), (87). Chỉ đọc con số bên trong vòng tròn; không coi vòng tròn là điểm âm/Birdie và chú ý nét vòng tròn chạm vào chữ số (như (3) dễ nhìn giống 5).",
+  "7. Quy ước viết dòng over: Số dương viết không có dấu + (1, 2, 3 nghĩa là +1, +2, +3); 0, -, E nghĩa là 0; chỉ điểm dưới Par mới có dấu trừ phía trước (-1, -2). Nếu ô bỏ trống trả null.",
+  "8. Vị trí Tổng 9 hố & Tổng 18 hố: Tổng 9 hố của mỗi cụm nằm ở cột TOTAL cuối cụm đó (writtenGrossTotal ở hàng Gross, writtenOverTotal ở hàng Over). Tổng 18 hố (writtenGrandGrossTotal, writtenGrandOverTotal) không có ô in sẵn, thường được viết tay (hay khoanh tròn) ở lề trắng bên phải cột TOTAL của cụm sân kết thúc (mép phải Sân C, khe giữa Sân B và Sân C, hoặc mép phải Sân A).",
+  "9. Nguyên tắc trung thực tuyệt đối — KHÔNG TỰ SỬA SỐ: Đọc đúng chữ số thực tế nhìn thấy trong từng ô gross và over một cách độc lập. Tuyệt đối không tự ý sửa giá trị gross hoặc over cho khớp phép cộng hay khớp Par, để bộ kiểm chéo toán học phía ứng dụng tự phát hiện lỗi ghi nhầm của caddie. Đánh dấu uncertain: true cho bất kỳ hố nào có vết gạch xóa, viết đè, nhòe mực, bóng tối che khuất hoặc nét chữ ký cắt ngang con số."
+].join("\n");
+
+const SCORECARD_PANEL_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    hasScores: { type: "BOOLEAN" },
+    holes: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          hole: { type: "INTEGER" },
+          gross: { type: "INTEGER", nullable: true },
+          over: { type: "INTEGER", nullable: true },
+          uncertain: { type: "BOOLEAN" }
+        },
+        required: ["hole", "gross", "over", "uncertain"]
+      }
+    },
+    writtenGrossTotal: { type: "INTEGER", nullable: true },
+    writtenOverTotal: { type: "INTEGER", nullable: true }
+  },
+  required: ["hasScores", "holes", "writtenGrossTotal", "writtenOverTotal"]
+};
+
+const SCORECARD_SCAN_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    orientationDegrees: { type: "INTEGER" },
+    stickerPlayerNameRaw: { type: "STRING" },
+    stickerPlayerNameLatin: { type: "STRING" },
+    stickerFlightNumber: { type: "INTEGER", nullable: true },
+    handwrittenCaddieCode: { type: "STRING" },
+    handwrittenHdc: { type: "INTEGER", nullable: true },
+    suggestedPlayerId: { type: "STRING" },
+    activePanels: {
+      type: "ARRAY",
+      items: { type: "STRING" }
+    },
+    panels: {
+      type: "OBJECT",
+      properties: {
+        A: SCORECARD_PANEL_SCHEMA,
+        B: SCORECARD_PANEL_SCHEMA,
+        C: SCORECARD_PANEL_SCHEMA
+      },
+      required: ["A", "B", "C"]
+    },
+    writtenGrandGrossTotal: { type: "INTEGER", nullable: true },
+    writtenGrandOverTotal: { type: "INTEGER", nullable: true },
+    notes: {
+      type: "ARRAY",
+      items: { type: "STRING" }
+    }
+  },
+  required: [
+    "orientationDegrees",
+    "stickerPlayerNameRaw",
+    "stickerPlayerNameLatin",
+    "stickerFlightNumber",
+    "handwrittenCaddieCode",
+    "handwrittenHdc",
+    "suggestedPlayerId",
+    "activePanels",
+    "panels",
+    "writtenGrandGrossTotal",
+    "writtenGrandOverTotal",
+    "notes"
+  ]
+};
+
+function scanJsonResponse(obj, status = 200, extraHeaders = {}) {
+  return Response.json(obj, {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      ...extraHeaders
+    }
+  });
+}
+
+function createTimeoutSignal(ms) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return { signal: AbortSignal.timeout(ms), cleanup() {} };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms);
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(timer);
+    }
+  };
+}
+
+function resolveScanPocketBaseBase(env, requestOrigin) {
+  const raw = String(env?.POCKETBASE_URL || DEFAULT_POCKETBASE_URL)
+    .trim()
+    .replace(/\/+$/, "");
+  try {
+    const parsed = new URL(raw);
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.origin !== requestOrigin) {
+      return parsed.origin;
+    }
+  } catch (_) {
+    // fallback to DEFAULT_POCKETBASE_URL
+  }
+  return DEFAULT_POCKETBASE_URL;
+}
+
+function pruneExpiredMapEntries(map, nowMs, isExpired) {
+  for (const [k, v] of map.entries()) {
+    if (isExpired(v, nowMs)) {
+      map.delete(k);
+    }
+  }
+  while (map.size > SCAN_CACHE_MAX_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+async function sha256Hex(str) {
+  const bytes = new TextEncoder().encode(String(str || ""));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const arr = new Uint8Array(digest);
+  let out = "";
+  for (let i = 0; i < arr.length; i++) {
+    out += arr[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function checkScanRateLimit(request, env, slug) {
+  const nowMs = Date.now();
+  if (_scanRateLimitMap.size > SCAN_CACHE_MAX_ENTRIES) {
+    pruneExpiredMapEntries(_scanRateLimitMap, nowMs, (entry, t) => !entry || entry.resetAt <= t);
+  }
+  const ip =
+    String(request.headers.get("CF-Connecting-IP") || "").trim() ||
+    String(request.headers.get("X-Forwarded-For") || "")
+      .split(",")[0]
+      .trim() ||
+    "unknown";
+  const maxRpm = Math.max(1, Math.min(300, Number(env?.SCAN_MAX_RPM_PER_IP) || SCAN_DEFAULT_MAX_RPM));
+  const key = `${ip}:${slug || "_"}`;
+  let entry = _scanRateLimitMap.get(key);
+  if (!entry || entry.resetAt <= nowMs) {
+    entry = { count: 0, resetAt: nowMs + SCAN_RATE_WINDOW_MS };
+  }
+  if (entry.count >= maxRpm) {
+    const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - nowMs) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  entry.count += 1;
+  _scanRateLimitMap.set(key, entry);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function decodeJwtPayloadUid(token) {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 3 || !parts[1]) return "";
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = atob(padded);
+    const payload = JSON.parse(decoded);
+    const uid = String(payload?.user_id || payload?.sub || "").trim();
+    return /^[A-Za-z0-9:_-]{4,128}$/.test(uid) ? uid : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+async function verifyScanAdminRequest(request, env, slug, requestOrigin = "") {
+  const nowMs = Date.now();
+  if (_scanAdminVerifyCache.size > SCAN_CACHE_MAX_ENTRIES) {
+    pruneExpiredMapEntries(_scanAdminVerifyCache, nowMs, (entry, t) => !entry || entry.expiresAt <= t);
+  }
+
+  const authHeader = String(request.headers.get("Authorization") || "").trim();
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const pbToken = bearerMatch ? bearerMatch[1].trim() : "";
+  const fbToken = String(request.headers.get("X-Firebase-Id-Token") || "").trim();
+
+  if (!pbToken && !fbToken) {
+    return {
+      ok: false,
+      status: 401,
+      errorCode: "UNAUTHORIZED",
+      upstreamStage: "verify_admin",
+      upstreamStatus: 401,
+      message: "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+    };
+  }
+
+  let pbUnavailable = false;
+  let pbUpstreamStatus = 0;
+  if (pbToken) {
+    const pbCacheKey = `pb:${slug}:${await sha256Hex(pbToken)}`;
+    const cachedPb = _scanAdminVerifyCache.get(pbCacheKey);
+    if (cachedPb && cachedPb.expiresAt > nowMs) {
+      return { ok: true, role: "admin", label: cachedPb.label };
+    }
+    const pbBase = resolveScanPocketBaseBase(env, requestOrigin);
+    const pbTimeout = createTimeoutSignal(8000);
+    try {
+      const res = await fetch(`${pbBase}/api/dgl/auth/verify-admin?slug=${encodeURIComponent(slug)}`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${pbToken}`,
+          Accept: "application/json"
+        },
+        signal: pbTimeout.signal
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.ok === true && data.role === "admin") {
+          const label = String(data.label || "admin");
+          _scanAdminVerifyCache.set(pbCacheKey, { label, expiresAt: nowMs + SCAN_ADMIN_CACHE_TTL_MS });
+          return { ok: true, role: "admin", label };
+        }
+        if (data && typeof data === "object") {
+          return {
+            ok: false,
+            status: 403,
+            errorCode: "FORBIDDEN",
+            upstreamStage: "verify_admin",
+            upstreamStatus: res.status,
+            message: "Tài khoản không có quyền Quản trị cho giải đấu này."
+          };
+        }
+        console.error("[scan-scorecard][verify_admin] invalid JSON from PB", res.status, pbBase);
+        pbUnavailable = true;
+        pbUpstreamStatus = res.status;
+      } else {
+        await res.body?.cancel?.().catch(() => {});
+        if (res.status === 401) {
+          if (!fbToken) {
+            return {
+              ok: false,
+              status: 401,
+              errorCode: "UNAUTHORIZED",
+              upstreamStage: "verify_admin",
+              upstreamStatus: 401,
+              message: "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+            };
+          }
+        } else if (res.status === 403) {
+          if (!fbToken) {
+            return {
+              ok: false,
+              status: 403,
+              errorCode: "FORBIDDEN",
+              upstreamStage: "verify_admin",
+              upstreamStatus: 403,
+              message: "Tài khoản không có quyền Quản trị cho giải đấu này."
+            };
+          }
+        } else {
+          console.error("[scan-scorecard][verify_admin] PB upstream status", res.status, pbBase);
+          pbUnavailable = true;
+          pbUpstreamStatus = res.status;
+        }
+      }
+    } catch (err) {
+      console.error("[scan-scorecard][verify_admin] PB fetch error", pbBase, err?.message || err);
+      pbUnavailable = true;
+      pbUpstreamStatus = err?.name === "TimeoutError" || err?.name === "AbortError" ? 504 : 0;
+    } finally {
+      pbTimeout.cleanup();
+    }
+
+    if (pbUnavailable && !fbToken) {
+      return {
+        ok: false,
+        status: 503,
+        errorCode: "AUTH_BACKEND_UNAVAILABLE",
+        upstreamStage: "verify_admin",
+        upstreamStatus: pbUpstreamStatus,
+        message: "Không thể xác thực phiên Quản trị lúc này."
+      };
+    }
+  }
+
+  if (fbToken) {
+    const fbCacheKey = `fb:${await sha256Hex(fbToken)}`;
+    const cachedFb = _scanAdminVerifyCache.get(fbCacheKey);
+    if (cachedFb && cachedFb.expiresAt > nowMs) {
+      return { ok: true, role: "admin", label: cachedFb.label };
+    }
+
+    let uid = "";
+    const fbWebApiKey = String(env?.FIREBASE_WEB_API_KEY || "").trim();
+    if (fbWebApiKey) {
+      const lookupTimeout = createTimeoutSignal(8000);
+      try {
+        const lookupRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(fbWebApiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ idToken: fbToken }),
+            signal: lookupTimeout.signal
+          }
+        );
+        if (!lookupRes.ok) {
+          console.error("[scan-scorecard][verify_admin] Firebase lookup status", lookupRes.status);
+          await lookupRes.body?.cancel?.().catch(() => {});
+          return {
+            ok: false,
+            status: 401,
+            errorCode: "UNAUTHORIZED",
+            upstreamStage: "verify_admin",
+            upstreamStatus: lookupRes.status,
+            message: "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+          };
+        }
+        const lookupData = await lookupRes.json().catch(() => null);
+        uid = String(lookupData?.users?.[0]?.localId || "").trim();
+      } catch (err) {
+        console.error("[scan-scorecard][verify_admin] Firebase lookup error", err?.message || err);
+        const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+        return {
+          ok: false,
+          status: 503,
+          errorCode: "AUTH_BACKEND_UNAVAILABLE",
+          upstreamStage: "verify_admin",
+          upstreamStatus: isTimeout ? 504 : 0,
+          message: "Không thể xác thực phiên Quản trị lúc này."
+        };
+      } finally {
+        lookupTimeout.cleanup();
+      }
+    } else {
+      uid = decodeJwtPayloadUid(fbToken);
+    }
+
+    if (!uid || !/^[A-Za-z0-9:_-]{4,128}$/.test(uid)) {
+      return {
+        ok: false,
+        status: 401,
+        errorCode: "UNAUTHORIZED",
+        upstreamStage: "verify_admin",
+        upstreamStatus: 401,
+        message: "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+      };
+    }
+
+    const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL)
+      .trim()
+      .replace(/\/+$/, "");
+    const rtdbPath = String(env?.FIREBASE_RTDB_PATH || DEFAULT_RTDB_PATH)
+      .trim()
+      .replace(/^\/+|\/+$/g, "");
+    const rtdbTimeout = createTimeoutSignal(8000);
+    try {
+      const rtdbRes = await fetch(
+        `${rtdbUrl}/${rtdbPath}/system_admins/${encodeURIComponent(uid)}.json?auth=${encodeURIComponent(fbToken)}`,
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: rtdbTimeout.signal
+        }
+      );
+      if (rtdbRes.ok) {
+        const flag = await rtdbRes.json().catch(() => false);
+        if (flag === true) {
+          _scanAdminVerifyCache.set(fbCacheKey, {
+            label: "firebase_admin",
+            expiresAt: nowMs + SCAN_ADMIN_CACHE_TTL_MS
+          });
+          return { ok: true, role: "admin", label: "firebase_admin" };
+        }
+        return {
+          ok: false,
+          status: 403,
+          errorCode: "FORBIDDEN",
+          upstreamStage: "verify_admin",
+          upstreamStatus: rtdbRes.status,
+          message: "Tài khoản không có quyền Quản trị cho giải đấu này."
+        };
+      }
+      console.error("[scan-scorecard][verify_admin] RTDB admin check status", rtdbRes.status);
+      await rtdbRes.body?.cancel?.().catch(() => {});
+      if (rtdbRes.status === 401) {
+        return {
+          ok: false,
+          status: 401,
+          errorCode: "UNAUTHORIZED",
+          upstreamStage: "verify_admin",
+          upstreamStatus: 401,
+          message: "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+        };
+      }
+      return {
+        ok: false,
+        status: 403,
+        errorCode: "FORBIDDEN",
+        upstreamStage: "verify_admin",
+        upstreamStatus: rtdbRes.status,
+        message: "Tài khoản không có quyền Quản trị cho giải đấu này."
+      };
+    } catch (err) {
+      console.error("[scan-scorecard][verify_admin] RTDB fetch error", err?.message || err);
+      const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+      return {
+        ok: false,
+        status: 503,
+        errorCode: "AUTH_BACKEND_UNAVAILABLE",
+        upstreamStage: "verify_admin",
+        upstreamStatus: isTimeout ? 504 : 0,
+        message: "Không thể xác thực phiên Quản trị lúc này."
+      };
+    } finally {
+      rtdbTimeout.cleanup();
+    }
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    errorCode: "UNAUTHORIZED",
+    upstreamStage: "verify_admin",
+    upstreamStatus: 401,
+    message: "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+  };
+}
+
+function clampNullableInt(val, min, max) {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  if (rounded < min || rounded > max) return null;
+  return rounded;
+}
+
+function sanitizeScanText(val, maxLen = 120) {
+  return String(val || "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeGeminiPanel(rawPanel, panelKey) {
+  const range = SCAN_PANEL_RANGES[panelKey];
+  const src = rawPanel && typeof rawPanel === "object" ? rawPanel : {};
+  const rawHoles = Array.isArray(src.holes) ? src.holes : [];
+  const seen = new Set();
+  const holes = [];
+  for (let i = 0; i < rawHoles.length; i++) {
+    const item = rawHoles[i];
+    if (!item || typeof item !== "object") continue;
+    const holeNum = clampNullableInt(item.hole, range.min, range.max);
+    if (holeNum === null || seen.has(holeNum)) continue;
+    seen.add(holeNum);
+    holes.push({
+      hole: holeNum,
+      gross: clampNullableInt(item.gross, 1, 20),
+      over: clampNullableInt(item.over, -4, 20),
+      uncertain: Boolean(item.uncertain)
+    });
+  }
+  holes.sort((a, b) => a.hole - b.hole);
+  const hasScores = Boolean(src.hasScores) && holes.some((h) => h.gross !== null || h.over !== null);
+  return {
+    hasScores,
+    holes: hasScores ? holes : [],
+    writtenGrossTotal: hasScores ? clampNullableInt(src.writtenGrossTotal, 9, 180) : null,
+    writtenOverTotal: hasScores ? clampNullableInt(src.writtenOverTotal, -36, 144) : null
+  };
+}
+
+function sanitizeGeminiExtractedPayload(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const rawOrientation = Number(src.orientationDegrees);
+  const orientationDegrees = [0, 90, 180, 270].includes(rawOrientation) ? rawOrientation : 0;
+
+  const panelsSrc = src.panels && typeof src.panels === "object" ? src.panels : {};
+  const panels = {
+    A: sanitizeGeminiPanel(panelsSrc.A, "A"),
+    B: sanitizeGeminiPanel(panelsSrc.B, "B"),
+    C: sanitizeGeminiPanel(panelsSrc.C, "C")
+  };
+
+  const activePanels = [];
+  const rawActive = Array.isArray(src.activePanels) ? src.activePanels : [];
+  for (let i = 0; i < rawActive.length; i++) {
+    const key = String(rawActive[i] || "").trim().toUpperCase();
+    if ((key === "A" || key === "B" || key === "C") && !activePanels.includes(key) && panels[key].hasScores) {
+      activePanels.push(key);
+    }
+  }
+  if (activePanels.length === 0) {
+    for (const key of ["A", "B", "C"]) {
+      if (panels[key].hasScores) activePanels.push(key);
+    }
+  }
+
+  const rawNotes = Array.isArray(src.notes) ? src.notes : [];
+  const notes = rawNotes
+    .map((item) => sanitizeScanText(item, 200))
+    .filter(Boolean)
+    .slice(0, 10);
+
+  return {
+    orientationDegrees,
+    stickerPlayerNameRaw: sanitizeScanText(src.stickerPlayerNameRaw, 120),
+    stickerPlayerNameLatin: sanitizeScanText(src.stickerPlayerNameLatin, 100),
+    stickerFlightNumber: clampNullableInt(src.stickerFlightNumber, 1, 999),
+    handwrittenCaddieCode: sanitizeScanText(src.handwrittenCaddieCode, 40),
+    handwrittenHdc: clampNullableInt(src.handwrittenHdc, -10, 60),
+    suggestedPlayerId: sanitizeScanText(src.suggestedPlayerId, 80),
+    activePanels,
+    panels,
+    writtenGrandGrossTotal: clampNullableInt(src.writtenGrandGrossTotal, 18, 360),
+    writtenGrandOverTotal: clampNullableInt(src.writtenGrandOverTotal, -72, 288),
+    notes
+  };
+}
+
+export async function handleScanScorecardRequest(request, env, _ctx) {
+  try {
+    if (request.method !== "POST") {
+      return scanJsonResponse(
+        { ok: false, errorCode: "METHOD_NOT_ALLOWED", message: "Chỉ hỗ trợ phương thức POST." },
+        405,
+        { Allow: "POST" }
+      );
+    }
+
+    const contentLength = Number(request.headers.get("Content-Length") || 0);
+    if (Number.isFinite(contentLength) && contentLength > SCAN_MAX_BODY_BYTES) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "PAYLOAD_TOO_LARGE", message: "Ảnh thẻ điểm vượt quá giới hạn 1.5 MB." },
+        413
+      );
+    }
+
+    let rawText = "";
+    try {
+      rawText = await request.text();
+    } catch (_) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "INVALID_REQUEST", message: "Không đọc được nội dung yêu cầu." },
+        400
+      );
+    }
+    if (new TextEncoder().encode(rawText).byteLength > SCAN_MAX_BODY_BYTES) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "PAYLOAD_TOO_LARGE", message: "Ảnh thẻ điểm vượt quá giới hạn 1.5 MB." },
+        413
+      );
+    }
+
+    let body = null;
+    try {
+      body = JSON.parse(rawText);
+    } catch (_) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "INVALID_JSON", message: "Dữ liệu JSON gửi lên không hợp lệ." },
+        400
+      );
+    }
+
+    const slug = sanitizeSlug(body?.slug || "");
+    if (!slug) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "INVALID_SLUG", message: "Thiếu hoặc sai định dạng mã giải đấu (slug)." },
+        400
+      );
+    }
+
+    const rate = checkScanRateLimit(request, env, slug);
+    if (!rate.allowed) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "RATE_LIMITED", message: "Bạn quét quá nhanh, vui lòng thử lại sau ít giây." },
+        429,
+        { "Retry-After": String(rate.retryAfterSec) }
+      );
+    }
+
+    let requestOrigin = "";
+    try {
+      requestOrigin = new URL(request.url).origin;
+    } catch (_) {
+      requestOrigin = "";
+    }
+    const authRes = await verifyScanAdminRequest(request, env, slug, requestOrigin);
+    if (!authRes.ok) {
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: authRes.errorCode,
+          ...(authRes.upstreamStage ? { upstreamStage: authRes.upstreamStage } : {}),
+          ...(typeof authRes.upstreamStatus === "number" ? { upstreamStatus: authRes.upstreamStatus } : {}),
+          message: authRes.message
+        },
+        authRes.status
+      );
+    }
+
+    const apiKey = String(env?.GEMINI_API_KEY || "").trim();
+    if (!apiKey) {
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: "SCAN_NOT_CONFIGURED",
+          message: "Chưa cấu hình khóa GEMINI_API_KEY trên Cloudflare Worker."
+        },
+        503
+      );
+    }
+
+    const mimeType = String(body?.mimeType || "").trim().toLowerCase();
+    if (!SCAN_ALLOWED_MIME_TYPES.has(mimeType)) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "UNSUPPORTED_MIME", message: "Định dạng ảnh không được hỗ trợ (chỉ JPEG/WEBP/PNG)." },
+        400
+      );
+    }
+
+    const imageBase64 = String(body?.imageBase64 || "").trim();
+    if (!imageBase64 || imageBase64.startsWith("data:")) {
+      return scanJsonResponse(
+        { ok: false, errorCode: "INVALID_IMAGE", message: "Dữ liệu ảnh base64 không hợp lệ." },
+        400
+      );
+    }
+
+    const activeCombos = Array.isArray(body?.activeCombos)
+      ? body.activeCombos
+          .map((c) => sanitizeScanText(c, 8).toUpperCase())
+          .filter((c) => /^[ABC]{2}$/.test(c))
+          .slice(0, 6)
+      : [];
+
+    const rosterHints = Array.isArray(body?.rosterHints)
+      ? body.rosterHints
+          .slice(0, 250)
+          .map((item) => ({
+            id: sanitizeScanText(item?.id, 80),
+            name: sanitizeScanText(item?.name, 100),
+            fl: clampNullableInt(item?.fl, 1, 999),
+            combo: sanitizeScanText(item?.combo, 8).toUpperCase()
+          }))
+          .filter((item) => item.id && item.name)
+      : [];
+
+    const model = sanitizeScanText(env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, 80) || DEFAULT_GEMINI_MODEL;
+    const userContext = [
+      activeCombos.length > 0 ? `Các tổ hợp sân đang thi đấu: ${activeCombos.join(", ")}.` : "",
+      rosterHints.length > 0
+        ? `Danh sách gợi ý golfer (rosterHints JSON): ${JSON.stringify(rosterHints)}`
+        : "Không có danh sách gợi ý golfer."
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const geminiPayload = {
+      systemInstruction: {
+        parts: [{ text: SCORECARD_SCAN_SYSTEM_PROMPT }]
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: userContext },
+            {
+              inlineData: {
+                mimeType,
+                data: imageBase64
+              }
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: "application/json",
+        responseSchema: SCORECARD_SCAN_RESPONSE_SCHEMA
+      }
+    };
+
+    let geminiRes = null;
+    const geminiTimeout = createTimeoutSignal(25_000);
+    try {
+      geminiRes = await fetch(geminiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey
+        },
+        body: JSON.stringify(geminiPayload),
+        signal: geminiTimeout.signal
+      });
+    } catch (err) {
+      const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+      const errDetail = sanitizeScanText(String(err?.message || err || "").replaceAll(apiKey, "[redacted]"), 180);
+      console.error("[scan-scorecard][gemini] fetch error", isTimeout ? "timeout" : errDetail);
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: isTimeout ? "SCAN_TIMEOUT" : "SCAN_UPSTREAM_ERROR",
+          upstreamStage: "gemini",
+          upstreamStatus: isTimeout ? 504 : 0,
+          ...(errDetail ? { upstreamDetail: errDetail } : {}),
+          message: isTimeout
+            ? "AI phản hồi quá chậm (hết thời gian chờ 25 giây). Vui lòng thử quét lại."
+            : errDetail
+              ? `Không kết nối được tới dịch vụ AI quét thẻ điểm (${errDetail}).`
+              : "Không kết nối được tới dịch vụ AI quét thẻ điểm."
+        },
+        500
+      );
+    } finally {
+      geminiTimeout.cleanup();
+    }
+
+    if (geminiRes.status === 429) {
+      console.error("[scan-scorecard][gemini] rate limited", geminiRes.status);
+      await geminiRes.body?.cancel?.().catch(() => {});
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: "SCAN_QUOTA_EXCEEDED",
+          upstreamStage: "gemini",
+          upstreamStatus: 429,
+          message: "Dịch vụ AI đang tạm giới hạn lượt gọi. Vui lòng thử lại sau ít giây."
+        },
+        429
+      );
+    }
+
+    if (!geminiRes.ok) {
+      const errText = await geminiRes.text().catch(() => "");
+      let errJson = null;
+      try {
+        errJson = errText ? JSON.parse(errText) : null;
+      } catch (_) {
+        errJson = null;
+      }
+      const upstreamCode = sanitizeScanText(errJson?.error?.status || "", 40);
+      const rawDetail = String(errJson?.error?.message || "").replaceAll(apiKey, "[redacted]");
+      const upstreamDetail = sanitizeScanText(rawDetail, 200);
+      console.error("[scan-scorecard][gemini] upstream error", geminiRes.status, upstreamCode, upstreamDetail);
+      const codeSuffix = upstreamCode ? ` ${upstreamCode}` : "";
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: "SCAN_UPSTREAM_ERROR",
+          upstreamStage: "gemini",
+          upstreamStatus: geminiRes.status,
+          ...(upstreamCode ? { upstreamCode } : {}),
+          ...(upstreamDetail ? { upstreamDetail } : {}),
+          message: upstreamDetail
+            ? `Dịch vụ AI trả lỗi (HTTP ${geminiRes.status}${codeSuffix}): ${upstreamDetail}`
+            : `Dịch vụ AI trả lỗi (HTTP ${geminiRes.status}${codeSuffix}).`
+        },
+        500
+      );
+    }
+
+    let geminiJson = null;
+    try {
+      geminiJson = await geminiRes.json();
+    } catch (err) {
+      console.error("[scan-scorecard][gemini] invalid JSON response", geminiRes.status, err?.message || err);
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: "SCAN_INVALID_RESPONSE",
+          upstreamStage: "gemini",
+          upstreamStatus: geminiRes.status,
+          message: "Phản hồi từ AI không phải JSON hợp lệ."
+        },
+        500
+      );
+    }
+
+    const candidateText = String(geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+    if (!candidateText) {
+      const finishReason = sanitizeScanText(
+        geminiJson?.candidates?.[0]?.finishReason || geminiJson?.promptFeedback?.blockReason || "",
+        60
+      );
+      console.error("[scan-scorecard][gemini] empty candidate text", geminiRes.status, finishReason);
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: "SCAN_EMPTY_RESPONSE",
+          upstreamStage: "gemini",
+          upstreamStatus: geminiRes.status,
+          ...(finishReason ? { upstreamDetail: finishReason } : {}),
+          message: finishReason
+            ? `AI không trích xuất được dữ liệu từ ảnh này (${finishReason}).`
+            : "AI không trích xuất được dữ liệu từ ảnh này."
+        },
+        500
+      );
+    }
+
+    let parsedExtracted = null;
+    try {
+      parsedExtracted = JSON.parse(candidateText);
+    } catch (err) {
+      console.error("[scan-scorecard][gemini] candidate JSON parse error", geminiRes.status, err?.message || err);
+      return scanJsonResponse(
+        {
+          ok: false,
+          errorCode: "SCAN_INVALID_RESPONSE",
+          upstreamStage: "gemini",
+          upstreamStatus: geminiRes.status,
+          message: "Kết quả AI trích xuất không đúng định dạng JSON."
+        },
+        500
+      );
+    }
+
+    const extracted = sanitizeGeminiExtractedPayload(parsedExtracted);
+    return scanJsonResponse({ ok: true, model, extracted }, 200);
+  } catch (err) {
+    console.error("[scan-scorecard]", err);
+    return scanJsonResponse(
+      {
+        ok: false,
+        errorCode: "WORKER_INTERNAL_ERROR",
+        message: String(err?.message || err)
+      },
+      500
+    );
+  }
+}
+
 async function handlePageRequest(request, env, ctx, url) {
   if (!env?.ASSETS || typeof env.ASSETS.fetch !== "function") {
     return jsonResponse({ ok: false, error: "NOT_FOUND" }, 404, { "Cache-Control": "no-store" });
@@ -1636,11 +2504,28 @@ async function handlePageRequest(request, env, ctx, url) {
 
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+    if (pathname === "/api/admin/scan-scorecard") {
+      try {
+        return await handleScanScorecardRequest(request, env, ctx);
+      } catch (err) {
+        console.error("[scan-scorecard]", err);
+        return scanJsonResponse(
+          {
+            ok: false,
+            errorCode: "WORKER_INTERNAL_ERROR",
+            message: String(err?.message || err)
+          },
+          500
+        );
+      }
+    }
+
     if (request.method !== "GET" && request.method !== "HEAD") {
       return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405, { Allow: "GET, HEAD" });
     }
 
-    const url = new URL(request.url);
     if (url.pathname === "/api/manifest") {
       return handleManifestRequest(request, url);
     }

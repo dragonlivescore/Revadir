@@ -102,6 +102,9 @@ export const ADMIN_VIEW_INNER_HTML = `
         <button type="button" id="btn-admin-score-entry" onclick="App.openScoreEntry()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition active:scale-95 whitespace-nowrap shrink-0">
           <span>⌨️ Nhập Điểm Tay</span>
         </button>
+        <button type="button" id="btn-admin-scorecard-scan" onclick="App.openScorecardScanModal()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shadow-xs transition active:scale-95 whitespace-nowrap shrink-0">
+          <span>📷 Quét Thẻ Đối Chiếu</span>
+        </button>
         <button type="button" id="btn-admin-audit-log" onclick="App.openAuditModal()" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition active:scale-95 whitespace-nowrap shrink-0">
           <span>📜 Audit &amp; Chốt Kết Quả</span>
           <span id="btn-admin-audit-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-black border bg-white text-slate-900"></span>
@@ -879,6 +882,27 @@ export const ADMIN_MODALS_HTML = `
       <div id="banner-designer-modal-body" class="p-4 sm:p-6 overflow-y-auto bg-slate-50/60"></div>
     </div>
   </div>
+
+  <!-- ======================================================================
+       MODAL 7: QUÉT & ĐỐI CHIẾU THẺ ĐIỂM GIẤY BẰNG AI (TÁCH BIỆT, KHÔNG CHẶN)
+       ====================================================================== -->
+  <div id="modal-scorecard-scan" class="hidden fixed inset-0 z-[56] bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) App.closeScorecardScanModal()">
+    <div class="modal-panel w-full max-w-5xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[96vh] h-[96vh] sm:h-auto flex flex-col">
+      <div class="bg-[#051814] px-4 sm:px-6 py-3.5 text-white flex items-center justify-between gap-3 border-b border-emerald-400/20 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-lg shrink-0">
+            📷
+          </div>
+          <div class="min-w-0">
+            <span class="text-[10px] font-black uppercase tracking-wider text-emerald-300">DRAGON GOLF LINKS • ĐỐI CHIẾU THẺ GIẤY</span>
+            <h3 class="text-sm sm:text-base font-black mt-0.5 truncate">Quét thẻ điểm giấy đối chiếu (AI)</h3>
+          </div>
+        </div>
+        <button type="button" onclick="App.closeScorecardScanModal()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition" aria-label="Đóng quét thẻ đối chiếu">✕</button>
+      </div>
+      <div id="scorecard-scan-modal-body" class="p-3 sm:p-5 overflow-y-auto bg-slate-50 flex-1 min-h-0"></div>
+    </div>
+  </div>
 `;
 
 export const SCORE_ENTRY_VIEW_INNER_HTML = `
@@ -900,6 +924,9 @@ export const SCORE_ENTRY_VIEW_INNER_HTML = `
       </div>
 
       <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button id="btn-se-scorecard-scan" type="button" onclick="App.openScorecardScanModal()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-extrabold transition">
+          📷 Quét thẻ
+        </button>
         <button type="button" onclick="App.scoreEntryToggleHelp()" class="px-2.5 py-1.5 rounded-lg bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold transition">
           ? Phím tắt
         </button>

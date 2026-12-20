@@ -247,7 +247,8 @@ export function clonePlayerMeta(flight) {
       hdc: blankSys36 ? AUTO_SYS36_HDC_SENTINEL : Math.round(Number(p.hdc) || 0),
       divisionId: String(p.divisionId || "").trim(),
       teamDivision: normalizeTeamDivisionCode(p.teamDivision),
-      excluded: Boolean(p.excluded === true)
+      excluded: Boolean(p.excluded === true),
+      paperVerifiedAt: Number(p.paperVerifiedAt) > 0 ? Math.round(Number(p.paperVerifiedAt)) : 0
     };
   });
 }
@@ -317,14 +318,28 @@ export function mergeLivePlayerMetaIntoDraft(livePlayers = [], draftPlayers = []
   for (const live of Array.isArray(livePlayers) ? livePlayers : []) {
     const draft = draftById.get(live.id);
     const base = baseById.get(live.id);
+    const livePaperVerifiedAt =
+      Number(live.paperVerifiedAt) > 0 ? Math.round(Number(live.paperVerifiedAt)) : 0;
     if (!draft || !base) {
-      nextDraft.push({ ...live });
-      nextBaseline.push({ ...live });
+      nextDraft.push({ ...live, paperVerifiedAt: livePaperVerifiedAt });
+      nextBaseline.push({ ...live, paperVerifiedAt: livePaperVerifiedAt });
       continue;
     }
 
-    const mergedDraft = { ...draft, vga: live.vga, club: live.club, teamDivision: live.teamDivision || "" };
-    const mergedBase = { ...base, vga: live.vga, club: live.club, teamDivision: live.teamDivision || "" };
+    const mergedDraft = {
+      ...draft,
+      vga: live.vga,
+      club: live.club,
+      teamDivision: live.teamDivision || "",
+      paperVerifiedAt: livePaperVerifiedAt
+    };
+    const mergedBase = {
+      ...base,
+      vga: live.vga,
+      club: live.club,
+      teamDivision: live.teamDivision || "",
+      paperVerifiedAt: livePaperVerifiedAt
+    };
 
     for (const field of ["name", "hdc", "divisionId", "excluded"]) {
       if (draft[field] === base[field]) {

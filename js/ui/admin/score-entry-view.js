@@ -640,6 +640,16 @@ export const adminScoreEntryMixin = {
               <div class="flex items-center gap-2 text-[11px] font-bold text-slate-500 pl-5 flex-wrap">
                 ${p.vga ? `<span class="text-[10px] font-mono text-slate-500">${escapeHtml(p.vga)}</span>` : ""}
                 <span data-se-missing="${pIdx}" class="${missingCls}">${missingText}</span>
+                <button type="button"
+                  data-flight-id="${escapeHtml(flight.id)}"
+                  data-player-id="${escapeHtml(p.id)}"
+                  onclick="App.scoreScanTogglePlayerPaperVerified(this.dataset.flightId, this.dataset.playerId)"
+                  title="${Number(p.paperVerifiedAt) > 0 ? "Đã đối chiếu thẻ giấy — bấm để bỏ dấu" : "Bấm để đánh dấu đã đối chiếu thẻ giấy"}"
+                  class="px-1.5 py-0.5 rounded border text-[10px] font-black transition ${
+                    Number(p.paperVerifiedAt) > 0
+                      ? "bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200"
+                      : "bg-white border-slate-300 text-slate-500 hover:border-emerald-400 hover:text-emerald-700"
+                  }">${Number(p.paperVerifiedAt) > 0 ? "✓ Giấy" : "Chưa đối chiếu"}</button>
               </div>
             </div>
 

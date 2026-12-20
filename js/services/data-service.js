@@ -936,6 +936,10 @@ export const DataService = {
         metaHash = _mixHashStr(metaHash, pl.teamDivision || "");
         metaHash = _mixHashInt(metaHash, pl.excluded ? 1 : 0);
         metaHash = _mixHashInt(metaHash, pl.useSystem36 ? 1 : 0);
+        metaHash = _mixHashInt(
+          metaHash,
+          Number(pl.paperVerifiedAt) > 0 ? Math.floor(Number(pl.paperVerifiedAt) / 1000) : 0
+        );
       }
       parts.push(
         `${fl.id || i}:${Number(fl.rev) || 0}:${Number(fl.updatedAt) || 0}:${fl.locked ? 1 : 0}:${fl.adminUnlockedOverride ? 1 : 0}:${Number(fl.finishedAt) || 0}:${Number(fl.startHole) || 1}:${fl.startHoleExplicit ? 1 : 0}:${players.length}:${metaHash >>> 0}:${scoreCount}:${scoreHash >>> 0}`

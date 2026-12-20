@@ -140,7 +140,8 @@ export const mutationsCommonMixin = {
       hdc: Math.round(Number(p.hdc) || 0),
       divisionId: String(p.divisionId || "").trim(),
       teamDivision: normalizeTeamDivisionCode(p.teamDivision),
-      excluded: Boolean(p.excluded === true)
+      excluded: Boolean(p.excluded === true),
+      paperVerifiedAt: Number(p.paperVerifiedAt) > 0 ? Math.round(Number(p.paperVerifiedAt)) : 0
     }));
   },
 

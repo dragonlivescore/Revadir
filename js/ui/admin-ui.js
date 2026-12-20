@@ -33,6 +33,7 @@ import { adminOpsMixin } from "./admin/ops-view.js";
 import { adminAuditMixin } from "./admin/audit-view.js";
 import { adminExportMixin } from "./admin/export-view.js";
 import { adminScoreEntryMixin } from "./admin/score-entry-view.js";
+import { adminScorecardScanMixin } from "./admin/scorecard-scan-view.js";
 import { adminTeamRosterMixin } from "./admin/team-roster-view.js";
 import { adminSmartUploadMixin } from "./admin/smart-upload-view.js";
 import { createLogger } from "../utils/logger.js";
@@ -105,6 +106,7 @@ export const AdminUI = {
     const strokeCol = document.getElementById("admin-stroke-roster-col");
     const matchCol = document.getElementById("admin-match-roster-col");
     document.getElementById("btn-admin-score-entry")?.classList.toggle("hidden", !isStroke);
+    document.getElementById("btn-admin-scorecard-scan")?.classList.toggle("hidden", !isStroke);
     document.getElementById("btn-admin-excel-results")?.classList.toggle("hidden", !isStroke);
     if (strokeCol) strokeCol.classList.toggle("hidden", !isStroke);
     if (matchCol) matchCol.classList.toggle("hidden", isStroke);
@@ -217,6 +219,7 @@ export const AdminUI = {
   ...adminAuditMixin,
   ...adminExportMixin,
   ...adminScoreEntryMixin,
+  ...adminScorecardScanMixin,
   ...adminTeamRosterMixin,
   ...adminSmartUploadMixin
 };

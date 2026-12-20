@@ -1430,6 +1430,36 @@ export const mutationsStrokeMixin = {
     return { changedFlights: touchedFlights.length, changedPlayers };
   },
 
+  async setFlightPlayersPaperVerified(flightId, playerIds = [], verified = true) {
+    this._requireAdmin("cập nhật trạng thái đối chiếu thẻ giấy");
+    const ids = new Set(
+      (Array.isArray(playerIds) ? playerIds : [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+    );
+    if (!flightId || ids.size === 0) {
+      return { changedPlayers: 0, paperVerifiedAt: 0 };
+    }
+    const current = this._cloneCurrent();
+    const existing = current.flights.find((f) => f.id === flightId);
+    if (!existing) {
+      return { changedPlayers: 0, paperVerifiedAt: 0 };
+    }
+    const stamp = verified ? this.nowServer() : 0;
+    let changedPlayers = 0;
+    const nextPlayers = this.normalizeFlightPlayers(existing.players).map((p) => {
+      if (!ids.has(p.id)) return p;
+      const prev = Number(p.paperVerifiedAt) > 0 ? Math.round(Number(p.paperVerifiedAt)) : 0;
+      if (prev !== stamp) changedPlayers++;
+      return { ...p, paperVerifiedAt: stamp };
+    });
+    if (changedPlayers === 0) {
+      return { changedPlayers: 0, paperVerifiedAt: stamp };
+    }
+    await this.updateFlightMeta(flightId, { players: nextPlayers });
+    return { changedPlayers, paperVerifiedAt: stamp };
+  },
+
   async updateFlightPins(pinPairs) {
     this._requireAdmin("cập nhật mã PIN Flight");
     if (!Array.isArray(pinPairs) || pinPairs.length === 0) return;
