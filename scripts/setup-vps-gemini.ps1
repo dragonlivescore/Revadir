@@ -21,7 +21,7 @@
 param(
   [string]$VpsHost = "root@161.248.147.4",
   [string]$PbEnvPath = "/opt/pocketbase/.env",
-  [string]$Model = "gemini-3.5-flash",
+  [string]$Model = "gemini-3.5-flash-lite",
   [int]$MaxRpm = 30,
   [string]$HealthUrl = "https://api.dragonlivescore.com/api/health"
 )
