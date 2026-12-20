@@ -441,6 +441,18 @@ describe("bảo toàn paperVerifiedAt qua DataService & score-entry-model", () =
     const sig0 = DataService._computeCheapSignature(makeDoc(0));
     const sig1 = DataService._computeCheapSignature(makeDoc(stamp));
     expect(sig0).not.toBe(sig1);
+
+    const serialized = DataService._serializeFlight(
+      {
+        id: "fl_01",
+        flightNumber: 1,
+        courseCombo: "AB",
+        players: [{ id: "p1", name: "KIM", hdc: 12, paperVerifiedAt: stamp }],
+        scores: {}
+      },
+      { courseCombo: "AB" }
+    );
+    expect(serialized.players[0].paperVerifiedAt).toBe(stamp);
   });
 });
 
