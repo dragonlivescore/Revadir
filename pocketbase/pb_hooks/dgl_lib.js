@@ -175,6 +175,288 @@ const FIREBASE_PURGE_COOLDOWN_MS = 5000;
 const FIREBASE_PURGE_STORE_KEY = "dgl_last_firebase_purge_at";
 const FIREBASE_PURGE_EPOCH_STORE_KEY = "dgl_firebase_purge_epoch";
 
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const SCAN_MAX_BODY_BYTES = 1500000;
+const SCAN_RATE_WINDOW_MS = 60000;
+const SCAN_DEFAULT_MAX_RPM = 30;
+const SCAN_ALLOWED_MIME_TYPES = {
+  "image/jpeg": true,
+  "image/webp": true,
+  "image/png": true
+};
+const SCAN_PANEL_RANGES = {
+  A: { min: 1, max: 9 },
+  B: { min: 10, max: 18 },
+  C: { min: 19, max: 27 }
+};
+
+const SCORECARD_SCAN_SYSTEM_PROMPT = [
+  "Bạn là chuyên gia số hóa thẻ điểm golf viết tay tại sân Dragon Golf Links (27 hố: Cụm A 1-9, Cụm B 10-18, Cụm C 19-27).",
+  "Trả về duy nhất JSON đúng schema được yêu cầu và tuân thủ tuyệt đối 9 quy tắc sau:",
+  "1. Chỉ đọc thẻ chính ở trung tâm ảnh: Bỏ qua hoàn toàn mọi thẻ điểm khác xếp chồng hoặc lấp ló ở rìa trên/dưới/trái/phải của ảnh.",
+  "2. Tự động nhận diện hướng xoay ảnh (0, 90, 180 hoặc 270 độ): Căn theo dòng tiêu đề in sẵn HOLE 1..9, 10..18, 19..27 trước khi đọc các cột số.",
+  "3. Đọc tem dán ở góc trên bên trái (Sân A): Trích xuất nguyên văn stickerPlayerNameRaw (gồm cả chữ Hàn/Việt/Anh nếu có), tách phần chữ Latinh vào stickerPlayerNameLatin, đọc số FL: vào stickerFlightNumber, mã CD viết tay vào handwrittenCaddieCode, HDC viết tay (nếu có) vào handwrittenHdc, và khớp thử vào danh sách rosterHints để gợi ý suggestedPlayerId (nếu không chắc chắn trả chuỗi rỗng).",
+  "4. Cấu trúc cố định 3 cụm 9 hố của sân Dragon Golf Links: Cụm A là hố 1..9 Par [4,4,3,5,4,4,5,3,4] (Tổng Par 36); Cụm B là hố 10..18 Par [4,4,3,5,4,4,3,4,5] (Tổng Par 36); Cụm C là hố 19..27 Par [4,4,5,3,4,5,4,3,4] (Tổng Par 36). Xác định đúng các cụm có chữ số viết tay (activePanels, thường là 2 cụm). Cụm để trống trả hasScores: false, holes: [], writtenGrossTotal: null, writtenOverTotal: null.",
+  "5. Vị trí hàng linh hoạt: Trong mỗi cụm có điểm, tìm 2 hàng số viết tay nằm dưới dòng PAR. Hàng số nằm phía trên là gross (số gậy thực, thường từ 1 đến 15). Hàng số nằm phía dưới là over (điểm so với Par; lưu ý có thẻ bỏ cách 1 hàng trống ở giữa rồi mới viết hàng over ở hàng thứ 3). Bỏ qua hoàn toàn chữ ký ngoằn ngoèo ở các hàng dưới cùng.",
+  "6. Quy ước vòng tròn khoanh số: Caddie tại sân khoanh tròn điểm đạt PAR (ví dụ (4) ở hố Par 4, (3) ở hố Par 3) và khoanh tròn các ô tổng (44), (51), (87). Chỉ đọc con số bên trong vòng tròn; không coi vòng tròn là điểm âm/Birdie và chú ý nét vòng tròn chạm vào chữ số (như (3) dễ nhìn giống 5).",
+  "7. Quy ước viết dòng over: Số dương viết không có dấu + (1, 2, 3 nghĩa là +1, +2, +3); 0, -, E nghĩa là 0; chỉ điểm dưới Par mới có dấu trừ phía trước (-1, -2). Nếu ô bỏ trống trả null.",
+  "8. Vị trí Tổng 9 hố & Tổng 18 hố: Tổng 9 hố của mỗi cụm nằm ở cột TOTAL cuối cụm đó (writtenGrossTotal ở hàng Gross, writtenOverTotal ở hàng Over). Tổng 18 hố (writtenGrandGrossTotal, writtenGrandOverTotal) không có ô in sẵn, thường được viết tay (hay khoanh tròn) ở lề trắng bên phải cột TOTAL của cụm sân kết thúc (mép phải Sân C, khe giữa Sân B và Sân C, hoặc mép phải Sân A).",
+  "9. Nguyên tắc trung thực tuyệt đối — KHÔNG TỰ SỬA SỐ: Đọc đúng chữ số thực tế nhìn thấy trong từng ô gross và over một cách độc lập. Tuyệt đối không tự ý sửa giá trị gross hoặc over cho khớp phép cộng hay khớp Par, để bộ kiểm chéo toán học phía ứng dụng tự phát hiện lỗi ghi nhầm của caddie. Đánh dấu uncertain: true cho bất kỳ hố nào có vết gạch xóa, viết đè, nhòe mực, bóng tối che khuất hoặc nét chữ ký cắt ngang con số."
+].join("\n");
+
+const SCORECARD_PANEL_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    hasScores: { type: "BOOLEAN" },
+    holes: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          hole: { type: "INTEGER" },
+          gross: { type: "INTEGER", nullable: true },
+          over: { type: "INTEGER", nullable: true },
+          uncertain: { type: "BOOLEAN" }
+        },
+        required: ["hole", "gross", "over", "uncertain"]
+      }
+    },
+    writtenGrossTotal: { type: "INTEGER", nullable: true },
+    writtenOverTotal: { type: "INTEGER", nullable: true }
+  },
+  required: ["hasScores", "holes", "writtenGrossTotal", "writtenOverTotal"]
+};
+
+const SCORECARD_SCAN_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    orientationDegrees: { type: "INTEGER" },
+    stickerPlayerNameRaw: { type: "STRING" },
+    stickerPlayerNameLatin: { type: "STRING" },
+    stickerFlightNumber: { type: "INTEGER", nullable: true },
+    handwrittenCaddieCode: { type: "STRING" },
+    handwrittenHdc: { type: "INTEGER", nullable: true },
+    suggestedPlayerId: { type: "STRING" },
+    activePanels: {
+      type: "ARRAY",
+      items: { type: "STRING" }
+    },
+    panels: {
+      type: "OBJECT",
+      properties: {
+        A: SCORECARD_PANEL_SCHEMA,
+        B: SCORECARD_PANEL_SCHEMA,
+        C: SCORECARD_PANEL_SCHEMA
+      },
+      required: ["A", "B", "C"]
+    },
+    writtenGrandGrossTotal: { type: "INTEGER", nullable: true },
+    writtenGrandOverTotal: { type: "INTEGER", nullable: true },
+    notes: {
+      type: "ARRAY",
+      items: { type: "STRING" }
+    }
+  },
+  required: [
+    "orientationDegrees",
+    "stickerPlayerNameRaw",
+    "stickerPlayerNameLatin",
+    "stickerFlightNumber",
+    "handwrittenCaddieCode",
+    "handwrittenHdc",
+    "suggestedPlayerId",
+    "activePanels",
+    "panels",
+    "writtenGrandGrossTotal",
+    "writtenGrandOverTotal",
+    "notes"
+  ]
+};
+
+/**
+ * Đọc cấu hình Gemini AI quét thẻ điểm từ `/opt/pocketbase/.env`.
+ */
+function readGeminiScanEnv(osRef) {
+  const osObj = osRef || (typeof $os !== "undefined" ? $os : null);
+  const getenv = (k) => (osObj && typeof osObj.getenv === "function" ? osObj.getenv(k) : "");
+  const apiKey = String(getenv("GEMINI_API_KEY") || "").trim();
+  const model = String(getenv("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+  const rawMaxRpm = Number(getenv("SCAN_MAX_RPM_PER_IP") || SCAN_DEFAULT_MAX_RPM);
+  const maxRpm = isFinite(rawMaxRpm) ? Math.max(1, Math.min(300, Math.round(rawMaxRpm))) : SCAN_DEFAULT_MAX_RPM;
+  return { apiKey: apiKey, model: model, maxRpm: maxRpm };
+}
+
+/**
+ * Dựng URL generateContent cho Google AI Studio / Gemini Developer API
+ * (hỗ trợ cả key định dạng `AIza...` lẫn key định dạng mới `AQ....`).
+ */
+function buildGeminiGenerateContentUrl(model) {
+  const safeModel = encodeURIComponent(String(model || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL);
+  return "https://generativelanguage.googleapis.com/v1beta/models/" + safeModel + ":generateContent";
+}
+
+function clampNullableInt(val, min, max) {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  if (!isFinite(n)) return null;
+  const rounded = Math.round(n);
+  if (rounded < min || rounded > max) return null;
+  return rounded;
+}
+
+function sanitizeScanText(val, maxLen) {
+  const limit = typeof maxLen === "number" && maxLen > 0 ? maxLen : 120;
+  return String(val || "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, limit);
+}
+
+function sanitizeGeminiPanel(rawPanel, panelKey) {
+  const range = SCAN_PANEL_RANGES[panelKey];
+  const src = rawPanel && typeof rawPanel === "object" ? rawPanel : {};
+  const rawHoles = Array.isArray(src.holes) ? src.holes : [];
+  const seen = Object.create(null);
+  const holes = [];
+  for (let i = 0; i < rawHoles.length; i++) {
+    const item = rawHoles[i];
+    if (!item || typeof item !== "object") continue;
+    const holeNum = clampNullableInt(item.hole, range.min, range.max);
+    if (holeNum === null || seen[holeNum]) continue;
+    seen[holeNum] = true;
+    holes.push({
+      hole: holeNum,
+      gross: clampNullableInt(item.gross, 1, 20),
+      over: clampNullableInt(item.over, -4, 20),
+      uncertain: Boolean(item.uncertain)
+    });
+  }
+  holes.sort(function (a, b) {
+    return a.hole - b.hole;
+  });
+  let anyScore = false;
+  for (let j = 0; j < holes.length; j++) {
+    if (holes[j].gross !== null || holes[j].over !== null) {
+      anyScore = true;
+      break;
+    }
+  }
+  const hasScores = Boolean(src.hasScores) && anyScore;
+  return {
+    hasScores: hasScores,
+    holes: hasScores ? holes : [],
+    writtenGrossTotal: hasScores ? clampNullableInt(src.writtenGrossTotal, 9, 180) : null,
+    writtenOverTotal: hasScores ? clampNullableInt(src.writtenOverTotal, -36, 144) : null
+  };
+}
+
+function sanitizeGeminiExtractedPayload(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const rawOrientation = Number(src.orientationDegrees);
+  const orientationDegrees =
+    rawOrientation === 0 || rawOrientation === 90 || rawOrientation === 180 || rawOrientation === 270
+      ? rawOrientation
+      : 0;
+
+  const panelsSrc = src.panels && typeof src.panels === "object" ? src.panels : {};
+  const panels = {
+    A: sanitizeGeminiPanel(panelsSrc.A, "A"),
+    B: sanitizeGeminiPanel(panelsSrc.B, "B"),
+    C: sanitizeGeminiPanel(panelsSrc.C, "C")
+  };
+
+  const activePanels = [];
+  const rawActive = Array.isArray(src.activePanels) ? src.activePanels : [];
+  for (let i = 0; i < rawActive.length; i++) {
+    const key = String(rawActive[i] || "").trim().toUpperCase();
+    if (
+      (key === "A" || key === "B" || key === "C") &&
+      activePanels.indexOf(key) === -1 &&
+      panels[key].hasScores
+    ) {
+      activePanels.push(key);
+    }
+  }
+  if (activePanels.length === 0) {
+    const allKeys = ["A", "B", "C"];
+    for (let k = 0; k < allKeys.length; k++) {
+      if (panels[allKeys[k]].hasScores) {
+        activePanels.push(allKeys[k]);
+      }
+    }
+  }
+
+  const rawNotes = Array.isArray(src.notes) ? src.notes : [];
+  const notes = [];
+  for (let n = 0; n < rawNotes.length && notes.length < 10; n++) {
+    const cleaned = sanitizeScanText(rawNotes[n], 200);
+    if (cleaned) notes.push(cleaned);
+  }
+
+  return {
+    orientationDegrees: orientationDegrees,
+    stickerPlayerNameRaw: sanitizeScanText(src.stickerPlayerNameRaw, 120),
+    stickerPlayerNameLatin: sanitizeScanText(src.stickerPlayerNameLatin, 100),
+    stickerFlightNumber: clampNullableInt(src.stickerFlightNumber, 1, 999),
+    handwrittenCaddieCode: sanitizeScanText(src.handwrittenCaddieCode, 40),
+    handwrittenHdc: clampNullableInt(src.handwrittenHdc, -10, 60),
+    suggestedPlayerId: sanitizeScanText(src.suggestedPlayerId, 80),
+    activePanels: activePanels,
+    panels: panels,
+    writtenGrandGrossTotal: clampNullableInt(src.writtenGrandGrossTotal, 18, 360),
+    writtenGrandOverTotal: clampNullableInt(src.writtenGrandOverTotal, -72, 288),
+    notes: notes
+  };
+}
+
+/**
+ * Giới hạn tốc độ quét thẻ điểm AI qua `$app.store()` (chia sẻ giữa các Goja VM).
+ */
+function checkScanRateLimit(app, rateKey, maxRpm, nowMs) {
+  const numLimit = Number(maxRpm);
+  const limit = isFinite(numLimit) ? Math.max(1, Math.min(300, Math.round(numLimit))) : SCAN_DEFAULT_MAX_RPM;
+  const now = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now();
+  if (!app || typeof app.store !== "function") {
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  const storeKey = "dgl_scan_rl:" + String(rateKey || "global");
+  try {
+    const store = app.store();
+    const raw = store.get(storeKey);
+    let entry = null;
+    if (typeof raw === "string" && raw) {
+      try {
+        entry = JSON.parse(raw);
+      } catch (_) {
+        entry = null;
+      }
+    } else if (raw && typeof raw === "object") {
+      entry = raw;
+    }
+
+    const entryCount = entry ? Number(entry.count) || 0 : 0;
+    const entryResetAt = entry ? Number(entry.resetAt) || 0 : 0;
+
+    if (!entry || entryResetAt <= 0 || now >= entryResetAt) {
+      store.set(storeKey, JSON.stringify({ count: 1, resetAt: now + SCAN_RATE_WINDOW_MS }));
+      return { allowed: true, retryAfterSec: 0 };
+    }
+
+    if (entryCount >= limit) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((entryResetAt - now) / 1000))
+      };
+    }
+
+    store.set(storeKey, JSON.stringify({ count: entryCount + 1, resetAt: entryResetAt }));
+    return { allowed: true, retryAfterSec: 0 };
+  } catch (_) {
+    return { allowed: true, retryAfterSec: 0 };
+  }
+}
+
 /**
  * Kiểm tra quyền System Admin (superuser hoặc collection `admins`).
  */
@@ -1412,8 +1694,23 @@ module.exports = {
   FIREBASE_PURGE_COOLDOWN_MS,
   FIREBASE_PURGE_STORE_KEY,
   FIREBASE_PURGE_EPOCH_STORE_KEY,
+  DEFAULT_GEMINI_MODEL,
+  SCAN_MAX_BODY_BYTES,
+  SCAN_RATE_WINDOW_MS,
+  SCAN_DEFAULT_MAX_RPM,
+  SCAN_ALLOWED_MIME_TYPES,
+  SCAN_PANEL_RANGES,
+  SCORECARD_SCAN_SYSTEM_PROMPT,
+  SCORECARD_SCAN_RESPONSE_SCHEMA,
   isSystemAdminAuthRecord,
   readRtdbPurgeEnv,
+  readGeminiScanEnv,
+  buildGeminiGenerateContentUrl,
+  clampNullableInt,
+  sanitizeScanText,
+  sanitizeGeminiPanel,
+  sanitizeGeminiExtractedPayload,
+  checkScanRateLimit,
   readLastFirebasePurgeAt,
   writeLastFirebasePurgeAt,
   readFirebasePurgeEpoch,

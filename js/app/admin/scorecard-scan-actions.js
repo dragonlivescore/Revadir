@@ -235,15 +235,28 @@ async function compressScorecardImage(source) {
   }
 }
 
-async function resolveScanAuthHeaders() {
+async function resolveScanRequestTarget() {
   const headers = { "Content-Type": "application/json" };
+  let pbBase = "";
   try {
     const pbAdapter = await import("../../services/pocketbase-adapter.js");
     const pbState = pbAdapter?.getAuthState?.();
+    const pbCfg = pbAdapter?.getPocketBaseConfig?.();
+    pbBase = String(pbCfg?.pocketbaseUrl || "")
+      .trim()
+      .replace(/\/+$/, "");
     if (pbState?.isAuthenticated && pbState?.token) {
       headers.Authorization = `Bearer ${pbState.token}`;
     }
   } catch (_) {}
+
+  // Khi có phiên PocketBase + URL VPS: gọi thẳng VPS Việt Nam (không gắn X-Firebase-Id-Token để tránh lỗi CORS preflight)
+  if (pbBase && headers.Authorization) {
+    return {
+      endpoint: `${pbBase}/api/dgl/admin/scan-scorecard`,
+      headers
+    };
+  }
 
   try {
     const fbUser = DataService?.auth?.currentUser;
@@ -255,7 +268,10 @@ async function resolveScanAuthHeaders() {
     }
   } catch (_) {}
 
-  return headers;
+  return {
+    endpoint: "/api/admin/scan-scorecard",
+    headers
+  };
 }
 
 function getLatestFlightAndPlayer(app, flightId, playerId) {
@@ -342,10 +358,10 @@ async function runScanWorker(app, item, sessionToken) {
     const rosterHints = buildCompactRosterHints(flights, settings);
 
     imageBase64 = await blobToBase64(item.compressedBlob);
-    const headers = await resolveScanAuthHeaders();
+    const { endpoint, headers } = await resolveScanRequestTarget();
 
     sentApiRequest = true;
-    const resp = await fetch("/api/admin/scan-scorecard", {
+    const resp = await fetch(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({

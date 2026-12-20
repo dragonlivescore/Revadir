@@ -9,6 +9,7 @@
  *   - GET  /api/dgl/stats                               (Admin: số kết nối SSE + presence)
  *   - GET  /api/dgl/auth/verify-admin                   (Worker: xác thực phiên Admin theo slug)
  *   - POST /api/dgl/admin/sync-tournament               (Admin: ghi/đồng bộ nguyên tử toàn bộ giải + PIN claims)
+ *   - POST /api/dgl/admin/scan-scorecard                (Admin: quét thẻ điểm giấy qua Gemini AI từ IP VPS)
  */
 
 routerAdd("GET", "/api/dgl/public/{slug}", (e) => {
@@ -934,6 +935,284 @@ routerAdd(
       removedPathsCount: patchCount,
       keptBranches: ["system_admins"],
       purgedAt: nowMs
+    });
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "POST",
+  "/api/dgl/admin/scan-scorecard",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    lib.setResponseHeader(e, "Cache-Control", "no-store");
+
+    const body = (e.requestInfo && e.requestInfo().body) || {};
+    const slug = lib.sanitizeSlug(body.slug || "");
+    if (!slug) {
+      return e.json(400, {
+        ok: false,
+        errorCode: "INVALID_SLUG",
+        message: "Thiếu hoặc sai định dạng mã giải đấu (slug)."
+      });
+    }
+
+    const imageBase64 = String(body.imageBase64 || "").trim();
+    if (imageBase64.length > lib.SCAN_MAX_BODY_BYTES) {
+      return e.json(413, {
+        ok: false,
+        errorCode: "PAYLOAD_TOO_LARGE",
+        message: "Ảnh thẻ điểm vượt quá giới hạn 1.5 MB."
+      });
+    }
+
+    const mimeType = String(body.mimeType || "").trim().toLowerCase();
+    if (!lib.SCAN_ALLOWED_MIME_TYPES[mimeType]) {
+      return e.json(400, {
+        ok: false,
+        errorCode: "UNSUPPORTED_MIME",
+        message: "Định dạng ảnh không được hỗ trợ (chỉ JPEG/WEBP/PNG)."
+      });
+    }
+
+    if (!imageBase64 || imageBase64.indexOf("data:") === 0) {
+      return e.json(400, {
+        ok: false,
+        errorCode: "INVALID_IMAGE",
+        message: "Dữ liệu ảnh base64 không hợp lệ."
+      });
+    }
+
+    let actor = null;
+    try {
+      actor = lib.resolveActor($app, e.auth, slug);
+    } catch (err) {
+      const status = err && typeof err.status === "number" ? err.status : 403;
+      return e.json(status, {
+        ok: false,
+        errorCode: status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN",
+        message: (err && err.message) || "Phiên Quản trị không hợp lệ hoặc đã hết hạn."
+      });
+    }
+
+    if (!actor || !actor.isAdmin || actor.role !== "admin") {
+      return e.json(403, {
+        ok: false,
+        errorCode: "FORBIDDEN",
+        message: "Tài khoản không có quyền Quản trị cho giải đấu này."
+      });
+    }
+
+    const scanEnv = lib.readGeminiScanEnv(typeof $os !== "undefined" ? $os : null);
+    const rateKey = lib.hashIpKey(lib.extractClientIp(e)) + ":" + slug;
+    const rate = lib.checkScanRateLimit($app, rateKey, scanEnv.maxRpm);
+    if (!rate.allowed) {
+      lib.setResponseHeader(e, "Retry-After", String(rate.retryAfterSec));
+      return e.json(429, {
+        ok: false,
+        errorCode: "RATE_LIMITED",
+        message: "Bạn quét quá nhanh, vui lòng thử lại sau ít giây."
+      });
+    }
+
+    if (!scanEnv.apiKey) {
+      return e.json(503, {
+        ok: false,
+        errorCode: "SCAN_NOT_CONFIGURED",
+        message: "Chưa cấu hình GEMINI_API_KEY trong /opt/pocketbase/.env trên VPS."
+      });
+    }
+
+    const activeCombos = [];
+    const rawCombos = Array.isArray(body.activeCombos) ? body.activeCombos : [];
+    for (let i = 0; i < rawCombos.length && activeCombos.length < 6; i++) {
+      const combo = lib.sanitizeScanText(rawCombos[i], 8).toUpperCase();
+      if (/^[ABC]{2}$/.test(combo)) {
+        activeCombos.push(combo);
+      }
+    }
+
+    const rosterHints = [];
+    const rawHints = Array.isArray(body.rosterHints) ? body.rosterHints : [];
+    for (let j = 0; j < rawHints.length && j < 250; j++) {
+      const item = rawHints[j];
+      if (!item || typeof item !== "object") continue;
+      const id = lib.sanitizeScanText(item.id, 80);
+      const name = lib.sanitizeScanText(item.name, 100);
+      if (!id || !name) continue;
+      rosterHints.push({
+        id: id,
+        name: name,
+        fl: lib.clampNullableInt(item.fl, 1, 999),
+        combo: lib.sanitizeScanText(item.combo, 8).toUpperCase()
+      });
+    }
+
+    const contextLines = [];
+    if (activeCombos.length > 0) {
+      contextLines.push("Các tổ hợp sân đang thi đấu: " + activeCombos.join(", ") + ".");
+    }
+    if (rosterHints.length > 0) {
+      contextLines.push("Danh sách gợi ý golfer (rosterHints JSON): " + JSON.stringify(rosterHints));
+    } else {
+      contextLines.push("Không có danh sách gợi ý golfer.");
+    }
+    const userContext = contextLines.join("\n");
+
+    const geminiUrl = lib.buildGeminiGenerateContentUrl(scanEnv.model, scanEnv.apiKey);
+    const geminiPayload = {
+      systemInstruction: {
+        parts: [{ text: lib.SCORECARD_SCAN_SYSTEM_PROMPT }]
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: userContext },
+            {
+              inlineData: {
+                mimeType: mimeType,
+                data: imageBase64
+              }
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: "application/json",
+        responseSchema: lib.SCORECARD_SCAN_RESPONSE_SCHEMA
+      }
+    };
+
+    let geminiRes = null;
+    try {
+      geminiRes = $http.send({
+        url: geminiUrl,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": scanEnv.apiKey
+        },
+        body: JSON.stringify(geminiPayload),
+        timeout: 30
+      });
+    } catch (err) {
+      const rawErr = String((err && err.message) || err || "");
+      const errDetail = lib.sanitizeScanText(rawErr.split(scanEnv.apiKey).join("[redacted]"), 180);
+      const errRes = {
+        ok: false,
+        errorCode: "SCAN_UPSTREAM_ERROR",
+        upstreamStage: "gemini",
+        upstreamStatus: 0,
+        message: errDetail
+          ? "Không kết nối được tới dịch vụ AI quét thẻ điểm (" + errDetail + ")."
+          : "Không kết nối được tới dịch vụ AI quét thẻ điểm."
+      };
+      if (errDetail) {
+        errRes.upstreamDetail = errDetail;
+      }
+      return e.json(500, errRes);
+    }
+
+    if (geminiRes.statusCode === 429) {
+      return e.json(429, {
+        ok: false,
+        errorCode: "SCAN_QUOTA_EXCEEDED",
+        upstreamStage: "gemini",
+        upstreamStatus: 429,
+        message: "Dịch vụ AI đang tạm giới hạn lượt gọi. Vui lòng thử lại sau ít giây."
+      });
+    }
+
+    if (geminiRes.statusCode < 200 || geminiRes.statusCode >= 300) {
+      const errJson = lib.parseHttpJsonBody(geminiRes);
+      const upstreamCode = lib.sanitizeScanText(
+        errJson && errJson.error && errJson.error.status ? errJson.error.status : "",
+        40
+      );
+      const rawDetail = String(
+        errJson && errJson.error && errJson.error.message ? errJson.error.message : ""
+      )
+        .split(scanEnv.apiKey)
+        .join("[redacted]");
+      const upstreamDetail = lib.sanitizeScanText(rawDetail, 200);
+      const codeSuffix = upstreamCode ? " " + upstreamCode : "";
+      const upstreamErrPayload = {
+        ok: false,
+        errorCode: "SCAN_UPSTREAM_ERROR",
+        upstreamStage: "gemini",
+        upstreamStatus: geminiRes.statusCode,
+        message: upstreamDetail
+          ? "Dịch vụ AI trả lỗi (HTTP " + geminiRes.statusCode + codeSuffix + "): " + upstreamDetail
+          : "Dịch vụ AI trả lỗi (HTTP " + geminiRes.statusCode + codeSuffix + ")."
+      };
+      if (upstreamCode) upstreamErrPayload.upstreamCode = upstreamCode;
+      if (upstreamDetail) upstreamErrPayload.upstreamDetail = upstreamDetail;
+      return e.json(500, upstreamErrPayload);
+    }
+
+    const geminiJson = lib.parseHttpJsonBody(geminiRes);
+    if (!geminiJson || typeof geminiJson !== "object") {
+      return e.json(500, {
+        ok: false,
+        errorCode: "SCAN_INVALID_RESPONSE",
+        upstreamStage: "gemini",
+        upstreamStatus: geminiRes.statusCode,
+        message: "Phản hồi từ AI không phải JSON hợp lệ."
+      });
+    }
+
+    const firstCandidate =
+      geminiJson.candidates && Array.isArray(geminiJson.candidates) && geminiJson.candidates[0]
+        ? geminiJson.candidates[0]
+        : null;
+    const firstPart =
+      firstCandidate &&
+      firstCandidate.content &&
+      Array.isArray(firstCandidate.content.parts) &&
+      firstCandidate.content.parts[0]
+        ? firstCandidate.content.parts[0]
+        : null;
+    const candidateText = String((firstPart && firstPart.text) || "").trim();
+    if (!candidateText) {
+      const finishReason = lib.sanitizeScanText(
+        (firstCandidate && firstCandidate.finishReason) ||
+          (geminiJson.promptFeedback && geminiJson.promptFeedback.blockReason) ||
+          "",
+        60
+      );
+      const emptyPayload = {
+        ok: false,
+        errorCode: "SCAN_EMPTY_RESPONSE",
+        upstreamStage: "gemini",
+        upstreamStatus: geminiRes.statusCode,
+        message: finishReason
+          ? "AI không trích xuất được dữ liệu từ ảnh này (" + finishReason + ")."
+          : "AI không trích xuất được dữ liệu từ ảnh này."
+      };
+      if (finishReason) emptyPayload.upstreamDetail = finishReason;
+      return e.json(500, emptyPayload);
+    }
+
+    let parsedExtracted = null;
+    try {
+      parsedExtracted = JSON.parse(candidateText);
+    } catch (_) {
+      return e.json(500, {
+        ok: false,
+        errorCode: "SCAN_INVALID_RESPONSE",
+        upstreamStage: "gemini",
+        upstreamStatus: geminiRes.statusCode,
+        message: "Kết quả AI trích xuất không đúng định dạng JSON."
+      });
+    }
+
+    const extracted = lib.sanitizeGeminiExtractedPayload(parsedExtracted);
+    return e.json(200, {
+      ok: true,
+      model: scanEnv.model,
+      extracted: extracted
     });
   },
   $apis.requireAuth()

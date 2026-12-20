@@ -2142,6 +2142,72 @@ function sanitizeGeminiExtractedPayload(raw) {
   };
 }
 
+async function proxyScanScorecardToPocketBase(_request, env, rawText, requestOrigin, authHeader) {
+  const pbBase = resolveScanPocketBaseBase(env, requestOrigin);
+  const targetUrl = `${pbBase}/api/dgl/admin/scan-scorecard`;
+  const proxyTimeout = createTimeoutSignal(35_000);
+  let pbRes = null;
+  try {
+    pbRes = await fetch(targetUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: authHeader
+      },
+      body: rawText,
+      signal: proxyTimeout.signal
+    });
+  } catch (err) {
+    const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+    const errDetail = sanitizeScanText(String(err?.message || err || ""), 180);
+    console.error("[scan-scorecard][vps_proxy] fetch error", isTimeout ? "timeout" : errDetail);
+    return scanJsonResponse(
+      {
+        ok: false,
+        errorCode: isTimeout ? "SCAN_TIMEOUT" : "SCAN_UPSTREAM_ERROR",
+        upstreamStage: "vps_proxy",
+        upstreamStatus: isTimeout ? 504 : 0,
+        ...(errDetail ? { upstreamDetail: errDetail } : {}),
+        message: isTimeout
+          ? "Máy chủ VPS quét thẻ điểm phản hồi quá chậm (hết thời gian chờ 35 giây). Vui lòng thử quét lại."
+          : errDetail
+            ? `Không kết nối được tới máy chủ VPS quét thẻ điểm (${errDetail}).`
+            : "Không kết nối được tới máy chủ VPS quét thẻ điểm."
+      },
+      500
+    );
+  } finally {
+    proxyTimeout.cleanup();
+  }
+
+  const pbText = await pbRes.text().catch(() => "");
+  let parsed = null;
+  try {
+    parsed = pbText ? JSON.parse(pbText) : null;
+  } catch (_) {
+    parsed = null;
+  }
+
+  if (parsed && typeof parsed === "object") {
+    const safeStatus = pbRes.status === 502 ? 500 : pbRes.status;
+    const retryAfter = pbRes.headers.get("Retry-After");
+    const extraHeaders = retryAfter ? { "Retry-After": retryAfter } : {};
+    return scanJsonResponse(parsed, safeStatus, extraHeaders);
+  }
+
+  console.error("[scan-scorecard][vps_proxy] non-JSON response", pbRes.status);
+  return scanJsonResponse(
+    {
+      ok: false,
+      errorCode: "SCAN_UPSTREAM_ERROR",
+      upstreamStage: "vps_proxy",
+      upstreamStatus: pbRes.status,
+      message: `Máy chủ VPS quét thẻ điểm trả phản hồi không hợp lệ (HTTP ${pbRes.status}).`
+    },
+    500
+  );
+}
+
 export async function handleScanScorecardRequest(request, env, _ctx) {
   try {
     if (request.method !== "POST") {
@@ -2209,6 +2275,14 @@ export async function handleScanScorecardRequest(request, env, _ctx) {
     } catch (_) {
       requestOrigin = "";
     }
+
+    const authHeader = String(request.headers.get("Authorization") || "").trim();
+    const hasBearerToken = /^Bearer\s+\S+/i.test(authHeader);
+    const forceEdgeGemini = String(env?.SCAN_FORCE_EDGE_GEMINI || "").trim() === "1";
+    if (hasBearerToken && !forceEdgeGemini) {
+      return await proxyScanScorecardToPocketBase(request, env, rawText, requestOrigin, authHeader);
+    }
+
     const authRes = await verifyScanAdminRequest(request, env, slug, requestOrigin);
     if (!authRes.ok) {
       return scanJsonResponse(

@@ -12,6 +12,9 @@ import {
   diffPlayerMeta,
   mergeLivePlayerMetaIntoDraft
 } from "../js/ui/admin/score-entry-model.js";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 import { DataService } from "../js/services/data-service.js";
 import worker from "../public/_worker.js";
 
@@ -500,7 +503,7 @@ describe("public/_worker.js: bảo mật POST /api/admin/scan-scorecard", () => 
         "CF-Connecting-IP": "10.0.0.3",
         Authorization: "Bearer caddie-token-unique-1"
       }),
-      { GEMINI_API_KEY: "test-key", POCKETBASE_URL: "https://pb.example.test" },
+      { GEMINI_API_KEY: "test-key", POCKETBASE_URL: "https://pb.example.test", SCAN_FORCE_EDGE_GEMINI: "1" },
       {}
     );
     expect(res.status).toBe(403);
@@ -538,7 +541,7 @@ describe("public/_worker.js: bảo mật POST /api/admin/scan-scorecard", () => 
         "CF-Connecting-IP": "10.0.0.5",
         Authorization: "Bearer admin-token-no-key"
       }),
-      { POCKETBASE_URL: "https://pb.example.test" },
+      { POCKETBASE_URL: "https://pb.example.test", SCAN_FORCE_EDGE_GEMINI: "1" },
       {}
     );
     expect(res.status).toBe(503);
@@ -568,7 +571,7 @@ describe("public/_worker.js: bảo mật POST /api/admin/scan-scorecard", () => 
         "CF-Connecting-IP": "10.0.0.6",
         Authorization: "Bearer admin-token-ok"
       }),
-      { GEMINI_API_KEY: "secret-gemini-key", POCKETBASE_URL: "https://pb.example.test" },
+      { GEMINI_API_KEY: "secret-gemini-key", POCKETBASE_URL: "https://pb.example.test", SCAN_FORCE_EDGE_GEMINI: "1" },
       {}
     );
     expect(res.status).toBe(200);
@@ -581,5 +584,392 @@ describe("public/_worker.js: bảo mật POST /api/admin/scan-scorecard", () => 
     expect(geminiCall).toBeTruthy();
     expect(String(geminiCall[0])).not.toContain("secret-gemini-key");
     expect(geminiCall[1].headers["x-goog-api-key"]).toBe("secret-gemini-key");
+  });
+
+  it("proxy mặc định chuyển tiếp Bearer token sang VPS /api/dgl/admin/scan-scorecard", async () => {
+    const fetchSpy = vi.fn(async (url, init) => {
+      const u = String(url);
+      expect(u).toBe("https://pb.example.test/api/dgl/admin/scan-scorecard");
+      expect(init.method).toBe("POST");
+      expect(init.headers.Authorization).toBe("Bearer pb-proxy-token-ok");
+      expect(init.headers["Content-Type"]).toBe("application/json");
+      return new Response(
+        JSON.stringify({ ok: true, model: "gemini-2.5-flash-lite", extracted: FIXTURE_CARD_3 }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    globalThis.fetch = fetchSpy;
+
+    const res = await worker.fetch(
+      makeScanRequest(baseBody, {
+        "CF-Connecting-IP": "10.0.0.7",
+        Authorization: "Bearer pb-proxy-token-ok"
+      }),
+      { POCKETBASE_URL: "https://pb.example.test" },
+      {}
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.model).toBe("gemini-2.5-flash-lite");
+    expect(json.extracted.activePanels).toEqual(["B", "C"]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("proxy chuyển tiếp phản hồi 429 kèm header Retry-After từ VPS", async () => {
+    const fetchSpy = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ ok: false, errorCode: "RATE_LIMITED", message: "Quét quá nhanh." }),
+        { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "12" } }
+      );
+    });
+    globalThis.fetch = fetchSpy;
+
+    const res = await worker.fetch(
+      makeScanRequest(baseBody, {
+        "CF-Connecting-IP": "10.0.0.8",
+        Authorization: "Bearer pb-proxy-rate-limit"
+      }),
+      { POCKETBASE_URL: "https://pb.example.test" },
+      {}
+    );
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("12");
+    const json = await res.json();
+    expect(json.errorCode).toBe("RATE_LIMITED");
+  });
+
+  it("proxy bọc lỗi 502 HTML từ VPS thành HTTP 500 JSON (upstreamStage: vps_proxy)", async () => {
+    const fetchSpy = vi.fn(async () => {
+      return new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 502,
+        headers: { "Content-Type": "text/html" }
+      });
+    });
+    globalThis.fetch = fetchSpy;
+
+    const res = await worker.fetch(
+      makeScanRequest(baseBody, {
+        "CF-Connecting-IP": "10.0.0.9",
+        Authorization: "Bearer pb-proxy-502"
+      }),
+      { POCKETBASE_URL: "https://pb.example.test" },
+      {}
+    );
+    expect(res.status).toBe(500);
+    const json = await res.json();
+    expect(json.ok).toBe(false);
+    expect(json.upstreamStage).toBe("vps_proxy");
+    expect(json.upstreamStatus).toBe(502);
+  });
+});
+
+function loadDglLibForScan(extraGlobals = {}) {
+  const src = fs.readFileSync(path.resolve(process.cwd(), "pocketbase/pb_hooks/dgl_lib.js"), "utf8");
+  const mod = { exports: {} };
+  const ctx = {
+    module: mod,
+    exports: mod.exports,
+    ApiError: class FakeApiError extends Error {
+      constructor(status, message, data) {
+        super(message);
+        this.status = status;
+        this.data = data;
+      }
+    },
+    ValidationError: class FakeValidationError {
+      constructor(code, message) {
+        this.code = code;
+        this.message = message;
+      }
+    },
+    $security: {
+      sha256: (s) => String(s).padEnd(64, "0").slice(0, 64)
+    },
+    ...extraGlobals
+  };
+  vm.runInNewContext(src, ctx);
+  return mod.exports;
+}
+
+function makeFakeStore() {
+  const map = new Map();
+  return {
+    get: (k) => (map.has(k) ? map.get(k) : null),
+    set: (k, v) => {
+      map.set(k, v);
+    }
+  };
+}
+
+describe("pocketbase/pb_hooks/dgl_lib.js: helper AI scan trên VPS", () => {
+  it("readGeminiScanEnv đọc giá trị mặc định và biến tùy chỉnh (clamp maxRpm)", () => {
+    const lib = loadDglLibForScan();
+    expect(lib.readGeminiScanEnv({ getenv: () => "" })).toEqual({
+      apiKey: "",
+      model: "gemini-2.5-flash",
+      maxRpm: 30
+    });
+
+    const customEnv = {
+      GEMINI_API_KEY: "  AIzaTestKey123  ",
+      GEMINI_MODEL: "gemini-2.5-flash-lite",
+      SCAN_MAX_RPM_PER_IP: "999"
+    };
+    expect(lib.readGeminiScanEnv({ getenv: (k) => customEnv[k] || "" })).toEqual({
+      apiKey: "AIzaTestKey123",
+      model: "gemini-2.5-flash-lite",
+      maxRpm: 300
+    });
+
+    expect(lib.readGeminiScanEnv({ getenv: (k) => (k === "SCAN_MAX_RPM_PER_IP" ? "-5" : "") }).maxRpm).toBe(1);
+
+    expect(lib.buildGeminiGenerateContentUrl("gemini-2.5-flash", "AIzaSyTest")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    );
+    expect(lib.buildGeminiGenerateContentUrl("gemini-2.5-flash", "AQ.Ab8RN6Test")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    );
+  });
+
+  it("sanitizeGeminiExtractedPayload lọc hố sai cụm, loại hố trùng, clamp biên và suy ra activePanels", () => {
+    const lib = loadDglLibForScan();
+    const cleaned = lib.sanitizeGeminiExtractedPayload({
+      orientationDegrees: 123,
+      stickerPlayerNameRaw: "  KIM\nHONG  ",
+      stickerFlightNumber: 7,
+      handwrittenHdc: 99,
+      activePanels: [],
+      panels: {
+        A: {
+          hasScores: true,
+          holes: [
+            { hole: 1, gross: null, over: null, uncertain: false }
+          ],
+          writtenGrossTotal: 45,
+          writtenOverTotal: 9
+        },
+        B: {
+          hasScores: true,
+          holes: [
+            { hole: 10, gross: 5, over: 1, uncertain: false },
+            { hole: 10, gross: 6, over: 2, uncertain: true },
+            { hole: 3, gross: 4, over: 0, uncertain: false },
+            { hole: 11, gross: 25, over: -10, uncertain: true }
+          ],
+          writtenGrossTotal: 40,
+          writtenOverTotal: 4
+        },
+        C: { hasScores: false, holes: [] }
+      },
+      writtenGrandGrossTotal: 999,
+      writtenGrandOverTotal: 15,
+      notes: ["  ghi chú 1  ", "", "ghi chú 2"]
+    });
+
+    expect(cleaned.orientationDegrees).toBe(0);
+    expect(cleaned.stickerPlayerNameRaw).toBe("KIM HONG");
+    expect(cleaned.stickerFlightNumber).toBe(7);
+    expect(cleaned.handwrittenHdc).toBeNull();
+    expect(cleaned.activePanels).toEqual(["B"]);
+    expect(cleaned.panels.A.hasScores).toBe(false);
+    expect(cleaned.panels.A.holes).toEqual([]);
+    expect(cleaned.panels.B.holes).toEqual([
+      { hole: 10, gross: 5, over: 1, uncertain: false },
+      { hole: 11, gross: null, over: null, uncertain: true }
+    ]);
+    expect(cleaned.writtenGrandGrossTotal).toBeNull();
+    expect(cleaned.writtenGrandOverTotal).toBe(15);
+    expect(cleaned.notes).toEqual(["ghi chú 1", "ghi chú 2"]);
+  });
+
+  it("checkScanRateLimit đếm lượt trên mock store, chặn khi chạm trần và mở lại sau 60 giây", () => {
+    const lib = loadDglLibForScan();
+    const store = makeFakeStore();
+    const fakeApp = { store: () => store };
+
+    const t0 = 1_700_000_000_000;
+    expect(lib.checkScanRateLimit(fakeApp, "ip1:slug", 2, t0)).toEqual({ allowed: true, retryAfterSec: 0 });
+    expect(lib.checkScanRateLimit(fakeApp, "ip1:slug", 2, t0 + 1000)).toEqual({ allowed: true, retryAfterSec: 0 });
+    const blocked = lib.checkScanRateLimit(fakeApp, "ip1:slug", 2, t0 + 5000);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSec).toBe(55);
+
+    expect(lib.checkScanRateLimit(fakeApp, "ip1:slug", 2, t0 + 60_001)).toEqual({ allowed: true, retryAfterSec: 0 });
+  });
+});
+
+describe("pocketbase/pb_hooks/dgl_public.pb.js: route POST /api/dgl/admin/scan-scorecard", () => {
+  function loadScanRoute({ envMap = {}, httpSend = null, authRecord = null } = {}) {
+    const routes = new Map();
+    const store = makeFakeStore();
+    const dglLib = loadDglLibForScan({
+      $os: { getenv: (k) => envMap[k] || "" }
+    });
+    const publicSrc = fs.readFileSync(path.resolve(process.cwd(), "pocketbase/pb_hooks/dgl_public.pb.js"), "utf8");
+
+    const ctx = {
+      __hooks: "/opt/pocketbase/pb_hooks",
+      require: () => dglLib,
+      routerAdd: (method, routePath, handler) => {
+        routes.set(`${method} ${routePath}`, handler);
+      },
+      $apis: {
+        requireAuth: () => ({ __requireAuth: true })
+      },
+      $app: {
+        store: () => store,
+        findFirstRecordByFilter: () => null
+      },
+      $os: {
+        getenv: (k) => envMap[k] || ""
+      },
+      $http: {
+        send:
+          httpSend ||
+          (() => {
+            throw new Error("Unexpected $http.send");
+          })
+      }
+    };
+    vm.runInNewContext(publicSrc, ctx);
+
+    const handler = routes.get("POST /api/dgl/admin/scan-scorecard");
+    expect(typeof handler).toBe("function");
+
+    return {
+      invoke: (bodyObj, overrideAuth = authRecord) => {
+        const headers = {};
+        let response = null;
+        const e = {
+          auth: overrideAuth,
+          request: {
+            header: { get: () => "" },
+            remoteAddr: "127.0.0.1:12345"
+          },
+          requestInfo: () => ({ body: bodyObj }),
+          response: {
+            header: () => ({
+              set: (k, v) => {
+                headers[k] = v;
+              }
+            })
+          },
+          json: (status, data) => {
+            response = { status, data, headers };
+            return response;
+          }
+        };
+        const out = handler(e);
+        return out || response;
+      }
+    };
+  }
+
+  function makeAuthRec(collectionName) {
+    return {
+      id: "u1",
+      collection: () => ({ name: collectionName }),
+      isSuperuser: () => collectionName === "_superusers",
+      getString: (k) => (k === "email" ? "admin@dragon.test" : "other-slug")
+    };
+  }
+
+  const validBody = {
+    slug: "test-scan-tourney",
+    mimeType: "image/jpeg",
+    imageBase64: "ZmFrZS1pbWFnZS1ieXRlcw==",
+    activeCombos: ["BC", "INVALID"],
+    rosterHints: [{ id: "p1", name: "KIM, HONG KYUN", fl: 7, combo: "BC" }]
+  };
+
+  it("chặn tài khoản Caddie bằng 403 FORBIDDEN và không gọi $http.send", () => {
+    const httpSend = vi.fn();
+    const route = loadScanRoute({
+      envMap: { GEMINI_API_KEY: "secret-key" },
+      httpSend,
+      authRecord: makeAuthRec("caddies")
+    });
+    const res = route.invoke(validBody);
+    expect(res.status).toBe(403);
+    expect(res.data.errorCode).toBe("FORBIDDEN");
+    expect(httpSend).not.toHaveBeenCalled();
+  });
+
+  it("chặn imageBase64 vượt 1.5 MB bằng 413 PAYLOAD_TOO_LARGE", () => {
+    const httpSend = vi.fn();
+    const route = loadScanRoute({
+      envMap: { GEMINI_API_KEY: "secret-key" },
+      httpSend,
+      authRecord: makeAuthRec("admins")
+    });
+    const res = route.invoke({ ...validBody, imageBase64: "A".repeat(1_500_001) });
+    expect(res.status).toBe(413);
+    expect(res.data.errorCode).toBe("PAYLOAD_TOO_LARGE");
+    expect(httpSend).not.toHaveBeenCalled();
+  });
+
+  it("trả 503 SCAN_NOT_CONFIGURED khi thiếu GEMINI_API_KEY", () => {
+    const httpSend = vi.fn();
+    const route = loadScanRoute({
+      envMap: {},
+      httpSend,
+      authRecord: makeAuthRec("admins")
+    });
+    const res = route.invoke(validBody);
+    expect(res.status).toBe(503);
+    expect(res.data.errorCode).toBe("SCAN_NOT_CONFIGURED");
+    expect(httpSend).not.toHaveBeenCalled();
+  });
+
+  it("gọi Gemini qua $http.send (x-goog-api-key, timeout 30s) và trả extracted đã sanitize", () => {
+    const httpSend = vi.fn((opts) => {
+      expect(opts.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent");
+      expect(opts.method).toBe("POST");
+      expect(opts.timeout).toBe(30);
+      expect(opts.headers["x-goog-api-key"]).toBe("vps-secret-key");
+      expect(opts.url).not.toContain("vps-secret-key");
+      return {
+        statusCode: 200,
+        raw: JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(FIXTURE_CARD_3) }] } }]
+        })
+      };
+    });
+    const route = loadScanRoute({
+      envMap: { GEMINI_API_KEY: "vps-secret-key", GEMINI_MODEL: "gemini-2.5-flash-lite" },
+      httpSend,
+      authRecord: makeAuthRec("admins")
+    });
+    const res = route.invoke(validBody);
+    expect(res.status).toBe(200);
+    expect(res.data.ok).toBe(true);
+    expect(res.data.model).toBe("gemini-2.5-flash-lite");
+    expect(res.data.extracted.activePanels).toEqual(["B", "C"]);
+    expect(httpSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("ẩn GEMINI_API_KEY khỏi upstreamDetail khi Gemini trả lỗi", () => {
+    const httpSend = vi.fn(() => ({
+      statusCode: 400,
+      raw: JSON.stringify({
+        error: {
+          status: "FAILED_PRECONDITION",
+          message: "Bad key vps-secret-key leaked in error"
+        }
+      })
+    }));
+    const route = loadScanRoute({
+      envMap: { GEMINI_API_KEY: "vps-secret-key" },
+      httpSend,
+      authRecord: makeAuthRec("admins")
+    });
+    const res = route.invoke(validBody);
+    expect(res.status).toBe(500);
+    expect(res.data.upstreamStage).toBe("gemini");
+    expect(res.data.upstreamStatus).toBe(400);
+    expect(res.data.upstreamCode).toBe("FAILED_PRECONDITION");
+    expect(res.data.upstreamDetail).not.toContain("vps-secret-key");
+    expect(res.data.upstreamDetail).toContain("[redacted]");
   });
 });
