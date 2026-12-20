@@ -201,7 +201,8 @@ const SCORECARD_SCAN_SYSTEM_PROMPT = [
   "6. Quy ước vòng tròn khoanh số: Caddie tại sân khoanh tròn điểm đạt PAR (ví dụ (4) ở hố Par 4, (3) ở hố Par 3) và khoanh tròn các ô tổng (44), (51), (87). Chỉ đọc con số bên trong vòng tròn; không coi vòng tròn là điểm âm/Birdie và chú ý nét vòng tròn chạm vào chữ số (như (3) dễ nhìn giống 5).",
   "7. Quy ước viết dòng over: Số dương viết không có dấu + (1, 2, 3 nghĩa là +1, +2, +3); 0, -, E nghĩa là 0; chỉ điểm dưới Par mới có dấu trừ phía trước (-1, -2). Nếu ô bỏ trống trả null.",
   "8. Vị trí Tổng 9 hố & Tổng 18 hố: Tổng 9 hố của mỗi cụm nằm ở cột TOTAL cuối cụm đó (writtenGrossTotal ở hàng Gross, writtenOverTotal ở hàng Over). Tổng 18 hố (writtenGrandGrossTotal, writtenGrandOverTotal) không có ô in sẵn, thường được viết tay (hay khoanh tròn) ở lề trắng bên phải cột TOTAL của cụm sân kết thúc (mép phải Sân C, khe giữa Sân B và Sân C, hoặc mép phải Sân A).",
-  "9. Nguyên tắc trung thực tuyệt đối — KHÔNG TỰ SỬA SỐ: Đọc đúng chữ số thực tế nhìn thấy trong từng ô gross và over một cách độc lập. Tuyệt đối không tự ý sửa giá trị gross hoặc over cho khớp phép cộng hay khớp Par, để bộ kiểm chéo toán học phía ứng dụng tự phát hiện lỗi ghi nhầm của caddie. Đánh dấu uncertain: true cho bất kỳ hố nào có vết gạch xóa, viết đè, nhòe mực, bóng tối che khuất hoặc nét chữ ký cắt ngang con số."
+  "9. Nguyên tắc trung thực tuyệt đối — KHÔNG TỰ SỬA SỐ: Đọc đúng chữ số thực tế nhìn thấy trong từng ô gross và over một cách độc lập. Tuyệt đối không tự ý sửa giá trị gross hoặc over cho khớp phép cộng hay khớp Par, để bộ kiểm chéo toán học phía ứng dụng tự phát hiện lỗi ghi nhầm của caddie. Đánh dấu uncertain: true cho bất kỳ hố nào có vết gạch xóa, viết đè, nhòe mực, bóng tối che khuất hoặc nét chữ ký cắt ngang con số.",
+  "10. Chú ý phân biệt chữ số 7 viết tay kiểu Việt Nam (thường có nét gạch ngang ở giữa thân) với số 6 hoặc 4."
 ].join("\n");
 
 const SCORECARD_PANEL_SCHEMA = {
