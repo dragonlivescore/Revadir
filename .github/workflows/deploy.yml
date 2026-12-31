@@ -1,0 +1,227 @@
+name: Auto Deploy (Cloudflare Pages & PocketBase VPS)
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "markdown/**"
+      - "examples/**"
+      - "banners/**"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      deploy_pages:
+        description: "Deploy Frontend & Edge Worker lên Cloudflare Pages"
+        type: boolean
+        default: true
+      deploy_pocketbase:
+        description: "Deploy pb_hooks & pb_migrations lên VPS PocketBase"
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect changed targets
+    runs-on: ubuntu-latest
+    outputs:
+      pocketbase: ${{ steps.filter.outputs.pocketbase }}
+      pages: ${{ steps.filter.outputs.pages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect modified paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PAGES: ${{ inputs.deploy_pages }}
+          INPUT_PB: ${{ inputs.deploy_pocketbase }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "pages=$INPUT_PAGES" >> "$GITHUB_OUTPUT"
+            echo "pocketbase=$INPUT_PB" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "$ZERO_SHA" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            echo "::notice::Không xác định được commit trước (branch mới hoặc force-push) — bật deploy cả Pages & PocketBase."
+            echo "pages=true" >> "$GITHUB_OUTPUT"
+            echo "pocketbase=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")"
+          echo "Changed files ($BEFORE_SHA..$AFTER_SHA):"
+          echo "$CHANGED"
+
+          if [ -z "$CHANGED" ]; then
+            echo "pages=false" >> "$GITHUB_OUTPUT"
+            echo "pocketbase=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if echo "$CHANGED" | grep -qE '^pocketbase/(pb_hooks|pb_migrations)/'; then
+            echo "pocketbase=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pocketbase=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -qvE '^(pocketbase/|markdown/|examples/|banners/|docs/|scripts/|\.github/workflows/(load-test-nightly|ci|deploy)\.yml$|tests/|.*\.md$)'; then
+            echo "pages=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pages=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-pages:
+    name: Deploy Cloudflare Pages
+    needs: changes
+    if: needs.changes.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://dragonlivescore.com
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Cloudflare secrets & project name
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_PROJECT: ${{ vars.CF_PAGES_PROJECT || 'dragonlivescore' }}
+        run: |
+          if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
+            echo "::error::Thiếu CLOUDFLARE_API_TOKEN hoặc CLOUDFLARE_ACCOUNT_ID trong GitHub Secrets (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+          if ! echo "$CF_PROJECT" | grep -qE '^[a-z0-9][a-z0-9-]*$'; then
+            echo "::error::CF_PAGES_PROJECT không hợp lệ: $CF_PROJECT"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: Syntax check Edge Worker
+        run: node --check public/_worker.js
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify build artifacts & bundle budget
+        run: npm run artifacts:check
+
+      - name: Deploy dist/ to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: pages deploy dist --project-name=${{ vars.CF_PAGES_PROJECT || 'dragonlivescore' }} --branch=${{ github.ref_name }}
+
+  deploy-pocketbase:
+    name: Deploy PocketBase VPS
+    needs: changes
+    if: needs.changes.outputs.pocketbase == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://api.dragonlivescore.com
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check VPS SSH secrets
+        id: check_vps
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          PB_DIR: ${{ vars.VPS_PB_DIR || '/opt/pocketbase' }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_SSH_KEY" ] || [ -z "$VPS_KNOWN_HOSTS" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Thiếu VPS_HOST, VPS_SSH_KEY hoặc VPS_KNOWN_HOSTS trong GitHub Secrets (environment: production)."
+              exit 1
+            fi
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Bỏ qua deploy PocketBase VPS vì chưa cấu hình đầy đủ secrets VPS_HOST / VPS_SSH_KEY / VPS_KNOWN_HOSTS."
+            exit 0
+          fi
+          if [ "$PB_DIR" = "/" ] || echo "$PB_DIR" | grep -q '\.\.' || ! echo "$PB_DIR" | grep -qE '^/[A-Za-z0-9._/-]+$'; then
+            echo "::error::VPS_PB_DIR không hợp lệ: $PB_DIR"
+            exit 1
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        if: steps.check_vps.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax check PocketBase hooks & migrations
+        if: steps.check_vps.outputs.configured == 'true'
+        run: |
+          for f in pocketbase/pb_hooks/*.js pocketbase/pb_migrations/*.js; do
+            if [ -f "$f" ]; then
+              node --check "$f"
+            fi
+          done
+
+      - name: Setup SSH key & pinned host key
+        if: steps.check_vps.outputs.configured == 'true'
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+
+      - name: Upload pb_migrations & pb_hooks and restart PocketBase
+        if: steps.check_vps.outputs.configured == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          PB_DIR: ${{ vars.VPS_PB_DIR || '/opt/pocketbase' }}
+          PB_HEALTH_URL: ${{ vars.PB_HEALTH_URL || 'https://api.dragonlivescore.com/api/health' }}
+        run: |
+          SSH_OPTS="-i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o ConnectTimeout=15"
+          scp $SSH_OPTS -P "$VPS_PORT" -r pocketbase/pb_migrations/* "$VPS_HOST:$PB_DIR/pb_migrations/"
+          scp $SSH_OPTS -P "$VPS_PORT" -r pocketbase/pb_hooks/* "$VPS_HOST:$PB_DIR/pb_hooks/"
+          ssh $SSH_OPTS -p "$VPS_PORT" "$VPS_HOST" "chown -R pocketbase:pocketbase '$PB_DIR' && systemctl restart pocketbase && sleep 2 && (systemctl is-active pocketbase || (systemctl status pocketbase --no-pager -l; journalctl -u pocketbase -n 30 --no-pager; exit 1))"
+          curl -fsS --retry 5 --retry-delay 2 --retry-all-errors --max-time 15 "$PB_HEALTH_URL"
+          echo ""
+
+      - name: Cleanup SSH material
+        if: always() && steps.check_vps.outputs.configured == 'true'
+        run: rm -f ~/.ssh/id_deploy ~/.ssh/known_hosts
