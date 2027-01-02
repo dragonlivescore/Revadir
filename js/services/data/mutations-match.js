@@ -80,7 +80,10 @@ export const mutationsMatchMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: Boolean(pinChanged || nextPin)
+          includePins: Boolean(pinChanged || nextPin),
+          targetMatchIds: [matchId],
+          pruneMissing: false,
+          preserveScores: true
         });
         return;
       }
@@ -157,7 +160,10 @@ export const mutationsMatchMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: true
+          includePins: true,
+          targetMatchIds: [withPin.id],
+          pruneMissing: false,
+          preserveScores: true
         });
         return;
       }
@@ -201,8 +207,9 @@ export const mutationsMatchMixin = {
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: true
+          includeEntities: false,
+          includePins: true,
+          deleteMatchIds: [matchId]
         });
         return;
       }

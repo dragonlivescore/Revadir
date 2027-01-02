@@ -33,6 +33,7 @@ const SCAN_CONCURRENCY = 1;
 const SCAN_INTER_CARD_DELAY_MS = 7000;
 const SCAN_RATE_LIMIT_RETRY_DELAY_MS = 15000;
 const SCAN_RATE_LIMIT_MAX_RETRIES = 1;
+const SCAN_FETCH_TIMEOUT_MS = 50000;
 
 let _scanCameraStream = null;
 let _scanVisibilityHandler = null;
@@ -41,6 +42,7 @@ let _scanSeq = 0;
 let _scanSessionToken = 0;
 let _scanNextAllowedAt = 0;
 let _scanPumpTimer = null;
+const _scanAbortControllers = new Set();
 
 function clearScanPumpTimer() {
   if (_scanPumpTimer) {
@@ -347,6 +349,9 @@ async function runScanWorker(app, item, sessionToken) {
 
   let imageBase64 = "";
   let sentApiRequest = false;
+  let fetchController = null;
+  let fetchTimeoutId = null;
+  let timedOut = false;
   try {
     if (!item.compressedBlob) {
       throw new Error("Không còn dữ liệu ảnh để gửi quét.");
@@ -358,12 +363,30 @@ async function runScanWorker(app, item, sessionToken) {
     const rosterHints = buildCompactRosterHints(flights, settings);
 
     imageBase64 = await blobToBase64(item.compressedBlob);
+    if (sessionToken !== _scanSessionToken || !st.queue.includes(item)) {
+      return;
+    }
     const { endpoint, headers } = await resolveScanRequestTarget();
+    if (sessionToken !== _scanSessionToken || !st.queue.includes(item)) {
+      return;
+    }
+
+    fetchController = typeof AbortController === "function" ? new AbortController() : null;
+    if (fetchController) {
+      _scanAbortControllers.add(fetchController);
+      fetchTimeoutId = setTimeout(() => {
+        timedOut = true;
+        try {
+          fetchController.abort();
+        } catch (_) {}
+      }, SCAN_FETCH_TIMEOUT_MS);
+    }
 
     sentApiRequest = true;
     const resp = await fetch(endpoint, {
       method: "POST",
       headers,
+      signal: fetchController ? fetchController.signal : undefined,
       body: JSON.stringify({
         slug,
         mimeType: "image/jpeg",
@@ -429,16 +452,26 @@ async function runScanWorker(app, item, sessionToken) {
     imageBase64 = "";
     if (sessionToken === _scanSessionToken && st.queue.includes(item)) {
       item.phase = "error";
-      item.errorMessage = err?.message || "Không kết nối được dịch vụ AI quét thẻ.";
-      log.logError(err, { details: { action: "scoreScanWorker" } });
+      item.errorMessage = timedOut
+        ? "Quá thời gian chờ phản hồi AI (50 giây) — vui lòng bấm quét lại."
+        : err?.message || "Không kết nối được dịch vụ AI quét thẻ.";
+      log.logError(err, { details: { action: "scoreScanWorker", timedOut } });
     }
   } finally {
     imageBase64 = "";
-    if (sentApiRequest) {
-      _scanNextAllowedAt = Math.max(_scanNextAllowedAt, Date.now() + SCAN_INTER_CARD_DELAY_MS);
+    if (fetchTimeoutId) {
+      clearTimeout(fetchTimeoutId);
+      fetchTimeoutId = null;
     }
-    _scanActiveWorkers = Math.max(0, _scanActiveWorkers - 1);
+    if (fetchController) {
+      _scanAbortControllers.delete(fetchController);
+      fetchController = null;
+    }
     if (sessionToken === _scanSessionToken) {
+      if (sentApiRequest) {
+        _scanNextAllowedAt = Math.max(_scanNextAllowedAt, Date.now() + SCAN_INTER_CARD_DELAY_MS);
+      }
+      _scanActiveWorkers = Math.max(0, _scanActiveWorkers - 1);
       renderModalIfOpen(app);
       pumpScanQueue(app);
     }
@@ -456,7 +489,14 @@ export const adminScorecardScanActionsMixin = {
       this.showToast("Tính năng quét thẻ giấy chỉ hỗ trợ các thể thức Đấu Gậy.");
       return;
     }
-    const ui = await loadAdminUI();
+    let ui = null;
+    try {
+      ui = await loadAdminUI();
+    } catch (err) {
+      log.logError(err, { details: { action: "openScorecardScanModal" } });
+      this.showToast("Không tải được giao diện Quét thẻ điểm. Vui lòng thử lại.");
+      return;
+    }
     const st = ensureScanState(this);
     st.open = true;
     st.cameraError = "";
@@ -480,6 +520,13 @@ export const adminScorecardScanActionsMixin = {
     _scanSessionToken++;
     clearScanPumpTimer();
     _scanNextAllowedAt = 0;
+    _scanAbortControllers.forEach((ctrl) => {
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    });
+    _scanAbortControllers.clear();
+    _scanActiveWorkers = 0;
     stopCameraStream(this);
     detachVisibilityGuard();
     const st = this.state?.scorecardScan;
@@ -784,6 +831,7 @@ export const adminScorecardScanActionsMixin = {
 
     item.busy = true;
     renderModalIfOpen(this);
+    let scoresApplied = false;
     try {
       // Bẫy #5: tự mở khóa Flight tạm thời nếu dính autoLock (khi giải chưa OFFICIAL/ARCHIVED)
       const flEval = StrokePlayEngine.evaluateSingleFlight(flight, settings);
@@ -800,6 +848,7 @@ export const adminScorecardScanActionsMixin = {
         auditSource: "admin_correction",
         auditReason: "Đối chiếu thẻ điểm giấy"
       });
+      scoresApplied = true;
       await DataService.setFlightPlayersPaperVerified(flight.id, [player.id], true);
 
       const playerName = player.name || "golfer";
@@ -811,8 +860,27 @@ export const adminScorecardScanActionsMixin = {
       this.showToast(`📥 Đã cập nhật ${holeCount} hố theo thẻ giấy và đánh dấu đã đối chiếu cho ${playerName}.`);
     } catch (err) {
       item.busy = false;
-      log.logError(err, { details: { action: "scoreScanApplyCardScores", flightId } });
-      this.showToast(`⚠️ ${err?.userMessage || err?.message || "Cập nhật điểm thất bại."}`);
+      if (scoresApplied && item.extracted) {
+        const fresh = getLatestFlightAndPlayer(this, flightId, playerId);
+        if (fresh.flight && fresh.player) {
+          item.matchedFlight = fresh.flight;
+          item.matchedPlayer = fresh.player;
+          item.reconciliation = reconcileScannedScorecard({
+            extracted: item.extracted,
+            flight: fresh.flight,
+            player: fresh.player,
+            settings: this.state.tournament?.settings || {},
+            matchConfidence: item.matchConfidence
+          });
+        }
+        refreshScoreEntryIfOpen(this, flightId);
+      }
+      log.logError(err, { details: { action: "scoreScanApplyCardScores", flightId, scoresApplied } });
+      this.showToast(
+        scoresApplied
+          ? `⚠️ Đã lưu điểm nhưng chưa đánh dấu đối chiếu thẻ giấy: ${err?.userMessage || err?.message || "Lỗi mạng"}`
+          : `⚠️ ${err?.userMessage || err?.message || "Cập nhật điểm thất bại."}`
+      );
     }
     renderModalIfOpen(this);
   },

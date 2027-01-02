@@ -4,10 +4,11 @@
  * Dragon Golf Links — Transactional Scoring & Lock Hooks (PocketBase v0.40.6)
  * ============================================================================
  * Các route ghi nguyên tử (mọi thao tác chạy trong `$app.runInTransaction`):
- *   - POST /api/dgl/flight-hole  (gộp điểm từng hố cho flight, không ghi đè hố khác)
- *   - POST /api/dgl/match-hole   (gộp kết quả từng hố cho match)
- *   - POST /api/dgl/start-hole   (cập nhật hố xuất phát)
- *   - POST /api/dgl/lock         (khóa/mở khóa phiếu điểm đúng quyền Caddie/Admin)
+ *   - POST /api/dgl/flight-hole       (gộp điểm từng hố cho flight, không ghi đè hố khác)
+ *   - POST /api/dgl/flight-bulk-holes (gộp nhiều hố của 1 flight trong 1 transaction)
+ *   - POST /api/dgl/match-hole        (gộp kết quả từng hố cho match)
+ *   - POST /api/dgl/start-hole        (cập nhật hố xuất phát)
+ *   - POST /api/dgl/lock              (khóa/mở khóa phiếu điểm đúng quyền Caddie/Admin)
  */
 
 routerAdd(
@@ -99,9 +100,14 @@ routerAdd(
         if (!allowedPlayerIds[pid]) {
           // Cho phép xóa điểm mồ côi nếu golfer đã rời nhóm; bỏ qua ID lạ khi patch chứa người hợp lệ (tránh kẹt offline-queue)
           if (rawVal === null || rawVal === undefined || rawVal === "") {
-            clearedAnyHole = true;
-            if (Object.prototype.hasOwnProperty.call(scores, pid) && scores[pid] && typeof scores[pid] === "object") {
+            if (
+              Object.prototype.hasOwnProperty.call(scores, pid) &&
+              scores[pid] &&
+              typeof scores[pid] === "object" &&
+              Object.prototype.hasOwnProperty.call(scores[pid], holeKey)
+            ) {
               delete scores[pid][holeKey];
+              clearedAnyHole = true;
               if (Object.keys(scores[pid]).length === 0) {
                 delete scores[pid];
               }
@@ -113,9 +119,14 @@ routerAdd(
           continue;
         }
         if (rawVal === null || rawVal === undefined || rawVal === "") {
-          clearedAnyHole = true;
-          if (Object.prototype.hasOwnProperty.call(scores, pid) && scores[pid] && typeof scores[pid] === "object") {
+          if (
+            Object.prototype.hasOwnProperty.call(scores, pid) &&
+            scores[pid] &&
+            typeof scores[pid] === "object" &&
+            Object.prototype.hasOwnProperty.call(scores[pid], holeKey)
+          ) {
             delete scores[pid][holeKey];
+            clearedAnyHole = true;
             if (Object.keys(scores[pid]).length === 0) {
               delete scores[pid];
             }
@@ -183,6 +194,225 @@ routerAdd(
         deduplicated: false,
         pbId: flight.id,
         flightId: flightId,
+        rev: nextRev,
+        updatedAt: nowMs,
+        scores: plainScores,
+        skippedPlayerIds: skippedPlayerIds.length > 0 ? skippedPlayerIds : undefined,
+        startHole: flight.getInt("startHole"),
+        finishedAt: finalFin > 0 ? finalFin : null
+      };
+    });
+
+    return e.json(200, resultPayload);
+  },
+  $apis.requireAuth()
+);
+
+routerAdd(
+  "POST",
+  "/api/dgl/flight-bulk-holes",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+
+    const slug = lib.sanitizeSlug(body.slug);
+    const flightId = String(body.flightId || "").trim();
+    const holePatches =
+      body.holePatches && typeof body.holePatches === "object" && !Array.isArray(body.holePatches)
+        ? body.holePatches
+        : null;
+
+    if (!slug || !flightId || !holePatches) {
+      throw lib.fail(400, "VALIDATION", "Thiếu tham số slug, flightId hoặc holePatches.");
+    }
+
+    const rawHoleKeys = Object.keys(holePatches);
+    if (rawHoleKeys.length === 0 || rawHoleKeys.length > 27) {
+      throw lib.fail(400, "VALIDATION", "Số lượng hố cập nhật gộp không hợp lệ (1–27 hố).");
+    }
+
+    const normalizedPatches = [];
+    for (let i = 0; i < rawHoleKeys.length; i++) {
+      const rawHk = rawHoleKeys[i];
+      if (lib.isForbiddenObjectKey(rawHk)) {
+        throw lib.fail(400, "VALIDATION", "Mã hố không hợp lệ.");
+      }
+      const holeNum = lib.clampHoleNumber(rawHk);
+      const patchMap = holePatches[rawHk];
+      if (holeNum === null || !patchMap || typeof patchMap !== "object" || Array.isArray(patchMap)) {
+        throw lib.fail(400, "VALIDATION", `Dữ liệu điểm không hợp lệ tại hố ${rawHk}.`);
+      }
+      const pids = Object.keys(patchMap);
+      if (pids.length > 16) {
+        throw lib.fail(400, "VALIDATION", `Danh sách golfer vượt quá giới hạn tại hố ${holeNum}.`);
+      }
+      normalizedPatches.push({ holeKey: String(holeNum), patchMap: patchMap, keys: pids });
+    }
+
+    const nowMs = Date.now();
+    const opId = body.opId ? String(body.opId) : "";
+    let resultPayload = null;
+
+    $app.runInTransaction((txApp) => {
+      const tournament = lib.findTournamentBySlug(txApp, slug);
+      if (!tournament) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      const flight = lib.findEntityRecord(txApp, "flight", tournament.id, flightId);
+      if (!flight) {
+        throw lib.fail(404, "ENTITY_NOT_FOUND", "Không tìm thấy Flight.");
+      }
+
+      const settings = lib.readJsonField(tournament, "settings", {});
+      lib.assertScoringAllowed({
+        settings: settings,
+        entityRecord: flight,
+        entityType: "flight",
+        entityId: flightId,
+        actor: actor,
+        nowMs: nowMs
+      });
+
+      if (lib.checkAndRecordOpId(txApp, slug, opId, "flight", flightId, nowMs)) {
+        resultPayload = {
+          ok: true,
+          deduplicated: true,
+          pbId: flight.id,
+          flightId: flightId,
+          rev: flight.getInt("rev"),
+          updatedAt: Number(flight.getFloat("updatedAt")) || nowMs,
+          scores: lib.readJsonField(flight, "scores", {}),
+          startHole: flight.getInt("startHole"),
+          finishedAt: Number(flight.getFloat("finishedAt")) || null
+        };
+        return;
+      }
+
+      const allowedPlayerIds = lib.buildAllowedFlightPlayerIds(flight);
+      const rawScores = lib.readJsonField(flight, "scores", {});
+      const scores = Object.create(null);
+      if (rawScores && typeof rawScores === "object") {
+        const existingPids = Object.keys(rawScores);
+        for (let i = 0; i < existingPids.length; i++) {
+          const ep = existingPids[i];
+          if (lib.isForbiddenObjectKey(ep)) continue;
+          const val = rawScores[ep];
+          if (val && typeof val === "object") {
+            scores[ep] = val;
+          }
+        }
+      }
+
+      let clearedAnyHole = false;
+      let appliedCount = 0;
+      const skippedSet = Object.create(null);
+      const skippedPlayerIds = [];
+
+      for (let h = 0; h < normalizedPatches.length; h++) {
+        const entry = normalizedPatches[h];
+        const holeKey = entry.holeKey;
+        const patchMap = entry.patchMap;
+        const keys = entry.keys;
+        for (let i = 0; i < keys.length; i++) {
+          const pid = String(keys[i] || "").trim();
+          if (!pid) continue;
+          if (lib.isForbiddenObjectKey(pid)) {
+            throw lib.fail(400, "VALIDATION", "Mã golfer không hợp lệ.");
+          }
+          const rawVal = patchMap[pid];
+          if (!allowedPlayerIds[pid]) {
+            if (rawVal === null || rawVal === undefined || rawVal === "") {
+              if (
+                Object.prototype.hasOwnProperty.call(scores, pid) &&
+                scores[pid] &&
+                typeof scores[pid] === "object" &&
+                Object.prototype.hasOwnProperty.call(scores[pid], holeKey)
+              ) {
+                delete scores[pid][holeKey];
+                clearedAnyHole = true;
+                if (Object.keys(scores[pid]).length === 0) {
+                  delete scores[pid];
+                }
+              }
+              appliedCount++;
+              continue;
+            }
+            if (!skippedSet[pid]) {
+              skippedSet[pid] = true;
+              skippedPlayerIds.push(pid);
+            }
+            continue;
+          }
+          if (rawVal === null || rawVal === undefined || rawVal === "") {
+            if (
+              Object.prototype.hasOwnProperty.call(scores, pid) &&
+              scores[pid] &&
+              typeof scores[pid] === "object" &&
+              Object.prototype.hasOwnProperty.call(scores[pid], holeKey)
+            ) {
+              delete scores[pid][holeKey];
+              clearedAnyHole = true;
+              if (Object.keys(scores[pid]).length === 0) {
+                delete scores[pid];
+              }
+            }
+            appliedCount++;
+          } else {
+            const strokes = parseInt(String(rawVal), 10);
+            if (isNaN(strokes) || strokes < 1 || strokes > 25) {
+              throw lib.fail(400, "VALIDATION", `Số gậy không hợp lệ cho ${pid} tại hố ${holeKey}.`);
+            }
+            if (!Object.prototype.hasOwnProperty.call(scores, pid) || !scores[pid] || typeof scores[pid] !== "object") {
+              scores[pid] = {};
+            }
+            scores[pid][holeKey] = strokes;
+            appliedCount++;
+          }
+        }
+      }
+
+      if (appliedCount === 0 && skippedPlayerIds.length > 0) {
+        throw lib.fail(400, "VALIDATION", "Mã golfer không thuộc nhóm (Flight) này.");
+      }
+
+      const plainScores = {};
+      const outPids = Object.keys(scores);
+      for (let i = 0; i < outPids.length; i++) {
+        const op = outPids[i];
+        plainScores[op] = scores[op];
+      }
+
+      flight.set("scores", plainScores);
+
+      if (Object.prototype.hasOwnProperty.call(body, "nextFinishedAt")) {
+        const fin = Number(body.nextFinishedAt);
+        if (actor.isAdmin) {
+          flight.set("finishedAt", !isNaN(fin) && fin > 0 ? fin : 0);
+        } else {
+          const existingFin = Number(flight.getFloat("finishedAt")) || 0;
+          if (!isNaN(fin) && fin > 0) {
+            if (existingFin <= 0) {
+              flight.set("finishedAt", nowMs);
+            }
+          } else if (clearedAnyHole) {
+            flight.set("finishedAt", 0);
+          }
+        }
+      }
+
+      const nextRev = (flight.getInt("rev") || 0) + 1;
+      flight.set("rev", nextRev);
+      flight.set("updatedAt", nowMs);
+      txApp.save(flight);
+
+      const finalFin = Number(flight.getFloat("finishedAt")) || 0;
+      resultPayload = {
+        ok: true,
+        deduplicated: false,
+        pbId: flight.id,
+        flightId: flightId,
+        holeCount: normalizedPatches.length,
         rev: nextRev,
         updatedAt: nowMs,
         scores: plainScores,
@@ -439,7 +669,15 @@ routerAdd(
         throw lib.fail(404, "ENTITY_NOT_FOUND", "Không tìm thấy Flight/Trận đấu.");
       }
 
+      const settings = lib.readJsonField(tournament, "settings", {});
       if (!actor.isAdmin) {
+        const resStatus = String(settings.resultStatus || "").trim().toUpperCase();
+        if (resStatus === "OFFICIAL" || resStatus === "ARCHIVED") {
+          throw lib.fail(403, "TOURNAMENT_OFFICIAL", "Giải đấu đã chốt kết quả chính thức — không thể khóa hoặc thay đổi phiếu điểm.");
+        }
+        if (lib.isPeoriaFormat(settings.formatType)) {
+          throw lib.fail(403, "NO_LIVE_SCORE_FORMAT", "Thể thức giải không hỗ trợ Caddie Live Score.");
+        }
         // Caddie chỉ được phép khóa chính phiếu điểm của mình (locked=true, adminUnlockedOverride=false)
         if (!actor.isCaddie || actor.entityType !== entityType || actor.entityId !== entityId) {
           throw lib.fail(403, "PERMISSION_DENIED", "Không có quyền khóa phiếu điểm này.");

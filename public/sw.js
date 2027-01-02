@@ -10,13 +10,8 @@
  */
 
 const CACHE_NAME = "dragon-livescore-shell-__BUILD_VERSION__";
-const PRECACHE_URLS = [
-  "/",
-  "/index.html",
-  "/logo-dragon.jpg",
-  "/firebase-config.js",
-  "/manifest.webmanifest"
-];
+const CRITICAL_SHELL_URLS = ["/", "/index.html"];
+const OPTIONAL_PRECACHE_URLS = ["/logo-dragon.jpg", "/firebase-config.js", "/manifest.webmanifest"];
 
 function isCacheableResponse(resp) {
   return Boolean(resp && resp.ok && resp.type !== "opaque" && resp.status >= 200 && resp.status < 300);
@@ -40,7 +35,15 @@ self.addEventListener("install", (event) => {
   // Không tự động skipWaiting() để tránh làm lệch HTML/JS giữa chừng khi Caddie đang mở app.
   // Phiên bản mới sẽ chờ người dùng xác nhận qua message { type: "SKIP_WAITING" }.
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {}))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const [criticalRes] = await Promise.all([
+        Promise.allSettled(CRITICAL_SHELL_URLS.map((u) => cache.add(u))),
+        Promise.allSettled(OPTIONAL_PRECACHE_URLS.map((u) => cache.add(u)))
+      ]);
+      if (!criticalRes.some((r) => r.status === "fulfilled")) {
+        throw new Error("Failed to precache critical App Shell");
+      }
+    })
   );
 });
 
@@ -98,8 +101,16 @@ self.addEventListener("fetch", (event) => {
           timer = setTimeout(() => controller.abort(), 4000);
           const networkResp = await fetch(req, { signal: controller.signal });
           const ct = String(networkResp?.headers?.get("content-type") || "").toLowerCase();
-          if (isCacheableResponse(networkResp) && ct.includes("text/html")) {
+          if (
+            isCacheableResponse(networkResp) &&
+            ct.includes("text/html") &&
+            (url.pathname === "/" || url.pathname === "/index.html")
+          ) {
             cache.put("/index.html", networkResp.clone()).catch(() => {});
+          }
+          if (networkResp && networkResp.status >= 500) {
+            const cachedShell = (await cache.match("/index.html")) || (await cache.match("/"));
+            if (cachedShell) return cachedShell;
           }
           return networkResp;
         } catch (err) {

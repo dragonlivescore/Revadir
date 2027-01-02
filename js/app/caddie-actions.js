@@ -205,6 +205,7 @@ export const caddieActionsMixin = {
     this.state.caddieForceEntry = false;
     this.state.caddieSingleSubView = "entry";
     this.state.caddieStartHolePickerOpen = false;
+    this.state._spPickerDraftIds = null;
 
     const flEval = this.state.evaluation?.evaluatedFlights?.find((f) => f.id === flightId);
     const validIds = new Set((flEval?.players || []).map((p) => p.id));
@@ -290,6 +291,8 @@ export const caddieActionsMixin = {
     closeActiveCaddieSheet();
     hideMissingHolesBanner();
     this._clearCaddieResumeState();
+    this.hideToast?.();
+    this._pendingMatchHoleRescore = {};
     this.state.activeCaddieMatchId = null;
     this.state.activeCaddieFlightId = null;
     this.state.caddieSoftUnlockedHoles = {};
@@ -303,6 +306,7 @@ export const caddieActionsMixin = {
     this.state.caddiePlayerPickerOpen = false;
     this.state.caddieSingleSubView = "entry";
     this.state.caddieStartHolePickerOpen = false;
+    this.state._spPickerDraftIds = null;
     if (window.location.search.includes("pin=")) {
       const params = new URLSearchParams(window.location.search);
       params.delete("pin");
@@ -646,11 +650,16 @@ export const caddieActionsMixin = {
         actionLabel: "↩ Hoàn tác",
         durationMs: 4200,
         onAction: () => {
-          this.setGolferHoleStroke(flightId, hNum, playerId, prevVal, {
+          if (this.state.view !== "caddie" || this.state.activeCaddieFlightId !== flightId) {
+            return;
+          }
+          const ok = this.setGolferHoleStroke(flightId, hNum, playerId, prevVal, {
             skipGuards: true,
             isUndo: true
           });
-          this.showToast?.(`↩ Đã hoàn tác Hố ${hNum} về ${prevVal} gậy`);
+          if (ok) {
+            this.showToast?.(`↩ Đã hoàn tác Hố ${hNum} về ${prevVal} gậy`);
+          }
         }
       });
     }
@@ -715,7 +724,7 @@ export const caddieActionsMixin = {
    */
   setGolferHoleStroke(flightId, holeNum, playerId, strokesOrNull, opts = {}) {
     const active = this._getActiveCaddieEntityEval();
-    if (!active || !this.state.tournament) return;
+    if (!active || !this.state.tournament) return false;
     const hNum = Number(holeNum);
     const lockState = StrokePlayEngine.getFlightLockState(
       active,
@@ -726,7 +735,7 @@ export const caddieActionsMixin = {
     if (lockState.isLocked) {
       this.showToast(`🔒 ${lockState.label}!`);
       CaddieUI.render(this);
-      return;
+      return false;
     }
 
     const prevVal = this._getEffectiveStrokeForPlayer(active, hNum, playerId);
@@ -748,6 +757,7 @@ export const caddieActionsMixin = {
     }
 
     this._commitGolferHoleStrokeDraft(flightId, hNum, playerId, strokesOrNull, enrichedOpts);
+    return true;
   },
 
   async flushFlightHoleDraft(flightId, holeNum, silentToast = false) {
@@ -789,19 +799,32 @@ export const caddieActionsMixin = {
 
     if (this.state.adminUnlocked) {
       const rawFlight = this.state.tournament?.flights?.find((f) => f.id === flightId);
-      const modifiesExisting = Object.entries(copyPatch).some(([pid, nextVal]) => {
-        const oldVal = rawFlight?.scores?.[pid]?.[hKey] ?? null;
-        return oldVal !== null && oldVal !== nextVal;
-      });
-      if (modifiesExisting) {
+      const modifiedPlayerIds = Object.entries(copyPatch)
+        .filter(([pid, nextVal]) => {
+          const oldVal = rawFlight?.scores?.[pid]?.[hKey] ?? null;
+          return oldVal !== null && oldVal !== nextVal;
+        })
+        .map(([pid]) => pid);
+      if (modifiedPlayerIds.length > 0) {
         const reasonInput =
           typeof window !== "undefined" && typeof window.prompt === "function"
             ? window.prompt(`Nhập lý do Admin chỉnh sửa điểm Hố ${holeNum} (bắt buộc cho Audit Log):`, "")
             : "";
         const cleanReason = String(reasonInput == null ? "" : reasonInput).trim();
         if (cleanReason.length < 2) {
-          if (this.state.caddiePendingDrafts?.[flightId]) {
-            delete this.state.caddiePendingDrafts[flightId][hKey];
+          const holeDraft = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
+          if (holeDraft && typeof holeDraft === "object") {
+            modifiedPlayerIds.forEach((pid) => {
+              delete holeDraft[pid];
+            });
+            if (Object.keys(holeDraft).length === 0) {
+              delete this.state.caddiePendingDrafts[flightId][hKey];
+            } else {
+              // Hẹn lại timer để các điểm mới của golfer khác trên cùng hố không bị kẹt nháp
+              this._caddieBatchTimers[timerKey] = setTimeout(() => {
+                this.flushFlightHoleDraft(flightId, holeNum, true);
+              }, CADDIE_HOLE_BATCH_DELAY_MS);
+            }
             this._savePersistedCaddieDrafts();
           }
           this.showToast("⚠️ Cần nhập lý do tối thiểu 2 ký tự khi Admin chỉnh sửa điểm!");
@@ -1048,6 +1071,7 @@ export const caddieActionsMixin = {
   async scoreHole(holeNumber, result, internalOpts = {}) {
     if (!this.state.activeCaddieMatchId || !this.state.tournament) return;
     const matchId = this.state.activeCaddieMatchId;
+    const slugAtCall = this.state.currentSlug;
     const inflightKey = `mch_${matchId}_${holeNumber}`;
     if (!this._pendingMatchHoleRescore) this._pendingMatchHoleRescore = {};
 
@@ -1073,7 +1097,7 @@ export const caddieActionsMixin = {
     }
 
     if (this._savingHoleKeys.has(inflightKey)) {
-      this._pendingMatchHoleRescore[inflightKey] = { holeNumber, result };
+      this._pendingMatchHoleRescore[inflightKey] = { matchId, slug: slugAtCall, holeNumber, result };
       this.showToast(`⏳ Đang lưu Hố ${holeNumber} — thao tác mới nhất sẽ tự động cập nhật ngay sau đó!`);
       return;
     }
@@ -1123,6 +1147,7 @@ export const caddieActionsMixin = {
 
     this._savingHoleKeys.add(inflightKey);
     this.handleConnectionUpdate(this.state.connection);
+    let failedHard = false;
 
     try {
       const res = await DataService.setHoleResult(matchId, holeNumber, result, options);
@@ -1152,6 +1177,7 @@ export const caddieActionsMixin = {
     } catch (err) {
       const norm = log.logError(err, { details: { action: "scoreHole", matchId, holeNumber } });
       if (isLockOrPermissionError(err) || norm.code === ERROR_CODES.VALIDATION) {
+        failedHard = true;
         this.showToast(
           norm.code === ERROR_CODES.VALIDATION
             ? "⚠️ Cần nhập lý do chỉnh sửa điểm (tối thiểu 2 ký tự)!"
@@ -1170,9 +1196,16 @@ export const caddieActionsMixin = {
       const queuedRescore = this._pendingMatchHoleRescore?.[inflightKey];
       if (queuedRescore) {
         delete this._pendingMatchHoleRescore[inflightKey];
-        await this.scoreHole(queuedRescore.holeNumber, queuedRescore.result, {
-          bypassSoftLock: true
-        });
+        if (
+          !failedHard &&
+          this.state.view === "caddie" &&
+          this.state.activeCaddieMatchId === queuedRescore.matchId &&
+          this.state.currentSlug === queuedRescore.slug
+        ) {
+          await this.scoreHole(queuedRescore.holeNumber, queuedRescore.result, {
+            bypassSoftLock: true
+          });
+        }
       }
     }
   },

@@ -193,7 +193,7 @@ function buildStrokeFlightCardVersion(fl, settings, clubMap, viewOpts = {}) {
       `${p.peoriaHdc ?? ""}^${p.peoriaReady ? 1 : 0}^${p.peoriaReason ?? ""}^${p.peoriaRoundingMode || ""}^` +
       `${p.rawGrossTotal ?? ""}^${p.grossToParText ?? ""}^${p.officialNet ?? ""}^` +
       `${p.netToParText ?? ""}^${p.stablefordTotal ?? ""}^${p.thruLabel ?? ""}^` +
-      `${pb?.code ?? ""}^${pb?.label ?? ""}^${pb?.isOfficial ? 1 : 0};`;
+      `${pb?.code ?? ""}^${pb?.tier ?? ""}^${pb?.label ?? ""}^${pb?.isOfficial ? 1 : 0};`;
   }
   return ver;
 }

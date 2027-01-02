@@ -1920,7 +1920,7 @@ export const backupToolsMixin = {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
     this.showToast(`📥 Đã tải file backup: ${fileName}`);
   },
 
@@ -1938,11 +1938,54 @@ export const backupToolsMixin = {
   handleBackupFileUpload(event) {
     const file = event.target.files?.[0];
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      this.state.pendingBackupRestore = {
+        fileName: file.name,
+        valid: false,
+        error: "File backup vượt quá giới hạn 10 MB."
+      };
+      event.target.value = "";
+      getAdminUI()?.renderBackupRestorePreview(this);
+      return;
+    }
+    const isPlainObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
     const reader = new FileReader();
+    reader.onerror = () => {
+      this.state.pendingBackupRestore = {
+        fileName: file.name,
+        valid: false,
+        error: "Không đọc được file backup. Vui lòng thử lại."
+      };
+      event.target.value = "";
+      getAdminUI()?.renderBackupRestorePreview(this);
+    };
     reader.onload = (e) => {
       try {
         const parsed = JSON.parse(e.target.result);
-        const rawT = parsed.tournament && typeof parsed.tournament === "object" ? parsed.tournament : parsed;
+        if (!isPlainObj(parsed)) {
+          throw new Error("Cấu trúc JSON gốc không hợp lệ.");
+        }
+        const rawT = parsed.tournament !== undefined ? parsed.tournament : parsed;
+        if (!isPlainObj(rawT)) {
+          throw new Error("Dữ liệu giải đấu trong file backup không hợp lệ.");
+        }
+        if (rawT.settings !== undefined && !isPlainObj(rawT.settings)) {
+          throw new Error("Trường `settings` trong file backup bị hỏng.");
+        }
+        if (
+          rawT.flights !== undefined &&
+          !Array.isArray(rawT.flights) &&
+          !isPlainObj(rawT.flights)
+        ) {
+          throw new Error("Trường `flights` trong file backup không hợp lệ.");
+        }
+        if (
+          rawT.matches !== undefined &&
+          !Array.isArray(rawT.matches) &&
+          !isPlainObj(rawT.matches)
+        ) {
+          throw new Error("Trường `matches` trong file backup không hợp lệ.");
+        }
         if (!rawT.settings && !rawT.matches && !rawT.flights) {
           throw new Error("File không chứa dữ liệu giải đấu hợp lệ.");
         }
@@ -1972,40 +2015,58 @@ export const backupToolsMixin = {
   },
 
   async applyBackupRestore(mode) {
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.showToast("Vui lòng mở khóa quyền Quản trị trước khi khôi phục dữ liệu.");
+      return;
+    }
     const pending = this.state.pendingBackupRestore;
     if (!pending || !pending.valid) return;
     if (!window.confirm(mode === "scores" ? "Chỉ khôi phục ĐIỂM CÁC HỐ từ file backup?" : "Khôi phục TOÀN BỘ giải đấu từ file backup?")) return;
 
-    this.captureSnapshot(`Tự lưu trước khi nạp backup ${pending.fileName}`, true);
-    if (mode === "scores") {
-      const count = await DataService.restoreScoresOnlyFromBackup(pending.tournament);
-      this.showToast(`✅ Đã khôi phục điểm cho ${count} nhóm/trận!`);
-    } else {
-      await DataService.setFullTournament(pending.tournament);
-      getAdminUI()?.initSetupDraftFromCurrent(this);
-      if (isStrokePlayFormat(pending.tournament.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
-      else this.resetMatchForm();
-      this.showToast("✅ Đã khôi phục toàn bộ giải đấu!");
+    try {
+      this.captureSnapshot(`Tự lưu trước khi nạp backup ${pending.fileName}`, true);
+      if (mode === "scores") {
+        const count = await DataService.restoreScoresOnlyFromBackup(pending.tournament);
+        this.showToast(`✅ Đã khôi phục điểm cho ${count} nhóm/trận!`);
+      } else {
+        await DataService.setFullTournament(pending.tournament);
+        getAdminUI()?.initSetupDraftFromCurrent(this);
+        if (isStrokePlayFormat(pending.tournament.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
+        else this.resetMatchForm();
+        this.showToast("✅ Đã khôi phục toàn bộ giải đấu!");
+      }
+      this.state.pendingBackupRestore = null;
+      getAdminUI()?.renderAll(this);
+    } catch (err) {
+      log.logError(err, { details: { action: "applyBackupRestore", mode } });
+      this.showToast(`⚠️ Khôi phục thất bại: ${err?.userMessage || err?.message || "Lỗi kết nối máy chủ."}`);
     }
-    this.state.pendingBackupRestore = null;
-    getAdminUI()?.renderAll(this);
   },
 
   async restoreFromSnapshot(snapshotId) {
+    if (!this.state.adminUnlocked && !this.state.systemAdminLoggedIn) {
+      this.showToast("Vui lòng mở khóa quyền Quản trị trước khi khôi phục dữ liệu.");
+      return;
+    }
     const snap = this.loadLocalSnapshots().find((s) => s.id === snapshotId);
     if (!snap) return;
     if (!window.confirm(`Khôi phục về mốc "${snap.label}"?`)) return;
-    this.captureSnapshot(`Tự lưu trước khi quay lui về "${snap.label}"`, true);
-    const hydrated =
-      typeof DataService.mergePreservedLogos === "function"
-        ? DataService.mergePreservedLogos(snap.data, this.state.tournament)
-        : snap.data;
-    await DataService.setFullTournament(hydrated);
-    getAdminUI()?.initSetupDraftFromCurrent(this);
-    if (isStrokePlayFormat(hydrated?.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
-    else this.resetMatchForm();
-    getAdminUI()?.renderAll(this);
-    this.showToast(`✅ Đã khôi phục về mốc "${snap.label}"!`);
+    try {
+      this.captureSnapshot(`Tự lưu trước khi quay lui về "${snap.label}"`, true);
+      const hydrated =
+        typeof DataService.mergePreservedLogos === "function"
+          ? DataService.mergePreservedLogos(snap.data, this.state.tournament)
+          : snap.data;
+      await DataService.setFullTournament(hydrated);
+      getAdminUI()?.initSetupDraftFromCurrent(this);
+      if (isStrokePlayFormat(hydrated?.settings?.formatType)) getAdminUI()?.initStrokeFlightDraft(this, null);
+      else this.resetMatchForm();
+      getAdminUI()?.renderAll(this);
+      this.showToast(`✅ Đã khôi phục về mốc "${snap.label}"!`);
+    } catch (err) {
+      log.logError(err, { details: { action: "restoreFromSnapshot", snapshotId } });
+      this.showToast(`⚠️ Khôi phục thất bại: ${err?.userMessage || err?.message || "Lỗi kết nối máy chủ."}`);
+    }
   },
 
   deleteLocalSnapshot(snapshotId) {

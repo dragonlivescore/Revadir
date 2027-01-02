@@ -35,7 +35,7 @@ function countPendingDraftChanges(app, allPlayers) {
 }
 
 export const adminTeamRosterMixin = {
-  renderAdminTeamRosterCard(app) {
+  renderAdminTeamRosterCard(app, options = {}) {
     const card = document.getElementById("admin-team-roster-card");
     if (!card || !app.state.tournament || !app.state.evaluation) return;
 
@@ -359,6 +359,14 @@ export const adminTeamRosterMixin = {
                 })
                 .join("");
 
+        if (options && options.rowsOnly === true) {
+          const rowsContainer = document.getElementById("admin-team-roster-rows");
+          if (rowsContainer) {
+            rowsContainer.innerHTML = rowsHtml;
+            return;
+          }
+        }
+
         const saveBarHtml =
           pendingChanges > 0
             ? `
@@ -390,13 +398,13 @@ export const adminTeamRosterMixin = {
                 <button type="button" onclick="App.setAdminTeamRosterFilter('selected')" class="px-2.5 py-1 rounded-lg ${filterMode === "selected" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600"}">Đã chọn (${pool.filter((p) => p.effectiveTeamDiv).length})</button>
                 <button type="button" onclick="App.setAdminTeamRosterFilter('unselected')" class="px-2.5 py-1 rounded-lg ${filterMode === "unselected" ? "bg-slate-800 text-white shadow-xs" : "text-slate-600"}">Chưa chọn</button>
               </div>
-              <input type="search" value="${escapeHtml(app.state.adminTeamRosterSearch || "")}"
+              <input id="admin-team-roster-search-input" type="search" value="${escapeHtml(app.state.adminTeamRosterSearch || "")}"
                 oninput="App.setAdminTeamRosterSearch(this.value)"
                 placeholder="🔍 Tìm tên, VGA, Flight..."
                 class="w-full sm:w-56 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold outline-none focus:border-emerald-600" />
             </div>
 
-            <div class="space-y-1.5 max-h-[420px] overflow-y-auto pr-0.5">
+            <div id="admin-team-roster-rows" class="space-y-1.5 max-h-[420px] overflow-y-auto pr-0.5">
               ${rowsHtml}
             </div>
 

@@ -346,17 +346,25 @@ export const excelExportMixin = {
       return `   * ${cid} (${c.fullLabel} • Par ${c.totalPar}): Các hố hợp lệ = ${c.holeNumbers.join(", ")}`;
     });
 
+    const showNegCutInGuide =
+      settings.formatType !== "stroke_stableford" && settings.formatType !== "stroke_sys36";
     const divGuideLines = settings.noDivisions
       ? [
           `   * Giải đấu đang bật chế độ KHÔNG CHIA BẢNG — toàn bộ Golfer thi đấu chung 1 bảng (có thể để trống cột 'Bảng Đấu')` +
-            (divisions[0]?.negCutLimit !== null && divisions[0]?.negCutLimit !== undefined
-              ? ` (Cắt âm tối đa ${divisions[0].negCutLimit} gậy)`
-              : " (Không cắt âm)")
+            (showNegCutInGuide
+              ? divisions[0]?.negCutLimit !== null && divisions[0]?.negCutLimit !== undefined
+                ? ` (Cắt âm tối đa ${divisions[0].negCutLimit} gậy)`
+                : " (Không cắt âm)"
+              : "")
         ]
       : divisions.map(
           (d) =>
             `   * Bảng ${d.name} (điền "${d.name}"): HDC từ ${d.minHdc} đến ${d.maxHdc}` +
-            (d.negCutLimit !== null ? ` (Cắt âm tối đa ${d.negCutLimit} gậy)` : " (Không cắt âm)")
+            (showNegCutInGuide
+              ? d.negCutLimit !== null
+                ? ` (Cắt âm tối đa ${d.negCutLimit} gậy)`
+                : " (Không cắt âm)"
+              : "")
         );
 
     const guideData = sanitizeSheetRows([
@@ -436,8 +444,14 @@ export const excelExportMixin = {
     { allowSample = true, includePins = true, slug = "", date = new Date(), exportKind = "", sourceEngine = "pocketbase" } = {}
   ) {
     const settings = tournament?.settings || {};
+    const hideLaterDays =
+      includePins === false &&
+      !["OFFICIAL", "ARCHIVED"].includes(String(settings.resultStatus || "").trim().toUpperCase()) &&
+      Boolean(settings.multiDayMatchPlay && !settings.showDay2Public);
     const matches = Array.isArray(tournament?.matches)
-      ? [...tournament.matches].sort(compareMatchesDeterministic)
+      ? [...tournament.matches]
+          .filter((m) => !hideLaterDays || normalizeMatchDay(m.day) < 2)
+          .sort(compareMatchesDeterministic)
       : [];
     const day1Course = MatchPlayEngine.getCourseForDay(1, settings);
     const day2Course = MatchPlayEngine.getCourseForDay(2, settings);
@@ -509,8 +523,8 @@ export const excelExportMixin = {
       [`1. Đội A: ${settings.teamAName || "Đội A"} | Đội B: ${settings.teamBName || "Đội B"}`],
       [
         `2. Cụm sân mặc định: Ngày 1 = ${day1Course.fullLabel}` +
-          (daysCount >= 2 ? ` | Ngày 2 = ${day2Course.fullLabel}` : "") +
-          (daysCount >= 3 ? ` | Ngày 3 = ${day3Course.fullLabel}` : "")
+          (!hideLaterDays && daysCount >= 2 ? ` | Ngày 2 = ${day2Course.fullLabel}` : "") +
+          (!hideLaterDays && daysCount >= 3 ? ` | Ngày 3 = ${day3Course.fullLabel}` : "")
       ],
       ["   (Cột 'Cụm Sân (AB/BC/CA)' cho phép chỉ định riêng AB, BC hoặc CA cho từng trận nếu giải chia nhiều sân trong cùng 1 ngày; để trống sẽ lấy theo Ngày đấu.)"],
       ["3. Cột 'Thể Thức 4B/SM': Nhập '4B' (Fourball 2v2, ngăn cách 2 tên và 2 HDC bằng dấu '&') hoặc 'SM' (Single Match 1v1)."],
@@ -551,12 +565,13 @@ export const excelExportMixin = {
       generatedAt: date instanceof Date && !Number.isNaN(date.getTime()) ? date.toISOString() : undefined
     });
 
+    const summaryTournament = hideLaterDays ? { ...tournament, matches } : tournament;
     return {
       headers,
       rows,
       sheetData,
       guideData,
-      summaryData: buildRosterSummarySheetData(tournament, false, date),
+      summaryData: buildRosterSummarySheetData(summaryTournament, false, date),
       colWidths,
       sheetName: "Danh_Sach_Tran_Dau",
       textColIndexes: [6],
@@ -591,6 +606,7 @@ export const excelExportMixin = {
     if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(built.sheetData);
+      forceTextColumnsInWorksheet(ws, built.textColIndexes, built.sheetData.length, window.XLSX);
       ws["!cols"] = built.colWidths;
       window.XLSX.utils.book_append_sheet(wb, ws, built.sheetName);
 
@@ -625,6 +641,7 @@ export const excelExportMixin = {
     if (typeof window !== "undefined" && typeof window.XLSX !== "undefined") {
       const wb = window.XLSX.utils.book_new();
       const ws = window.XLSX.utils.aoa_to_sheet(built.sheetData);
+      forceTextColumnsInWorksheet(ws, built.textColIndexes, built.sheetData.length, window.XLSX);
       ws["!cols"] = built.colWidths;
       window.XLSX.utils.book_append_sheet(wb, ws, built.sheetName);
 

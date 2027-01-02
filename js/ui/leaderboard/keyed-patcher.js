@@ -98,8 +98,7 @@ export function patchTextIfChanged(el, nextText) {
   if (!el) return false;
   const str = String(nextText ?? "");
   const hadHtml = htmlCache.has(el);
-  const cached = textCache.get(el);
-  if (!hadHtml && (cached === str || el.textContent === str)) {
+  if (!hadHtml && el.textContent === str) {
     textCache.set(el, str);
     return false;
   }
@@ -112,8 +111,7 @@ export function patchTextIfChanged(el, nextText) {
 export function patchClassIfChanged(el, nextClass) {
   if (!el) return false;
   const clsStr = String(nextClass ?? "");
-  const cached = classCache.get(el);
-  if (cached === clsStr || el.className === clsStr) {
+  if (el.className === clsStr) {
     classCache.set(el, clsStr);
     return false;
   }

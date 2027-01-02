@@ -287,6 +287,9 @@ export const App = {
         if (this.state.smartRosterUpload || isModalVisible("modal-smart-roster-upload")) {
           this.closeSmartRosterUploadModal?.();
         }
+        if (this.state.scorecardScan?.open || isModalVisible("modal-scorecard-scan")) {
+          this.closeScorecardScanModal?.();
+        }
         this.closePinModal();
         this.closeScorecardModal();
         this.closeEngineModal();
@@ -359,7 +362,8 @@ bindLazyMethodStubs(
     "setTvMode",
     "requestTvFullscreenFromPrompt",
     "dismissTvFullscreenPrompt",
-    "dismissTvBannerInterlude"
+    "dismissTvBannerInterlude",
+    "copyTvModeLink"
   ],
   loadTvMode
 );
@@ -444,7 +448,6 @@ bindLazyMethodStubs(
     "exportTournamentBackup",
     "handleBackupFileUpload",
     "refreshServerBackups",
-    "copyTvModeLink",
     "copyPinSummary",
     "loadSimulatedScores",
     "resetScoresOnly",

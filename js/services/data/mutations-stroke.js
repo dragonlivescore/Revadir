@@ -38,7 +38,10 @@ export const mutationsStrokeMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: true
+          includePins: true,
+          targetFlightIds: [withPin.id],
+          pruneMissing: false,
+          preserveScores: true
         });
         return;
       }
@@ -118,7 +121,11 @@ export const mutationsStrokeMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: Boolean(pinChanged || nextPin)
+          includePins: Boolean(pinChanged || nextPin),
+          targetFlightIds: [flightId],
+          pruneMissing: false,
+          preserveScores: true,
+          allowClearFinishedAt: clearedFinishedAt
         });
         return;
       }
@@ -363,7 +370,11 @@ export const mutationsStrokeMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: removeEmptySourceFlight
+          includePins: removeEmptySourceFlight,
+          targetFlightIds: removeEmptySourceFlight ? [flightB.id] : [flightA.id, flightB.id],
+          deleteFlightIds: removeEmptySourceFlight ? [flightA.id] : undefined,
+          pruneMissing: false,
+          preserveScores: false
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";
@@ -472,8 +483,9 @@ export const mutationsStrokeMixin = {
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: true
+          includeEntities: false,
+          includePins: true,
+          deleteFlightIds: [flightId]
         });
         return;
       }
@@ -898,31 +910,81 @@ export const mutationsStrokeMixin = {
     };
   },
 
-  async _writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now) {
+  async _writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, opId = "") {
     if (this.engine === "pocketbase") {
       const pbAdapter = await this._loadPocketBaseAdapter();
       const holeKeys = Object.keys(cleanHoles || {}).sort((a, b) => Number(a) - Number(b));
-      for (let idx = 0; idx < holeKeys.length; idx++) {
-        const hk = holeKeys[idx];
-        const body = {
+      let useLegacyLoop = typeof pbAdapter.writeFlightBulkHoles !== "function";
+
+      if (!useLegacyLoop) {
+        const bulkBody = {
           slug: this.tournamentSlug,
           flightId,
-          holeKey: String(hk),
-          playerStrokeMap: cleanHoles[hk]
+          holePatches: cleanHoles
         };
-        if (idx === holeKeys.length - 1 && nextFinishedAt !== undefined) {
-          body.nextFinishedAt = nextFinishedAt;
+        if (nextFinishedAt !== undefined) {
+          bulkBody.nextFinishedAt = nextFinishedAt;
         }
-        await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
-        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
-        this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(body);
+        if (opId) {
+          bulkBody.opId = String(opId);
+        }
+        try {
+          await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightBulkHoles(bulkBody));
+          this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+          this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(bulkBody);
+          if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+            this.standbyState.inSync = false;
+            this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+          }
+          this._bumpStats();
+          return;
+        } catch (bulkErr) {
+          // Chỉ fallback vòng lặp từng hố khi VPS cũ chưa có route `/api/dgl/flight-bulk-holes` (HTTP 404)
+          const isRouteMissing =
+            (bulkErr?.cause?.status === 404 || bulkErr?.status === 404 || bulkErr?.legacyCode === "HTTP_404") &&
+            String(bulkErr?.legacyCode || "").toUpperCase() !== "TOURNAMENT_NOT_FOUND" &&
+            String(bulkErr?.legacyCode || "").toUpperCase() !== "ENTITY_NOT_FOUND";
+          if (!isRouteMissing) throw bulkErr;
+          useLegacyLoop = true;
+        }
       }
-      if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
-        this.standbyState.inSync = false;
-        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+
+      if (useLegacyLoop) {
+        const succeededHoleKeys = new Set();
+        let finishedAtCommitted = false;
+        try {
+          for (let idx = 0; idx < holeKeys.length; idx++) {
+            const hk = holeKeys[idx];
+            const body = {
+              slug: this.tournamentSlug,
+              flightId,
+              holeKey: String(hk),
+              playerStrokeMap: cleanHoles[hk]
+            };
+            const sendsFinishedAt = idx === holeKeys.length - 1 && nextFinishedAt !== undefined;
+            if (sendsFinishedAt) {
+              body.nextFinishedAt = nextFinishedAt;
+            }
+            await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
+            succeededHoleKeys.add(hk);
+            if (sendsFinishedAt) finishedAtCommitted = true;
+            this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+            this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(body);
+          }
+        } catch (loopErr) {
+          if (loopErr && typeof loopErr === "object" && succeededHoleKeys.size > 0) {
+            loopErr._partialSucceededHoleKeys = succeededHoleKeys;
+            loopErr._finishedAtCommitted = finishedAtCommitted;
+          }
+          throw loopErr;
+        }
+        if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+          this.standbyState.inSync = false;
+          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+        }
+        this._bumpStats();
+        return;
       }
-      this._bumpStats();
-      return;
     }
 
     const rtdbUpdates = { [`flights/${flightId}/updatedAt`]: now };
@@ -1104,7 +1166,7 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       try {
-        await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+        await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, auditEventId);
         clearQueueForAllHoles();
       } catch (err) {
         let activeErr = err;
@@ -1116,7 +1178,7 @@ export const mutationsStrokeMixin = {
           );
           if (failRes?.failedOver) {
             try {
-              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, auditEventId);
               clearQueueForAllHoles();
               const auditRes = await this.recordAuditEvent(auditPayload);
               return {
@@ -1136,7 +1198,7 @@ export const mutationsStrokeMixin = {
           const failRes = await this._reportEngineFailure?.("rtdb", err, err?.code || "RTDB_ERROR");
           if (failRes?.failedOver) {
             try {
-              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, auditEventId);
               clearQueueForAllHoles();
               const auditRes = await this.recordAuditEvent(auditPayload);
               return {
@@ -1154,8 +1216,19 @@ export const mutationsStrokeMixin = {
           }
         }
 
+        const partialSucceeded =
+          activeErr?._partialSucceededHoleKeys instanceof Set
+            ? activeErr._partialSucceededHoleKeys
+            : err?._partialSucceededHoleKeys instanceof Set
+              ? err._partialSucceededHoleKeys
+              : null;
+        const finishedAtCommitted = Boolean(activeErr?._finishedAtCommitted || err?._finishedAtCommitted);
+        const failedHoleKeys = partialSucceeded
+          ? holeKeys.filter((hk) => !partialSucceeded.has(hk))
+          : holeKeys;
+
         if (isTransientNetworkError(activeErr)) {
-          holeKeys.forEach((hk, idx) => {
+          failedHoleKeys.forEach((hk, idx) => {
             const pMap = cleanHoles[hk];
             const prevMap = prevByHole[hk];
             const holeModifies = Object.entries(pMap).some(([pid, v]) => prevMap[pid] !== null && prevMap[pid] !== v);
@@ -1167,7 +1240,7 @@ export const mutationsStrokeMixin = {
               holeNumber: Number(hk),
               playerStrokeMap: pMap,
               autoStartHole: null,
-              nextFinishedAt: idx === holeKeys.length - 1 ? nextFinishedAt : undefined,
+              nextFinishedAt: idx === failedHoleKeys.length - 1 ? nextFinishedAt : undefined,
               updatedAt: now,
               options: holeModifies ? { auditSource: "admin_correction", auditReason: cleanReason } : {},
               auditMeta: {
@@ -1200,23 +1273,23 @@ export const mutationsStrokeMixin = {
           };
         }
 
-        // Từ chối cứng từ Server -> hoàn tác đúng các ô đã chạm trong lần lưu gộp này
+        // Từ chối cứng từ Server -> hoàn tác đúng các ô CHƯA ghi lên DB
         this._clearEntityWriteWatermark?.("flight", flightId, now);
         const latestNow = this._cloneCurrent();
         const curFl = latestNow.flights.find((f) => f.id === flightId);
         if (curFl) {
           if (!curFl.scores) curFl.scores = {};
-          holeKeys.forEach((hk) => {
+          failedHoleKeys.forEach((hk) => {
             Object.entries(prevByHole[hk]).forEach(([pid, oldV]) => {
               if (!curFl.scores[pid]) curFl.scores[pid] = {};
               if (oldV !== null) curFl.scores[pid][hk] = oldV;
               else delete curFl.scores[pid][hk];
             });
           });
-          if (nextFinishedAt !== undefined && (curFl.finishedAt || null) === nextFinishedAt) {
+          if (!finishedAtCommitted && nextFinishedAt !== undefined && (curFl.finishedAt || null) === nextFinishedAt) {
             curFl.finishedAt = prevFinishedAt;
           }
-          if ((Number(curFl.updatedAt) || 0) <= now) {
+          if (!partialSucceeded && (Number(curFl.updatedAt) || 0) <= now) {
             if (prevUpdatedAt) curFl.updatedAt = prevUpdatedAt;
             else delete curFl.updatedAt;
           }
@@ -1323,7 +1396,10 @@ export const mutationsStrokeMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: false
+          includePins: false,
+          targetFlightIds: touchedFlights.map((f) => f.id),
+          pruneMissing: false,
+          preserveScores: true
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";
@@ -1407,7 +1483,10 @@ export const mutationsStrokeMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: false
+          includePins: false,
+          targetFlightIds: touchedFlights.map((f) => f.id),
+          pruneMissing: false,
+          preserveScores: true
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";

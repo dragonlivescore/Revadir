@@ -215,6 +215,7 @@ export const excelImportMixin = {
     const warnings = [];
     const flightGroups = new Map();
     let flightSeq = 0;
+    let lastFlightLabel = "";
 
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r];
@@ -224,10 +225,17 @@ export const excelImportMixin = {
         .trim();
       if (!golferName) continue;
 
-      const rawFlightLabel =
+      const explicitFlightLabel =
         flightCol !== -1 && String(row[flightCol] || "").trim()
           ? String(row[flightCol]).replace(/^'/, "").trim()
-          : `Flight ${String(Math.floor((r - headerIdx - 1) / 4) + 1).padStart(2, "0")}`;
+          : "";
+      if (explicitFlightLabel) {
+        lastFlightLabel = explicitFlightLabel;
+      }
+      const rawFlightLabel =
+        explicitFlightLabel ||
+        lastFlightLabel ||
+        `Flight ${String(Math.floor((r - headerIdx - 1) / 4) + 1).padStart(2, "0")}`;
       const groupKey = normalizeHeaderText(rawFlightLabel);
 
       if (!flightGroups.has(groupKey)) {

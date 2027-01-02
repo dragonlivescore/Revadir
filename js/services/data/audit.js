@@ -24,8 +24,20 @@ const MAX_WRITTEN_AUDIT_IDS = 300;
 
 function isAlreadyExistsError(err) {
   const code = String(err?.code || "").toLowerCase();
+  const legacyCode = String(err?.legacyCode || "").toLowerCase();
   const msg = String(err?.message || "").toLowerCase();
-  return code.includes("already-exists") || msg.includes("already exists");
+  let dataStr = "";
+  try {
+    dataStr = JSON.stringify(err?.data || err?.cause?.data || "").toLowerCase();
+  } catch (_) {}
+  return (
+    code.includes("already-exists") ||
+    legacyCode.includes("already-exists") ||
+    msg.includes("already exists") ||
+    dataStr.includes("validation_not_unique") ||
+    msg.includes("validation_not_unique") ||
+    legacyCode.includes("validation_not_unique")
+  );
 }
 
 export const auditMixin = {
@@ -504,6 +516,25 @@ export const auditMixin = {
       nextScoringLocked = true;
     }
 
+    const slugAtCall = this.tournamentSlug;
+    const genAtCall = this._connectionGen || 0;
+    const engineAtCall = this.engine;
+    const prevSettings = current.settings && typeof current.settings === "object" ? current.settings : {};
+    const statusFieldKeys = [
+      "resultStatus",
+      "resultStatusUpdatedAt",
+      "resultStatusUpdatedBy",
+      "resultStatusReason",
+      "scoringLocked"
+    ];
+    const prevFields = {};
+    statusFieldKeys.forEach((k) => {
+      prevFields[k] = {
+        existed: Object.prototype.hasOwnProperty.call(prevSettings, k),
+        value: prevSettings[k]
+      };
+    });
+
     current.settings = {
       ...current.settings,
       resultStatus: toStatus,
@@ -528,43 +559,85 @@ export const auditMixin = {
     };
 
     let clearedAnyOverride = false;
+    const clearedFlightIds = [];
+    const clearedMatchIds = [];
     if (toStatus === "OFFICIAL" || toStatus === "ARCHIVED") {
-      const clearOverrides = (list, subCol, lockMapKey) => {
+      const clearOverrides = (list, subCol, lockMapKey, idBucket) => {
         list.forEach((item) => {
           if (item.adminUnlockedOverride) {
             item.adminUnlockedOverride = false;
             clearedAnyOverride = true;
+            idBucket.push(item.id);
             rtdbUpdates[`${subCol}/${item.id}/adminUnlockedOverride`] = false;
             controlUpdates[`${lockMapKey}/${item.id}/adminUnlockedOverride`] = false;
           }
         });
       };
-      clearOverrides(current.matches, "matches", "matchLocks");
-      clearOverrides(current.flights, "flights", "flightLocks");
+      clearOverrides(current.matches, "matches", "matchLocks", clearedMatchIds);
+      clearOverrides(current.flights, "flights", "flightLocks", clearedFlightIds);
     }
 
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: clearedAnyOverride,
-          includePins: false
-        });
-      } else {
-        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
-          await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
+      try {
+        if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+            includeEntities: clearedAnyOverride,
+            includePins: false,
+            preserveScores: true,
+            pruneMissing: false,
+            targetFlightIds: clearedFlightIds.length > 0 ? clearedFlightIds : undefined,
+            targetMatchIds: clearedMatchIds.length > 0 ? clearedMatchIds : undefined
+          });
+        } else {
+          if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+            await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
+          }
+          if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+          if (this.rtdbRef) {
+            await this.rtdbRef.update(rtdbUpdates);
+            this.stats.rtdbWrites++;
+            this._bumpStats();
+          }
+          if (this.rtdbControlRef) {
+            this.rtdbControlRef.update(controlUpdates).catch(() => {});
+          }
         }
-        if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
-        if (this.rtdbRef) {
-          await this.rtdbRef.update(rtdbUpdates);
-          this.stats.rtdbWrites++;
-          this._bumpStats();
+      } catch (err) {
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const latest = this._cloneCurrent();
+          if (!latest.settings || typeof latest.settings !== "object") {
+            latest.settings = {};
+          }
+          Object.entries(prevFields).forEach(([k, entry]) => {
+            if (entry.existed) {
+              latest.settings[k] = entry.value;
+            } else {
+              delete latest.settings[k];
+            }
+          });
+          if (clearedFlightIds.length > 0 && Array.isArray(latest.flights)) {
+            const fSet = new Set(clearedFlightIds);
+            latest.flights.forEach((f) => {
+              if (f && fSet.has(f.id)) f.adminUnlockedOverride = true;
+            });
+          }
+          if (clearedMatchIds.length > 0 && Array.isArray(latest.matches)) {
+            const mSet = new Set(clearedMatchIds);
+            latest.matches.forEach((m) => {
+              if (m && mSet.has(m.id)) m.adminUnlockedOverride = true;
+            });
+          }
+          this.writeLocal(latest, { alreadyNormalized: true, immediate: true });
+          this._deliverData(latest, true);
         }
-        if (this.rtdbControlRef) {
-          this.rtdbControlRef.update(controlUpdates).catch(() => {});
-        }
+        throw err;
       }
     }
 

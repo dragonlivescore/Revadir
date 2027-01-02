@@ -131,6 +131,8 @@ export const LeaderboardUI = {
       resetElementCache(document.getElementById("sc-match-title"));
       resetElementCache(document.getElementById("sc-match-label"));
       resetElementCache(document.getElementById("sc-match-meta"));
+      resetElementCache(document.getElementById("nav-title"));
+      resetElementCache(document.getElementById("nav-subtitle"));
       resetElementCache(document.getElementById("sc-modal-body"));
     }
   },

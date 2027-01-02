@@ -642,7 +642,7 @@ export const ADMIN_VIEW_INNER_HTML = `
 `;
 
 export const ADMIN_MODALS_HTML = `
-  <div id="modal-engine-switch" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target === this) App.closeEngineModal()">
+  <div id="modal-engine-switch" class="hidden fixed inset-0 z-[57] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target === this) App.closeEngineModal()">
     <div class="modal-panel w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200 max-h-[92vh] flex flex-col">
       <div class="bg-[#07111e] px-5 sm:px-6 py-4 text-white flex items-center justify-between shrink-0">
         <div>

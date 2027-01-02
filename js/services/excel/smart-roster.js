@@ -270,7 +270,7 @@ const FOOTER_EXACT_TOKENS = new Set([
   "notes"
 ]);
 const FOOTER_PATTERNS = [
-  /^tong\s+(?:cong|so)\b/,
+  /^tong\s+(?:cong|so)(?:\s*$|\s*[:=\-–(]|\s+\d+\b|\s+(?:golfer|vdv|khach|nguoi|flight|tran|pax|nhom|doi)\b)/,
   /^tong\s*(?:[:=\-–(]|\d+\b)/,
   /^(?:sub\s*)?total\b/,
   /^(?:ghi\s+chu|luu\s+y|chu\s+y|ban\s+to\s+chuc|nguoi\s+lap|truong\s+ban\s+to\s+chuc)\b/,
@@ -989,6 +989,10 @@ export function getSmartRosterColumns(session) {
 // ============================================================================
 
 function isFooterText(text) {
+  const rawLower = String(text == null ? "" : text).normalize("NFC").trim().toLowerCase();
+  if (!rawLower) return false;
+  // Bảo toàn họ tiếng Việt "Tống" (VD: "Tống Công Minh", "Tống Sơ Hùng") — không nhầm với "Tổng cộng" / "Tổng số"
+  if (/^tống\s+/i.test(rawLower)) return false;
   const norm = normalizeHeaderText(text).replace(/\s+/g, " ").trim();
   if (!norm) return false;
   if (FOOTER_EXACT_TOKENS.has(norm)) return true;
@@ -1121,25 +1125,35 @@ function collectGolferRows(session) {
     const rawName = readCell(r, "name");
     const name = [prefix, rawName].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
 
-    if (isFooterRow(row, [rawName])) {
+    const hasGolferMeta = Boolean(
+      readCell(r, "vga") ||
+        readCell(r, "division") ||
+        readCell(r, "club") ||
+        readCell(r, "teamDivision") ||
+        (mapping.hdc >= 0 && String(row[mapping.hdc] == null ? "" : row[mapping.hdc]).trim() !== "")
+    );
+    const sepFlightCell = mapping.flight >= 0 && !rawName ? readGroupCell(r, "flight") : null;
+    const sepCandidateLabel = sepFlightCell ? sepFlightCell.value : "";
+    const isFlightSepRow = Boolean(
+      sepCandidateLabel &&
+        !isFooterText(sepCandidateLabel) &&
+        (normalizeSmartFlightLabel(sepCandidateLabel).number !== null || mapping.flight > 0)
+    );
+    const nameIsExplicitFooter = Boolean(rawName && isFooterText(rawName));
+    if (nameIsExplicitFooter || (!hasGolferMeta && !isFlightSepRow && isFooterRow(row, [rawName]))) {
       footerLine = r + 1 + rowOffset;
       break;
     }
     if (!isValidGolferName(name)) {
       skippedRows++;
-      if (mapping.flight >= 0 && !rawName) {
-        const sepLabel = readGroupCell(r, "flight").value;
-        const isFlightSep =
-          sepLabel && (normalizeSmartFlightLabel(sepLabel).number !== null || mapping.flight > 0);
-        if (isFlightSep) {
-          carriedGroup = {
-            flight: sepLabel,
-            startHole: readGroupCell(r, "startHole").value,
-            tee: readGroupCell(r, "tee").value,
-            course: readGroupCell(r, "course").value,
-            pin: readGroupCell(r, "pin").value
-          };
-        }
+      if (isFlightSepRow) {
+        carriedGroup = {
+          flight: sepCandidateLabel,
+          startHole: readGroupCell(r, "startHole").value,
+          tee: readGroupCell(r, "tee").value,
+          course: readGroupCell(r, "course").value,
+          pin: readGroupCell(r, "pin").value
+        };
       }
       continue;
     }

@@ -5,7 +5,7 @@
 
 import { OFFLINE_QUEUE_RETRY_MS, isTransientNetworkError } from "./constants.js";
 import { hasScoreValueChanged } from "../audit-service.js";
-import { ERROR_CODES, createAppError, normalizeError } from "../../utils/errors.js";
+import { ERROR_CODES, classifyErrorCode, createAppError, normalizeError } from "../../utils/errors.js";
 import { appScheduler } from "../lifecycle-scheduler.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -655,6 +655,8 @@ export const offlineQueueMixin = {
       let flushed = 0;
       let rejected = 0;
       let safetyIterations = 0;
+      let stoppedByTransientError = false;
+      let stoppedByAuthRequired = false;
 
       while (this.tournamentSlug === slugAtStart && safetyIterations < 200) {
           safetyIterations++;
@@ -705,6 +707,7 @@ export const offlineQueueMixin = {
             }
           } catch (err) {
             if (isTransientNetworkError(err)) {
+              stoppedByTransientError = true;
               const latestQ = this._readOfflineQueue(slugAtStart);
               const retryIdx = latestQ.findIndex((item) => item && item.opId === op.opId);
               if (retryIdx >= 0) {
@@ -718,6 +721,23 @@ export const offlineQueueMixin = {
                 this._computeOfflineQueueRetryDelay((Number(latestQ[retryIdx]?.retryCount) || 1) - 1),
                 { reason: "transient_error" }
               );
+              break;
+            }
+            const errStdCode = classifyErrorCode(err);
+            const isFailoverAuthError =
+              Boolean(this.failoverState?.active) && errStdCode === ERROR_CODES.PERMISSION_DENIED;
+            if (isFailoverAuthError) {
+              // Sau auto-failover sang engine dự phòng chưa có phiên PIN -> GIỮ NGUYÊN hàng đợi, tuyệt đối không xóa/hoàn tác điểm!
+              stoppedByAuthRequired = true;
+              log.warn("Offline queue paused: re-authentication required on failover engine", {
+                code: errStdCode,
+                details: { engine: this.engine, kind: op.kind }
+              });
+              this._emitConnection({
+                connected: false,
+                error: "FAILOVER_REAUTH_REQUIRED",
+                standardCode: ERROR_CODES.PERMISSION_DENIED
+              });
               break;
             }
             // Lỗi cứng từ Server (VD: PERMISSION_DENIED / giải đã bị khóa) -> lưu vết lỗi + hoàn tác ngay về bản xác nhận của Server + cảnh báo Caddie!
@@ -761,8 +781,10 @@ export const offlineQueueMixin = {
           { reason: "limit_reached" }
         );
       }
-      if (flushed > 0 || queueStillHasItems) {
+      if (flushed > 0 && !stoppedByTransientError && !stoppedByAuthRequired) {
         this._emitConnection({ connected: true });
+      } else if (stoppedByTransientError) {
+        this._emitConnection({ connected: false });
       }
       if (typeof this.flushPendingAuditEvents === "function") {
         await this.flushPendingAuditEvents(slugAtStart).catch(() => {});

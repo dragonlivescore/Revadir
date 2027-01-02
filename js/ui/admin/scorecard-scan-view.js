@@ -8,7 +8,7 @@
  * - 100% tiếng Việt có dấu chuẩn, full static Tailwind classes.
  */
 
-import { escapeHtml } from "../../utils/dom.js";
+import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import { getCourseData, normalizeCourseComboId } from "../../config/courses.js";
 
 const STATUS_SORT_ORDER = {
@@ -181,7 +181,7 @@ function renderNineHoleComparisonTable(halfTitle, holes, itemId) {
           value="${h.cardGross !== null ? h.cardGross : ""}"
           placeholder="–"
           title="${escapeHtml(titleParts.join(" • "))}"
-          onchange="App.scoreScanEditCardHole('${escapeHtml(itemId)}', ${h.holeNumber}, this.value)"
+          onchange="App.scoreScanEditCardHole('${escapeJsStr(itemId)}', ${h.holeNumber}, this.value)"
           class="w-full min-w-[26px] h-7 text-center text-[11px] tabular-nums rounded border outline-none focus:ring-2 focus:ring-emerald-400 ${inputCls}" />
       </td>`;
     })
@@ -287,7 +287,7 @@ function renderCaptureTab(st, counts) {
             ${recentItems
               .map(
                 (item) => `
-                <button type="button" onclick="App.scoreScanSelectItem('${escapeHtml(item.id)}')"
+                <button type="button" onclick="App.scoreScanSelectItem('${escapeJsStr(item.id)}')"
                   class="w-full text-left px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 flex items-center justify-between gap-2 transition">
                   <div class="min-w-0">
                     <div class="text-xs font-extrabold text-slate-900 truncate">
@@ -396,16 +396,16 @@ function renderSelectedItemDetail(item, flights) {
         <div class="px-2.5 py-1.5 bg-slate-900 border-b border-slate-700 flex items-center justify-between gap-1.5 flex-wrap">
           <span class="text-[11px] font-black text-slate-200 truncate">Ảnh thẻ gốc (kéo để soi)</span>
           <div class="flex items-center gap-1 shrink-0">
-            <button type="button" onclick="App.scoreScanRotateImage('${escapeHtml(item.id)}', -90)"
+            <button type="button" onclick="App.scoreScanRotateImage('${escapeJsStr(item.id)}', -90)"
               class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-black">↺ 90°</button>
-            <button type="button" onclick="App.scoreScanRotateImage('${escapeHtml(item.id)}', 90)"
+            <button type="button" onclick="App.scoreScanRotateImage('${escapeJsStr(item.id)}', 90)"
               class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-black">↻ 90°</button>
-            <button type="button" onclick="App.scoreScanZoomImage('${escapeHtml(item.id)}', 'out')"
+            <button type="button" onclick="App.scoreScanZoomImage('${escapeJsStr(item.id)}', 'out')"
               class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-black">−</button>
             <span class="text-[10px] font-black text-amber-300 tabular-nums w-9 text-center">${Math.round(zoom * 100)}%</span>
-            <button type="button" onclick="App.scoreScanZoomImage('${escapeHtml(item.id)}', 'in')"
+            <button type="button" onclick="App.scoreScanZoomImage('${escapeJsStr(item.id)}', 'in')"
               class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-black">+</button>
-            <button type="button" onclick="App.scoreScanZoomImage('${escapeHtml(item.id)}', 'reset')"
+            <button type="button" onclick="App.scoreScanZoomImage('${escapeJsStr(item.id)}', 'reset')"
               class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold">1:1</button>
           </div>
         </div>
@@ -425,7 +425,7 @@ function renderSelectedItemDetail(item, flights) {
         <div class="rounded-2xl border border-sky-200 bg-sky-50 p-4 text-center space-y-2">
           <div class="text-sm font-black text-sky-900">${item.phase === "scanning" ? "AI đang đọc các ô số trên thẻ…" : "Đang chờ lượt xử lý…"}</div>
           <p class="text-xs text-sky-700">Bạn có thể tiếp tục chụp thẻ khác trong lúc chờ.</p>
-          <button type="button" onclick="App.scoreScanDiscardItem('${escapeHtml(item.id)}')"
+          <button type="button" onclick="App.scoreScanDiscardItem('${escapeJsStr(item.id)}')"
             class="px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold">
             🗑️ Hủy thẻ này
           </button>
@@ -442,11 +442,11 @@ function renderSelectedItemDetail(item, flights) {
           <div class="text-sm font-black text-rose-900">Không đọc được thẻ này</div>
           <p class="text-xs font-semibold text-rose-800">${escapeHtml(item.errorMessage || "Lỗi kết nối tới dịch vụ AI.")}</p>
           <div class="flex items-center gap-2 flex-wrap">
-            <button type="button" onclick="App.scoreScanRetryItem('${escapeHtml(item.id)}')"
+            <button type="button" onclick="App.scoreScanRetryItem('${escapeJsStr(item.id)}')"
               class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black">
               🔄 Thử quét lại
             </button>
-            <button type="button" onclick="App.scoreScanDiscardItem('${escapeHtml(item.id)}')"
+            <button type="button" onclick="App.scoreScanDiscardItem('${escapeJsStr(item.id)}')"
               class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold">
               🗑️ Bỏ qua / Chụp lại
             </button>
@@ -502,7 +502,7 @@ function renderSelectedItemDetail(item, flights) {
           </div>
           ${renderConfidenceBadge(item.matchConfidence)}
         </div>
-        <select onchange="App.scoreScanAssignPlayer('${escapeHtml(item.id)}', this.value)"
+        <select onchange="App.scoreScanAssignPlayer('${escapeJsStr(item.id)}', this.value)"
           class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-emerald-600 text-xs sm:text-sm font-black text-slate-900 outline-none">
           ${renderPlayerSelectOptions(flights, item.matchedFlight?.id, item.matchedPlayer?.id)}
         </select>
@@ -531,12 +531,12 @@ function renderSelectedItemDetail(item, flights) {
           rec?.status === "DIFF_ACTION"
             ? `
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button type="button" onclick="App.scoreScanApplyCardScores('${escapeHtml(item.id)}')"
+                <button type="button" onclick="App.scoreScanApplyCardScores('${escapeJsStr(item.id)}')"
                   ${canApplyScores && !item.busy ? "" : "disabled"}
                   class="px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-black shadow-xs transition">
                   📥 Cập nhật Live theo Thẻ giấy (${rec?.applyHoleCount || 0} hố)
                 </button>
-                <button type="button" onclick="App.scoreScanConfirmCleanItem('${escapeHtml(item.id)}')"
+                <button type="button" onclick="App.scoreScanConfirmCleanItem('${escapeJsStr(item.id)}')"
                   ${hasAssignedPlayer && !item.busy ? "" : "disabled"}
                   class="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-black shadow-xs transition">
                   🛡️ Giữ nguyên Live &amp; Đánh dấu đã đối chiếu
@@ -544,7 +544,7 @@ function renderSelectedItemDetail(item, flights) {
               </div>
             `
             : `
-              <button type="button" onclick="App.scoreScanConfirmCleanItem('${escapeHtml(item.id)}')"
+              <button type="button" onclick="App.scoreScanConfirmCleanItem('${escapeJsStr(item.id)}')"
                 ${hasAssignedPlayer && !item.busy ? "" : "disabled"}
                 class="w-full px-4 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-black shadow-xs transition">
                 ✅ Xác nhận đã đối chiếu
@@ -555,7 +555,7 @@ function renderSelectedItemDetail(item, flights) {
           <span class="text-[10px] font-bold text-slate-500">
             Chạm vào ô hàng "Thẻ" nếu mắt thường thấy số trên ảnh khác AI đọc.
           </span>
-          <button type="button" onclick="App.scoreScanDiscardItem('${escapeHtml(item.id)}')"
+          <button type="button" onclick="App.scoreScanDiscardItem('${escapeJsStr(item.id)}')"
             ${item.busy ? "disabled" : ""}
             class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0 transition">
             🗑️ Bỏ qua / Chụp lại
@@ -623,7 +623,7 @@ function renderQueueTab(st, flights, counts) {
           : item.reconciliation?.summaryBadgeText || (item.phase === "scanning" ? "Đang đọc AI…" : "Đang chờ xử lý…");
 
       return `
-        <button type="button" onclick="App.scoreScanSelectItem('${escapeHtml(item.id)}')"
+        <button type="button" onclick="App.scoreScanSelectItem('${escapeJsStr(item.id)}')"
           class="w-full text-left px-3 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${borderCls}">
           <div class="min-w-0">
             <div class="text-xs font-black text-slate-900 truncate">${escapeHtml(title)}</div>

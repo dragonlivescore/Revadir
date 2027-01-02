@@ -42,7 +42,7 @@ const COLOR_TIE_FG = "#334155";
 
 const MONTH_ABBR_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function sanitizeTsvCell(val) {
+function sanitizeFormulaPrefix(val) {
   const s = String(val == null ? "" : val).replace(/[\t\r\n]+/g, " ").trim();
   if (!s) return "";
   if (/^[=+\-@]/.test(s) && s !== "-" && !/^[+-]\d+(\.\d+)?$/.test(s)) {
@@ -51,12 +51,20 @@ function sanitizeTsvCell(val) {
   return s;
 }
 
+function sanitizeTsvCell(val) {
+  return sanitizeFormulaPrefix(val);
+}
+
+function sanitizeExcelHtmlText(val) {
+  return escapeHtml(sanitizeFormulaPrefix(val));
+}
+
 function pushTsvRow(tsvLines, cols) {
   tsvLines.push(cols.map(sanitizeTsvCell).join("\t"));
 }
 
 function formatOrdinalSuperscriptHtml(text, enabled = true) {
-  const safe = escapeHtml(text);
+  const safe = sanitizeExcelHtmlText(text);
   if (!enabled) return safe;
   return safe.replace(/\b(\d+)(st|nd|rd|th)\b/gi, '$1<sup style="font-size:0.68em;line-height:0;">$2</sup>');
 }
@@ -380,7 +388,14 @@ function formatCourseHcpText(golfer, settings = null) {
   return Number.isFinite(n) ? String(Math.round(n)) : "";
 }
 
-function buildCriteriaList(tournament, evaluation, lang = "vi") {
+function isMatchPlayLaterDaysHidden(settings, options = {}) {
+  if (options?.includeHiddenLaterDays === true) return false;
+  const status = String(settings?.resultStatus || "").trim().toUpperCase();
+  if (status === "OFFICIAL" || status === "ARCHIVED") return false;
+  return Boolean(settings?.multiDayMatchPlay && !settings?.showDay2Public);
+}
+
+function buildCriteriaList(tournament, evaluation, lang = "vi", options = {}) {
   const isEn = lang === "en";
   const settings = tournament?.settings || {};
   const formatType = settings.formatType || "stroke_net";
@@ -421,8 +436,13 @@ function buildCriteriaList(tournament, evaluation, lang = "vi") {
   }
 
   const items = [{ id: "match_all", label: isEn ? "All Match Play Days" : "Toàn giải Đối kháng" }];
+  const hideLaterDays = isMatchPlayLaterDaysHidden(settings, options);
   const daysPresent = Array.from(
-    new Set((ev.evaluatedMatches || []).map((m) => normalizeMatchDay(m.day)))
+    new Set(
+      (ev.evaluatedMatches || [])
+        .map((m) => normalizeMatchDay(m.day))
+        .filter((d) => !hideLaterDays || d < 2)
+    )
   ).sort((a, b) => a - b);
   daysPresent.forEach((d) => {
     items.push({ id: `match_day_${d}`, label: isEn ? `Day ${d}` : `Ngày ${d}` });
@@ -496,8 +516,8 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
         t.cols.award
       ];
 
-  tsvLines.push(sectionTitle);
-  tsvLines.push(headers.join("\t"));
+  pushTsvRow(tsvLines, [sectionTitle]);
+  pushTsvRow(tsvLines, headers);
 
   const thStyle =
     `background-color:${COLOR_HEADER_BG};color:${COLOR_HEADER_FG};font-weight:700;` +
@@ -611,9 +631,9 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
     bodyRowsHtml.push(`
       <tr>
         <td style="${tdBase}text-align:right;font-weight:700;width:48px;">${escapeHtml(rankDisp)}</td>
-        <td style="${tdBase}text-align:left;font-weight:${prizeInfo.hasPrize ? "700" : "500"};white-space:nowrap;">${escapeHtml(g.name)}</td>
-        ${showClub ? `<td style="${tdBase}text-align:left;">${escapeHtml(g.club || "")}</td>` : ""}
-        ${showDivisionCol ? `<td style="${tdBase}text-align:center;">${escapeHtml(divCellText)}</td>` : ""}
+        <td style="${tdBase}text-align:left;font-weight:${prizeInfo.hasPrize ? "700" : "500"};white-space:nowrap;">${sanitizeExcelHtmlText(g.name)}</td>
+        ${showClub ? `<td style="${tdBase}text-align:left;">${sanitizeExcelHtmlText(g.club || "")}</td>` : ""}
+        ${showDivisionCol ? `<td style="${tdBase}text-align:center;">${sanitizeExcelHtmlText(divCellText)}</td>` : ""}
         ${metricCellsHtml}
         <td style="${tdBase}text-align:left;color:${awardColor};${awardWeight}">${formatOrdinalSuperscriptHtml(prizeInfo.text, lang === "en")}</td>
       </tr>
@@ -629,7 +649,7 @@ function renderStrokeSectionHtml(sectionTitle, rows, options, context) {
             ${headers
               .map((h, i) => {
                 const align = i === 1 || i === headers.length - 1 ? "left" : i === 0 ? "center" : "right";
-                return `<th style="${thStyle}text-align:${align};">${escapeHtml(h)}</th>`;
+                return `<th style="${thStyle}text-align:${align};">${sanitizeExcelHtmlText(h)}</th>`;
               })
               .join("")}
           </tr>
@@ -660,8 +680,8 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
     t.teamCols.totalHdc,
     t.teamCols.award
   ];
-  tsvLines.push(title);
-  tsvLines.push(headers.join("\t"));
+  pushTsvRow(tsvLines, [title]);
+  pushTsvRow(tsvLines, headers);
 
   const thStyle =
     `background-color:${COLOR_HEADER_BG};color:${COLOR_HEADER_FG};font-weight:700;` +
@@ -714,7 +734,7 @@ function renderTeamCompetitionHtml(ev, options, tsvLines) {
       return `
         <tr>
           <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtml(String(team.rankLabel || "-"))}</td>
-          <td style="${tdBase}text-align:left;font-weight:700;">${escapeHtml(team.clubName || "")}</td>
+          <td style="${tdBase}text-align:left;font-weight:700;">${sanitizeExcelHtmlText(team.clubName || "")}</td>
           ${divCells.map((val) => `<td style="${tdBase}text-align:center;">${escapeHtml(val)}</td>`).join("")}
           <td style="${tdBase}text-align:right;font-weight:700;">${escapeHtml(netText)}</td>
           <td style="${tdBase}text-align:right;">${escapeHtml(hdcText)}</td>
@@ -743,29 +763,43 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
   const t = I18N[lang] || I18N.vi;
   const teamAName = String(settings.teamAName || (isEn ? "TEAM A" : "ĐỘI A")).trim();
   const teamBName = String(settings.teamBName || (isEn ? "TEAM B" : "ĐỘI B")).trim();
-  const matches = [...(ev.evaluatedMatches || [])].sort((a, b) => {
-    const dayDiff = normalizeMatchDay(a.day) - normalizeMatchDay(b.day);
-    if (dayDiff !== 0) return dayDiff;
-    return (Number(a.matchNumber) || 0) - (Number(b.matchNumber) || 0);
-  });
+  const hideLaterDays = isMatchPlayLaterDaysHidden(settings, options);
+  const matches = [...(ev.evaluatedMatches || [])]
+    .filter((m) => !hideLaterDays || normalizeMatchDay(m.day) < 2)
+    .sort((a, b) => {
+      const dayDiff = normalizeMatchDay(a.day) - normalizeMatchDay(b.day);
+      if (dayDiff !== 0) return dayDiff;
+      return (Number(a.matchNumber) || 0) - (Number(b.matchNumber) || 0);
+    });
 
   const dayFilterMatch = /^match_day_(\d+)$/.exec(criteria);
   const filterDayNum = dayFilterMatch ? Number(dayFilterMatch[1]) : null;
   const daysPresent = Array.from(new Set(matches.map((m) => normalizeMatchDay(m.day)))).sort((a, b) => a - b);
-  const daysToShow = filterDayNum ? [filterDayNum] : daysPresent.length > 0 ? daysPresent : [1];
+  const daysToShow =
+    filterDayNum && (!hideLaterDays || filterDayNum < 2)
+      ? [filterDayNum]
+      : daysPresent.length > 0
+        ? daysPresent
+        : [1];
 
+  const visibleConfirmedA = hideLaterDays
+    ? matches.reduce((sum, m) => sum + (Number(m.stats?.confirmedA) || 0), 0)
+    : ev.confirmedA ?? 0;
+  const visibleConfirmedB = hideLaterDays
+    ? matches.reduce((sum, m) => sum + (Number(m.stats?.confirmedB) || 0), 0)
+    : ev.confirmedB ?? 0;
   const champStatus =
-    ev.champion === "A"
+    !hideLaterDays && ev.champion === "A"
       ? t.matchChampion.A(teamAName)
-      : ev.champion === "B"
+      : !hideLaterDays && ev.champion === "B"
         ? t.matchChampion.B(teamBName)
-        : ev.champion === "TIE"
+        : !hideLaterDays && ev.champion === "TIE"
           ? t.matchChampion.TIE
           : t.matchChampion.LIVE;
 
   const summaryBanner = `
     <div style="text-align:center;background-color:#f0fdf4;border:1px solid #86efac;padding:8px 12px;margin:10px auto 14px auto;font-size:13.5px;font-weight:700;color:#14532d;">
-      ${escapeHtml(t.matchSummary(teamAName, ev.confirmedA ?? 0, teamBName, ev.confirmedB ?? 0, champStatus))}
+      ${escapeHtml(t.matchSummary(teamAName, visibleConfirmedA, teamBName, visibleConfirmedB, champStatus))}
     </div>
   `;
 
@@ -788,8 +822,8 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
         t.matchCols.result,
         t.matchCols.points
       ];
-      tsvLines.push(heading);
-      tsvLines.push(headers.join("\t"));
+      pushTsvRow(tsvLines, [heading]);
+      pushTsvRow(tsvLines, headers);
 
       const rowsHtml = dayMatches
         .map((m, idx) => {
@@ -859,13 +893,13 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
 
           return `
             <tr>
-              <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtml(m.matchCode || `#${m.matchNumber}`)}</td>
-              <td style="${tdBase}text-align:center;">${escapeHtml(m.format || "SM")}</td>
-              <td style="${tdBase}text-align:left;">${escapeHtml(teamAText)}</td>
-              <td style="${tdBase}text-align:left;">${escapeHtml(teamBText)}</td>
-              <td style="${tdBase}text-align:center;">${escapeHtml(upLabel)}</td>
-              <td style="${tdBase}text-align:center;">${escapeHtml(s.thruLabel || "-")}</td>
-              <td style="${tdBase}text-align:left;font-weight:700;color:${resColor};">${escapeHtml(resultText)}</td>
+              <td style="${tdBase}text-align:center;font-weight:700;">${sanitizeExcelHtmlText(m.matchCode || `#${m.matchNumber}`)}</td>
+              <td style="${tdBase}text-align:center;">${sanitizeExcelHtmlText(m.format || "SM")}</td>
+              <td style="${tdBase}text-align:left;">${sanitizeExcelHtmlText(teamAText)}</td>
+              <td style="${tdBase}text-align:left;">${sanitizeExcelHtmlText(teamBText)}</td>
+              <td style="${tdBase}text-align:center;">${sanitizeExcelHtmlText(upLabel)}</td>
+              <td style="${tdBase}text-align:center;">${sanitizeExcelHtmlText(s.thruLabel || "-")}</td>
+              <td style="${tdBase}text-align:left;font-weight:700;color:${resColor};">${sanitizeExcelHtmlText(resultText)}</td>
               <td style="${tdBase}text-align:center;font-weight:700;">${escapeHtml(ptsText)}</td>
             </tr>
           `;
@@ -877,7 +911,7 @@ function renderMatchPlayHtml(ev, settings, options, tsvLines) {
           <h2 style="text-align:center;color:${COLOR_TITLE_TEXT};font-size:18px;font-weight:700;margin:0 0 10px 0;">${escapeHtml(heading)}</h2>
           <table style="width:100%;border-collapse:collapse;margin:0 auto;font-family:'Times New Roman',Georgia,serif;">
             <thead>
-              <tr>${headers.map((h) => `<th style="${thStyle}">${escapeHtml(h)}</th>`).join("")}</tr>
+              <tr>${headers.map((h) => `<th style="${thStyle}">${sanitizeExcelHtmlText(h)}</th>`).join("")}</tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
@@ -896,11 +930,29 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
   const options = resolveHtmlReportOptions(safeTournament, evaluation, rawOverrides);
   const { lang, criteria, onlyScored } = options;
   const t = I18N[lang] || I18N.vi;
-  const { items: criteriaList, ev, isStroke } = buildCriteriaList(safeTournament, evaluation, lang);
+  const { items: criteriaList, ev, isStroke } = buildCriteriaList(safeTournament, evaluation, lang, options);
 
-  const usedCombos = Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
-    ? ev.usedCourseCombos
-    : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
+  const hideLaterDays = !isStroke && isMatchPlayLaterDaysHidden(settings, options);
+  const visibleMatchList = hideLaterDays
+    ? (ev.evaluatedMatches || []).filter((m) => normalizeMatchDay(m.day) < 2)
+    : ev.evaluatedMatches || [];
+  const rawUsedCombos = hideLaterDays
+    ? Array.from(
+        new Set(
+          visibleMatchList
+            .map((m) => m.stats?.courseCombo || MatchPlayEngine.getCourseForDay(normalizeMatchDay(m.day), settings, m).id)
+            .filter(Boolean)
+        )
+      )
+    : Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
+      ? ev.usedCourseCombos
+      : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
+  const usedCombos =
+    rawUsedCombos.length > 0
+      ? rawUsedCombos
+      : !isStroke
+        ? [MatchPlayEngine.getCourseForDay(1, settings).id]
+        : [];
   const coursesText = usedCombos.map((cid) => formatCourseLabel(cid, lang)).join(" • ");
   const dateText = formatDateLine(settings, lang);
   const criteriaMeta = criteriaList.find((it) => it.id === criteria);
@@ -1090,7 +1142,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
       bodyBlocks.push(`
         <div style="text-align:center;margin:18px auto 12px auto;font-size:12.5px;color:#1e293b;font-family:'Times New Roman',Georgia,serif;">
           <div style="margin-bottom:4px;">${escapeHtml(t.excludedHeader)}</div>
-          ${excludedFiltered.map((g) => `<div style="font-weight:700;">${escapeHtml(g.name)}</div>`).join("")}
+          ${excludedFiltered.map((g) => `<div style="font-weight:700;">${sanitizeExcelHtmlText(g.name)}</div>`).join("")}
         </div>
       `);
     }
@@ -1151,7 +1203,7 @@ export function buildHtmlResultReport(tournament, evaluation = null, rawOverride
     <div class="dgl-html-report" style="background-color:#ffffff;color:#111827;font-family:'Times New Roman',Georgia,serif;max-width:960px;margin:0 auto;padding:24px 28px;border:1px solid #cbd5e1;">
       <div style="text-align:center;margin-bottom:10px;">
         <div style="color:${COLOR_TITLE_TEXT};font-size:20px;font-weight:700;margin-bottom:6px;">${escapeHtml(t.systemTitle)}</div>
-        <div style="color:${COLOR_META_TEXT};font-size:13.5px;font-weight:700;text-transform:uppercase;">${escapeHtml(String(settings.name || "GIẢI GOLF DRAGON GOLF LINKS"))}</div>
+        <div style="color:${COLOR_META_TEXT};font-size:13.5px;font-weight:700;text-transform:uppercase;">${sanitizeExcelHtmlText(String(settings.name || "GIẢI GOLF DRAGON GOLF LINKS"))}</div>
         <div style="color:${COLOR_META_TEXT};font-size:12.5px;margin-top:2px;">${escapeHtml(metaLine)}</div>
         <div style="color:#475569;font-size:11px;margin-top:3px;">${escapeHtml(t.formatPrefix)}: ${escapeHtml(getFormatDisplayName(formatType, lang))} • ${escapeHtml(t.coursePrefix)}: ${escapeHtml(coursesText)}</div>
         ${secretHolesHeaderHtml}

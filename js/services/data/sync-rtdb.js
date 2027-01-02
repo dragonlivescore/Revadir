@@ -777,8 +777,9 @@ export const syncRtdbMixin = {
 
     const subName = cType === "flight" ? "flights" : "matches";
     const slugAtFetch = this.tournamentSlug;
+    const genAtFetch = this._connectionGen || 0;
 
-    this._fetchingCaddieRestPromise = (async () => {
+    const activePromise = (async () => {
       const t0 = _perfNow();
       try {
         const now = Date.now();
@@ -800,7 +801,11 @@ export const syncRtdbMixin = {
         ]);
 
         const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
-        if (this.tournamentSlug !== slugAtFetch || this._rtdbTransportMode !== "caddie_rest") {
+        if (
+          this.tournamentSlug !== slugAtFetch ||
+          (this._connectionGen || 0) !== genAtFetch ||
+          this._rtdbTransportMode !== "caddie_rest"
+        ) {
           return false;
         }
 
@@ -831,6 +836,13 @@ export const syncRtdbMixin = {
         this._recordEngineSuccess?.("rtdb");
         return true;
       } catch (err) {
+        if (
+          this.tournamentSlug !== slugAtFetch ||
+          (this._connectionGen || 0) !== genAtFetch ||
+          this._rtdbTransportMode !== "caddie_rest"
+        ) {
+          return false;
+        }
         const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         const code = err?.rtdbRestCode || err?.code || err?.message || "RTDB_REST_ERROR";
         this.lastRtdbError = code;
@@ -842,16 +854,19 @@ export const syncRtdbMixin = {
         });
         if (this._isRtdbFailoverError?.(err || code)) {
           const failRes = await this._reportEngineFailure?.("rtdb", err, String(code));
-          if (failRes?.failedOver) return false;
+          if ((this._connectionGen || 0) !== genAtFetch || failRes?.failedOver) return false;
         }
         this._emitConnection({ connected: navigator.onLine !== false, error: code });
         return false;
       } finally {
-        this._fetchingCaddieRestPromise = null;
+        if (this._fetchingCaddieRestPromise === activePromise) {
+          this._fetchingCaddieRestPromise = null;
+        }
       }
     })();
 
-    return this._fetchingCaddieRestPromise;
+    this._fetchingCaddieRestPromise = activePromise;
+    return activePromise;
   },
 
   _attachRtdbCaddieRest(entityType, entityId) {
@@ -1133,7 +1148,7 @@ export const syncRtdbMixin = {
 
     const scheduler = this._scheduler || appScheduler;
     const abortCtrl = scheduler.createAbortController("rtdb:rest-fetch", { group: "sync" });
-    this._fetchingRtdbRestPromise = (async () => {
+    const activeRtdbRestPromise = (async () => {
       const slugAtFetch = this.tournamentSlug;
       const genAtFetch = this._connectionGen || 0;
       const t0 = _perfNow();
@@ -1260,11 +1275,14 @@ export const syncRtdbMixin = {
         return false;
       } finally {
         scheduler.releaseAbortController("rtdb:rest-fetch", abortCtrl);
-        this._fetchingRtdbRestPromise = null;
+        if (this._fetchingRtdbRestPromise === activeRtdbRestPromise) {
+          this._fetchingRtdbRestPromise = null;
+        }
       }
     })();
 
-    return this._fetchingRtdbRestPromise;
+    this._fetchingRtdbRestPromise = activeRtdbRestPromise;
+    return activeRtdbRestPromise;
   },
 
   /**

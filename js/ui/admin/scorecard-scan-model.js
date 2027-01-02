@@ -852,7 +852,7 @@ export function recomputeReconciliationWithEditedCardGross(reconciliation, holeN
   const nextHoles = prevHoles.map((h) => {
     if (h.hole !== hNum) return { ...h };
     found = true;
-    return { ...h, gross: nextGross, uncertain: false };
+    return { ...h, gross: nextGross, over: null, uncertain: false };
   });
   if (!found && nextGross !== null) {
     nextHoles.push({ hole: hNum, gross: nextGross, over: null, uncertain: false });

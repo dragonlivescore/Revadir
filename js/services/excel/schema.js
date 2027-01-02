@@ -95,21 +95,37 @@ export function normalizeTeeTimeCell(rawVal) {
   if (rawVal === null || rawVal === undefined || rawVal === "") return "";
 
   if (rawVal instanceof Date && !Number.isNaN(rawVal.getTime())) {
-    const hh = String(rawVal.getHours()).padStart(2, "0");
-    const mm = String(rawVal.getMinutes()).padStart(2, "0");
+    // Mốc thời gian Excel (1899-12-30 UTC): dùng UTC để tránh lệch giờ LMT địa phương (+07:06:30 ở VN)
+    const isExcelEpochDate = rawVal.getUTCFullYear() <= 1901;
+    const hh = String(isExcelEpochDate ? rawVal.getUTCHours() : rawVal.getHours()).padStart(2, "0");
+    const mm = String(isExcelEpochDate ? rawVal.getUTCMinutes() : rawVal.getMinutes()).padStart(2, "0");
     return `${hh}:${mm}`;
   }
 
-  // Số thập phân ngày của Excel (VD: 06:30 -> 0.2708333333)
-  const asNum = typeof rawVal === "number" ? rawVal : Number(String(rawVal).trim());
-  if (Number.isFinite(asNum) && asNum >= 0 && asNum < 1 && String(rawVal).includes(".")) {
-    const totalMinutes = Math.round(asNum * 24 * 60) % (24 * 60);
-    const hh = String(Math.floor(totalMinutes / 60)).padStart(2, "0");
-    const mm = String(totalMinutes % 60).padStart(2, "0");
-    return `${hh}:${mm}`;
+  // Số thập phân ngày hoặc serial datetime của Excel (VD: 0 -> 00:00, 0.270833 -> 06:30, 45382.270833 -> 06:30)
+  const rawStr = String(rawVal).trim();
+  const asNum = typeof rawVal === "number" ? rawVal : Number(rawStr);
+  if (Number.isFinite(asNum)) {
+    if (typeof rawVal === "number" && asNum === 0) {
+      return "00:00";
+    }
+    const isDayFraction = asNum >= 0 && asNum < 1 && rawStr.includes(".");
+    const isSerialDatetime =
+      asNum >= 20000 && asNum <= 80000 && (typeof rawVal === "number" || rawStr.includes("."));
+    if (isDayFraction || isSerialDatetime) {
+      const frac = asNum - Math.floor(asNum);
+      const totalMinutes = Math.round(frac * 24 * 60) % (24 * 60);
+      const hh = String(Math.floor(totalMinutes / 60)).padStart(2, "0");
+      const mm = String(totalMinutes % 60).padStart(2, "0");
+      return `${hh}:${mm}`;
+    }
   }
 
-  const s = String(rawVal).trim();
+  const s = rawStr;
+  const dateTimeMatch = s.match(/^\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}[\sT]+(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (dateTimeMatch) {
+    return `${String(parseInt(dateTimeMatch[1], 10)).padStart(2, "0")}:${dateTimeMatch[2]}`;
+  }
   const ampmMatch = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
@@ -331,118 +347,9 @@ export function parseExplicitUpValue(rawUpCell, teamAName = "Đội A", teamBNam
   return { isAuto: true, value: null };
 }
 
-export function parseSequentialPinPattern(rawPin) {
-  const clean = String(rawPin ?? "")
-    .replace(/^'/, "")
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, "");
-  if (!clean) return null;
-  const m = clean.match(/^([A-Z_-]*)(\d+)$/);
-  if (!m) return null;
-  const prefix = m[1] || "";
-  const digits = m[2];
-  const num = parseInt(digits, 10);
-  if (!Number.isFinite(num)) return null;
-  return { prefix, num, width: Math.max(prefix ? digits.length : 3, digits.length) };
-}
-
-export function formatSequentialPin(prefix, num, width = 3) {
-  const safeNum = Math.max(0, Math.round(Number(num) || 0));
-  const padded = String(safeNum).padStart(Math.max(1, width), "0");
-  return `${prefix || ""}${padded}`;
-}
-
-/**
- * Tự động điền mã PIN 3 số nối tiếp cho các Flight / Trận đấu để trống cột PIN:
- * - Kéo nối tiếp theo đầu số người dùng đặt ở 1–2 Flight đầu (VD: 101 -> 102, 103...; 201 -> 202, 203...).
- * - Nếu giữa danh sách người dùng đặt đầu số mới (VD: Flight 11 = 201), tự kéo nối tiếp 202, 203... từ đó trở đi.
- * - Nếu để trống toàn bộ cột PIN, mặc định đánh mã 3 chữ số bắt đầu từ `defaultStart` (101, 102...).
- */
-export function fillSequentialPins(items, { defaultStart = 101, usedPins = new Set(), adminPin = "" } = {}) {
-  const blocked = new Set(usedPins);
-  const cleanAdminPin = String(adminPin || "").trim().toUpperCase();
-  if (cleanAdminPin) blocked.add(cleanAdminPin);
-
-  const list = Array.isArray(items) ? items : [];
-  list.forEach((it) => {
-    const p = String(it?.pin || "").trim().toUpperCase();
-    if (p) blocked.add(p);
-  });
-
-  let cursor = { prefix: "", num: defaultStart - 1, width: 3 };
-  const firstSeedIdx = list.findIndex((it) => parseSequentialPinPattern(it?.pin) !== null);
-  if (firstSeedIdx > 0) {
-    const seed = parseSequentialPinPattern(list[firstSeedIdx].pin);
-    if (seed) {
-      const inferredStart = seed.num - firstSeedIdx;
-      cursor = {
-        prefix: seed.prefix,
-        num: inferredStart >= 1 ? inferredStart - 1 : defaultStart - 1,
-        width: seed.width
-      };
-    }
-  }
-
-  const generated = [];
-  list.forEach((it) => {
-    const existing = String(it?.pin || "").trim().toUpperCase();
-    if (existing) {
-      const parsed = parseSequentialPinPattern(existing);
-      if (parsed) {
-        cursor = { prefix: parsed.prefix, num: parsed.num, width: parsed.width };
-      }
-      return;
-    }
-
-    let candidateNum = cursor.num + 1;
-    let candidate = formatSequentialPin(cursor.prefix, candidateNum, cursor.width);
-    let guard = 0;
-    while (blocked.has(candidate) && guard < 10000) {
-      candidateNum++;
-      candidate = formatSequentialPin(cursor.prefix, candidateNum, cursor.width);
-      guard++;
-    }
-    cursor.num = candidateNum;
-    blocked.add(candidate);
-    if (usedPins instanceof Set) usedPins.add(candidate);
-    it.pin = candidate;
-    generated.push(candidate);
-  });
-
-  return { count: generated.length, generated };
-}
-
-/**
- * Gợi ý mã PIN 3 số nối tiếp khi thêm Flight / Trận mới thủ công trên trang Admin.
- */
-export function suggestNextSequentialPin(existingItems = [], { defaultStart = 101, adminPin = "" } = {}) {
-  const blocked = new Set();
-  const cleanAdmin = String(adminPin || "").trim().toUpperCase();
-  if (cleanAdmin) blocked.add(cleanAdmin);
-
-  const list = Array.isArray(existingItems) ? existingItems : [];
-  list.forEach((it) => {
-    const p = String(it?.pin || "").trim().toUpperCase();
-    if (p) blocked.add(p);
-  });
-
-  let cursor = { prefix: "", num: defaultStart - 1, width: 3 };
-  for (let i = list.length - 1; i >= 0; i--) {
-    const parsed = parseSequentialPinPattern(list[i]?.pin);
-    if (parsed) {
-      cursor = parsed;
-      break;
-    }
-  }
-
-  let candidateNum = cursor.num + 1;
-  let candidate = formatSequentialPin(cursor.prefix, candidateNum, cursor.width);
-  let guard = 0;
-  while (blocked.has(candidate) && guard < 10000) {
-    candidateNum++;
-    candidate = formatSequentialPin(cursor.prefix, candidateNum, cursor.width);
-    guard++;
-  }
-  return candidate;
-}
+export {
+  parseSequentialPinPattern,
+  formatSequentialPin,
+  fillSequentialPins,
+  suggestNextSequentialPin
+} from "../../utils/sequential-pin.js";

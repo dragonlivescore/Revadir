@@ -325,6 +325,23 @@ export function calculatePeoriaHandicap(scores, comboId, settings, applyCapFn) {
     };
   }
 
+  if (hiddenHoles.length !== cfg.hiddenHoleCount) {
+    return {
+      ready: false,
+      reason: "invalid_hidden_holes_count",
+      hiddenHoles,
+      hiddenParTotal: 0,
+      hiddenGrossRawTotal: 0,
+      hiddenGrossCappedTotal: 0,
+      hiddenOverTotal: 0,
+      effectiveMultiplier: cfg.multiplier,
+      allowancePct: cfg.allowancePct,
+      roundingMode: cfg.roundingMode,
+      rawPeoriaHdc: null,
+      peoriaHdc: null
+    };
+  }
+
   const scoreObj = scores && typeof scores === "object" ? scores : {};
   let played = 0;
   for (const hNum of course.holeNumbers) {

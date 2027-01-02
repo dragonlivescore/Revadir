@@ -403,12 +403,15 @@ routerAdd(
       }
       tourn.set("settings", cleanSettings);
       tourn.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(cleanSettings));
+      tourn.set("hidePeoria", lib.shouldHidePeoriaResults(cleanSettings));
       tourn.set("meta", mergedMeta);
       tourn.set("updatedAt", nowMs);
       tourn.set("rev", nextTournRev);
       txApp.save(tourn);
 
       const tid = tourn.id;
+      const preserveScores = body.preserveScores === true;
+      const allowClearFinishedAt = body.allowClearFinishedAt === true;
       let flightCount = 0;
       let matchCount = 0;
 
@@ -435,6 +438,7 @@ routerAdd(
           keepIds[fid] = true;
 
           let rec = existingMap[fid];
+          const isExisting = Boolean(rec);
           if (!rec) {
             rec = new Record(flCol);
             rec.set("tournament", tid);
@@ -452,9 +456,16 @@ routerAdd(
           rec.set("startHoleExplicit", Boolean(item.startHoleExplicit));
           rec.set("locked", Boolean(item.locked));
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
-          rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
+          const incomingFin = Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0;
+          if (isExisting && preserveScores && !allowClearFinishedAt) {
+            rec.set("finishedAt", Math.max(Number(rec.getFloat("finishedAt")) || 0, incomingFin));
+          } else {
+            rec.set("finishedAt", incomingFin);
+          }
           rec.set("players", Array.isArray(item.players) ? item.players : []);
-          rec.set("scores", lib.sanitizeNestedScoreMap(item.scores));
+          if (!isExisting || !preserveScores) {
+            rec.set("scores", lib.sanitizeNestedScoreMap(item.scores));
+          }
           rec.set("updatedAt", nowMs);
           rec.set("rev", (rec.getInt("rev") || 0) + 1);
           txApp.save(rec);
@@ -467,6 +478,24 @@ routerAdd(
             if (!keepIds[ef.getString("flight_id")]) {
               txApp.delete(ef);
             }
+          }
+        }
+      }
+
+      // Xóa đích danh flights theo `deleteFlightIds` (không cần gửi cả mảng `flights`)
+      if (Array.isArray(body.deleteFlightIds) && body.deleteFlightIds.length > 0) {
+        const delFlSet = Object.create(null);
+        for (let i = 0; i < body.deleteFlightIds.length; i++) {
+          const dfid = String(body.deleteFlightIds[i] || "").trim();
+          if (dfid && !lib.isForbiddenObjectKey(dfid)) delFlSet[dfid] = true;
+        }
+        const flRows = txApp.findRecordsByFilter("flights", "tournament = {:tid}", "", 500, 0, {
+          tid: tid
+        });
+        for (let i = 0; i < flRows.length; i++) {
+          const efid = flRows[i].getString("flight_id");
+          if (efid && delFlSet[efid]) {
+            txApp.delete(flRows[i]);
           }
         }
       }
@@ -494,6 +523,7 @@ routerAdd(
           keepIds[mid] = true;
 
           let rec = existingMap[mid];
+          const isExisting = Boolean(rec);
           if (!rec) {
             rec = new Record(mCol);
             rec.set("tournament", tid);
@@ -514,8 +544,15 @@ routerAdd(
           rec.set("startingUp", Number(item.startingUp) || 0);
           rec.set("locked", Boolean(item.locked));
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
-          rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
-          rec.set("holes", lib.sanitizePlainObjectKeys(item.holes));
+          const incomingFin = Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0;
+          if (isExisting && preserveScores && !allowClearFinishedAt) {
+            rec.set("finishedAt", Math.max(Number(rec.getFloat("finishedAt")) || 0, incomingFin));
+          } else {
+            rec.set("finishedAt", incomingFin);
+          }
+          if (!isExisting || !preserveScores) {
+            rec.set("holes", lib.sanitizePlainObjectKeys(item.holes));
+          }
           rec.set("updatedAt", nowMs);
           rec.set("rev", (rec.getInt("rev") || 0) + 1);
           txApp.save(rec);
@@ -528,6 +565,24 @@ routerAdd(
             if (!keepIds[em.getString("match_id")]) {
               txApp.delete(em);
             }
+          }
+        }
+      }
+
+      // Xóa đích danh matches theo `deleteMatchIds` (không cần gửi cả mảng `matches`)
+      if (Array.isArray(body.deleteMatchIds) && body.deleteMatchIds.length > 0) {
+        const delMSet = Object.create(null);
+        for (let i = 0; i < body.deleteMatchIds.length; i++) {
+          const dmid = String(body.deleteMatchIds[i] || "").trim();
+          if (dmid && !lib.isForbiddenObjectKey(dmid)) delMSet[dmid] = true;
+        }
+        const mRows = txApp.findRecordsByFilter("matches", "tournament = {:tid}", "", 500, 0, {
+          tid: tid
+        });
+        for (let i = 0; i < mRows.length; i++) {
+          const emid = mRows[i].getString("match_id");
+          if (emid && delMSet[emid]) {
+            txApp.delete(mRows[i]);
           }
         }
       }
@@ -1532,6 +1587,7 @@ const syncTournamentHideLaterDaysHook = (e) => {
   if (rec) {
     const rawSettings = lib.readJsonField(rec, "settings", {});
     rec.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(rawSettings));
+    rec.set("hidePeoria", lib.shouldHidePeoriaResults(rawSettings));
   }
   return e.next();
 };

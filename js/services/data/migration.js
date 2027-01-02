@@ -157,14 +157,54 @@ export const migrationMixin = {
     if (options.clearRtdbPurgePause === true) {
       payload.clearRtdbPurgePause = true;
     }
+    if (options.preserveScores === true) {
+      payload.preserveScores = true;
+    }
+    if (options.allowClearFinishedAt === true) {
+      payload.allowClearFinishedAt = true;
+    }
+    if (Array.isArray(options.deleteFlightIds) && options.deleteFlightIds.length > 0) {
+      payload.deleteFlightIds = options.deleteFlightIds.map((id) => String(id || "").trim()).filter(Boolean);
+    }
+    if (Array.isArray(options.deleteMatchIds) && options.deleteMatchIds.length > 0) {
+      payload.deleteMatchIds = options.deleteMatchIds.map((id) => String(id || "").trim()).filter(Boolean);
+    }
+
+    const targetFlightSet = options.targetFlightIds
+      ? new Set(Array.from(options.targetFlightIds).map((id) => String(id || "").trim()).filter(Boolean))
+      : null;
+    const targetMatchSet = options.targetMatchIds
+      ? new Set(Array.from(options.targetMatchIds).map((id) => String(id || "").trim()).filter(Boolean))
+      : null;
+    const hasEntityTargets = Boolean(targetFlightSet || targetMatchSet);
+    if (options.pruneMissing === false || (hasEntityTargets && options.pruneMissing !== true)) {
+      payload.pruneMissing = false;
+    }
 
     if (includeEntities) {
-      payload.flights = normalized.flights.map((fl) =>
-        this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
-      );
-      payload.matches = normalized.matches.map((m) =>
-        this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
-      );
+      if (!hasEntityTargets) {
+        payload.flights = normalized.flights.map((fl) =>
+          this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
+        );
+        payload.matches = normalized.matches.map((m) =>
+          this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
+        );
+      } else {
+        if (targetFlightSet) {
+          payload.flights = normalized.flights
+            .filter((fl) => targetFlightSet.has(fl.id))
+            .map((fl) =>
+              this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
+            );
+        }
+        if (targetMatchSet) {
+          payload.matches = normalized.matches
+            .filter((m) => targetMatchSet.has(m.id))
+            .map((m) =>
+              this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
+            );
+        }
+      }
     }
 
     if (includePins) {

@@ -453,7 +453,12 @@ describe("Offline Queue & Caddie Reliability Fixes (#1 - #8)", () => {
     // Chạm đổi kết quả sang LION ngay khi tap 1 vẫn đang in-flight
     await mockApp.scoreHole(2, "LION");
     expect(remoteResults).toHaveLength(1);
-    expect(mockApp._pendingMatchHoleRescore.mch_d1_m01_2).toEqual({ holeNumber: 2, result: "LION" });
+    expect(mockApp._pendingMatchHoleRescore.mch_d1_m01_2).toEqual({
+      matchId: "d1_m01",
+      slug: "test-reliability",
+      holeNumber: 2,
+      result: "LION"
+    });
 
     resolveFirstSave();
     await firstTap;

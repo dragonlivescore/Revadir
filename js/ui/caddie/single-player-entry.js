@@ -553,9 +553,12 @@ export const caddieSinglePlayerMixin = {
       case "sp-toggle-pick-player": {
         const pid = el.dataset.playerId;
         if (!pid) return true;
-        const draft = Array.isArray(app.state._spPickerDraftIds)
-          ? [...app.state._spPickerDraftIds]
-          : normalizeClaimedPlayerIds(flight, app.state.caddieClaimedPlayerIds || []);
+        const draft = normalizeClaimedPlayerIds(
+          flight,
+          Array.isArray(app.state._spPickerDraftIds)
+            ? app.state._spPickerDraftIds
+            : app.state.caddieClaimedPlayerIds || []
+        );
         const idx = draft.indexOf(pid);
         if (idx >= 0) {
           draft.splice(idx, 1);
@@ -764,7 +767,9 @@ export const caddieSinglePlayerMixin = {
 
     // 1. Màn hình chọn 1–2 Golfer phụ trách
     if (isPickerOpen) {
-      const draftIds = Array.isArray(app.state._spPickerDraftIds) ? app.state._spPickerDraftIds : claimed;
+      const draftIds = Array.isArray(app.state._spPickerDraftIds)
+        ? normalizeClaimedPlayerIds(flight, app.state._spPickerDraftIds)
+        : claimed;
       setElHtml(
         "caddie-header-stroke-box",
         `

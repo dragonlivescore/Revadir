@@ -11,7 +11,7 @@ import {
 } from "../../config/courses.js";
 import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
 import { DataService, createOfficialTournament } from "../../services/data-service.js";
-import { suggestNextSequentialPin } from "../../services/excel/schema.js";
+import { suggestNextSequentialPin } from "../../utils/sequential-pin.js";
 import {
   getAdminUI,
   setElVal,
