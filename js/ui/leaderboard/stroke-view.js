@@ -224,7 +224,7 @@ export const strokeViewMixin = {
     const { settings } = app.state.tournament;
     const ev = app.state.evaluation;
     const isPeoria = isPeoriaFormat(settings.formatType);
-    const isAdminViewer = Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
+    const isAdminViewer = !app?.state?.tvMode && Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
     const canRevealPeoria = !isPeoria || isPeoriaPublicRevealed(settings) || isAdminViewer;
     const peoriaHiddenForViewer = isPeoria && !canRevealPeoria;
     const peoriaFormatName =
@@ -243,7 +243,7 @@ export const strokeViewMixin = {
     const hasWideMultiLogos = tournamentLogoUrls.length === 2 || tournamentLogoUrls.length === 3;
     const clubMap = buildClubLogoMap(settings.clubs);
     const teamEval = ev.teamCompetition;
-    const hasTeamComp = Boolean(teamEval && teamEval.enabled);
+    const hasTeamComp = Boolean(teamEval && teamEval.enabled && !peoriaHiddenForViewer);
     if (!hasTeamComp && app.state.strokeCompetitionTab === "team") {
       app.state.strokeCompetitionTab = "individual";
     }
@@ -819,9 +819,18 @@ export const strokeViewMixin = {
     if (ev.totalGolfers === 0 && (ev.excludedGolfersCount || 0) === 0) {
       setShellMode(bodyEl, "");
       patchHtmlIfChanged(bodyEl, "");
+      bodyEl.classList.add("hidden");
       emptyEl.classList.remove("hidden");
+      setElText(
+        "stroke-empty-desc",
+        isAdminViewer
+          ? "Vào trang Admin để tải File Excel Mẫu (.xlsx), nạp danh sách các Flight hoặc bấm chạy thử điểm giả lập!"
+          : "Danh sách Golfer và các nhóm đấu đang được Ban Tổ Chức cập nhật."
+      );
+      toggleElHidden("stroke-empty-admin-btn", !isAdminViewer);
       return;
     }
+    bodyEl.classList.remove("hidden");
     emptyEl.classList.add("hidden");
 
     const searchQ = String(app.state.strokeSearchQuery || "").trim().toLowerCase();
@@ -894,7 +903,7 @@ export const strokeViewMixin = {
               <h3 data-slot-key="peoria-hidden-title" class="text-base sm:text-lg font-extrabold text-slate-900 tv-section-title"></h3>
               <p data-slot-key="peoria-hidden-msg" class="text-xs sm:text-sm font-semibold text-slate-600 tv-subtext leading-relaxed"></p>
             </div>
-            <div class="pt-1 flex flex-wrap items-center justify-center gap-2">
+            <div class="tv-hide pt-1 flex flex-wrap items-center justify-center gap-2">
               <button type="button" onclick="App.setStrokeDisplayMode('flights')" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs sm:text-sm font-extrabold shadow-sm transition">
                 <span>⛳ Xem Danh sách Flight &amp; Tee-off</span>
               </button>

@@ -232,9 +232,15 @@ export const App = {
           return;
         }
         if (e.key === "Tab") {
-          const focusables = ["confirm-dialog-ok", "confirm-dialog-cancel", "confirm-dialog-close"]
+          const focusables = [
+            "confirm-dialog-input",
+            "confirm-dialog-textarea",
+            "confirm-dialog-ok",
+            "confirm-dialog-cancel",
+            "confirm-dialog-close"
+          ]
             .map((id) => document.getElementById(id))
-            .filter((el) => el && !el.classList.contains("hidden") && !el.disabled);
+            .filter((el) => el && !el.classList.contains("hidden") && !el.disabled && !el.closest?.(".hidden"));
           if (focusables.length > 0) {
             e.preventDefault();
             const curIdx = focusables.indexOf(document.activeElement);
@@ -246,7 +252,9 @@ export const App = {
           return;
         }
         if (e.key === "Enter") {
+          if (e.isComposing || e.keyCode === 229) return;
           const activeId = document.activeElement?.id;
+          if (activeId === "confirm-dialog-textarea") return;
           e.preventDefault();
           if (activeId === "confirm-dialog-cancel" || activeId === "confirm-dialog-close") {
             this.resolveConfirmDialog(false);

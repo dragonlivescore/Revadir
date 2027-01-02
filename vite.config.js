@@ -163,6 +163,9 @@ export default defineConfig(({ mode }) => ({
           ) {
             return "caddie";
           }
+          if (normalized.includes("/js/app/dialog-helpers.js")) {
+            return "dialog-helpers";
+          }
           if (normalized.includes("/js/app/tv-mode.js")) {
             return "tv-mode";
           }

@@ -19,6 +19,7 @@ import {
   setElText,
   toggleElHidden
 } from "../helpers.js";
+import { confirmAction, alertAction } from "../dialog-helpers.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("admin-match-roster");
@@ -353,14 +354,28 @@ export const adminMatchRosterMixin = {
       log.logError(err, { details: { action: "saveAdminMatch" } });
       const msg = err?.message || "Lỗi lưu trận đấu hoặc đồng bộ bảng mã PIN!";
       this.showToast(`⚠️ ${msg}`);
-      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") {
+        await alertAction(this, {
+          title: "Cảnh báo đồng bộ mã PIN",
+          message: msg
+        });
+      }
     }
   },
 
   async deleteAdminMatch(matchId) {
     const target = this.state.tournament?.matches?.find((m) => m.id === matchId);
     if (!target) return;
-    if (!window.confirm(`Xóa trận #${String(target.matchNumber).padStart(2, "0")}?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Xóa trận đấu",
+        message: `Xóa trận #${String(target.matchNumber).padStart(2, "0")}?`,
+        confirmText: "Xóa trận",
+        tone: "rose",
+        icon: "🗑"
+      }))
+    )
+      return;
     this.captureSnapshot(`Tự lưu trước khi xóa #${String(target.matchNumber).padStart(2, "0")}`, true);
     await DataService.deleteMatch(matchId);
     this.showToast("Đã xóa trận đấu!");
@@ -395,13 +410,31 @@ export const adminMatchRosterMixin = {
   async toggleDay2Public() {
     if (!this.state.tournament) return;
     const cur = Boolean(this.state.tournament.settings.showDay2Public);
-    if (!window.confirm(cur ? "Ẩn lại lịch đấu Ngày 2?" : "Công khai Ngày 2 lên Bảng Tổng Sắp?")) return;
+    if (
+      !(await confirmAction(this, {
+        title: cur ? "Ẩn lịch đấu Ngày 2" : "Công khai Ngày 2",
+        message: cur ? "Ẩn lại lịch đấu Ngày 2?" : "Công khai Ngày 2 lên Bảng Tổng Sắp?",
+        confirmText: cur ? "Ẩn Ngày 2" : "Công khai",
+        tone: "amber",
+        icon: cur ? "🔒" : "🌐"
+      }))
+    )
+      return;
     await DataService.updateSettings({ showDay2Public: !cur });
     this.showToast(!cur ? "Đã công khai Ngày 2!" : "Đã ẩn Ngày 2!");
   },
 
   async syncOfficialDay2Only() {
-    if (!window.confirm("Cập nhật 13 cặp đấu Ngày 2 chuẩn ICT (giữ 100% điểm Ngày 1 & PIN)?")) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Đồng bộ cặp đấu Ngày 2",
+        message: "Cập nhật 13 cặp đấu Ngày 2 chuẩn ICT (giữ 100% điểm Ngày 1 & PIN)?",
+        confirmText: "Cập nhật",
+        tone: "amber",
+        icon: "🔄"
+      }))
+    )
+      return;
     this.captureSnapshot("Tự lưu trước khi cập nhật 13 cặp Ngày 2", true);
     const day2Fresh = createOfficialTournament().matches.filter((m) => m.day === 2);
     const count = await DataService.syncOfficialDay2Roster(day2Fresh);

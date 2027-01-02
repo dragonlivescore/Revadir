@@ -73,7 +73,7 @@ export const caddieStrokeEntryMixin = {
           <div class="mt-1.5 pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
             <label class="inline-flex items-center gap-1 text-slate-200 font-bold">
               <span>⛳ ${escapeHtml(course.name)} • 🚩 XP:</span>
-              <select ${lockState.isLocked ? "disabled" : ""} onchange="App.changeCaddieStartHole(this.value)" class="px-1.5 py-0.5 rounded-md bg-white text-slate-900 border border-amber-300 text-[11px] font-black outline-none disabled:opacity-50">
+              <select ${lockState.isLocked ? "disabled" : ""} onchange="App.changeCaddieStartHole(this.value)" class="px-1.5 py-0.5 rounded-md bg-white text-slate-900 border border-amber-300 text-base sm:text-[11px] font-black outline-none disabled:opacity-50">
                 ${startHoleOptions}
               </select>
             </label>

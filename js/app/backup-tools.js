@@ -17,6 +17,7 @@ import {
   createOfficialTournament
 } from "../services/data-service.js";
 import { getAdminUI, loadAdminUI, loadOfficialExportService, toggleElHidden } from "./helpers.js";
+import { confirmAction, promptAction } from "./dialog-helpers.js";
 import { ERROR_CODES } from "../utils/errors.js";
 import { appScheduler } from "../services/lifecycle-scheduler.js";
 import { createLogger } from "../utils/logger.js";
@@ -323,32 +324,63 @@ export const backupToolsMixin = {
   async copyHtmlResultForExcel() {
     if (!this.state.tournament) return false;
     try {
-      const exportSvc = await loadOfficialExportService();
-      const options = exportSvc.resolveHtmlReportOptions(
-        this.state.tournament,
-        this.state.evaluation,
-        this.state.htmlExportOptions || {}
-      );
-      const built = exportSvc.buildHtmlResultReport(this.state.tournament, this.state.evaluation, {
-        ...options,
-        slug: this.state.currentSlug || this.state.slug || DataService.tournamentSlug || ""
+      const slug = this.state.currentSlug || this.state.slug || DataService.tournamentSlug || "";
+      const buildPromise = loadOfficialExportService().then((exportSvc) => {
+        const options = exportSvc.resolveHtmlReportOptions(
+          this.state.tournament,
+          this.state.evaluation,
+          this.state.htmlExportOptions || {}
+        );
+        return exportSvc.buildHtmlResultReport(this.state.tournament, this.state.evaluation, {
+          ...options,
+          slug
+        });
       });
+
       if (
         typeof navigator !== "undefined" &&
         navigator.clipboard &&
         typeof navigator.clipboard.write === "function" &&
         typeof ClipboardItem !== "undefined"
       ) {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([built.fragment], { type: "text/html" }),
-            "text/plain": new Blob([built.tsv], { type: "text/plain" })
-          })
-        ]);
-        this.showToast("✅ Đã copy bảng kết quả (có màu) — bấm Ctrl+V để dán thẳng vào Excel!");
-        return true;
+        let buildErr = null;
+        const guardedBuild = buildPromise.catch((e) => {
+          buildErr = e;
+          throw e;
+        });
+        guardedBuild.catch(() => {});
+        const htmlBlobPromise = guardedBuild.then((b) => new Blob([b.fragment], { type: "text/html" }));
+        const textBlobPromise = guardedBuild.then((b) => new Blob([b.tsv], { type: "text/plain" }));
+        htmlBlobPromise.catch(() => {});
+        textBlobPromise.catch(() => {});
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": htmlBlobPromise,
+              "text/plain": textBlobPromise
+            })
+          ]);
+          this.showToast("✅ Đã copy bảng kết quả (có màu) — bấm Ctrl+V để dán thẳng vào Excel!");
+          return true;
+        } catch (_) {
+          if (buildErr) throw buildErr;
+          try {
+            const builtNow = await guardedBuild;
+            await navigator.clipboard.write([
+              new ClipboardItem({
+                "text/html": new Blob([builtNow.fragment], { type: "text/html" }),
+                "text/plain": new Blob([builtNow.tsv], { type: "text/plain" })
+              })
+            ]);
+            this.showToast("✅ Đã copy bảng kết quả (có màu) — bấm Ctrl+V để dán thẳng vào Excel!");
+            return true;
+          } catch (__) {
+            if (buildErr) throw buildErr;
+          }
+        }
       }
 
+      const built = await buildPromise;
       const stageEl = typeof document !== "undefined" ? document.getElementById("html-export-preview-stage") : null;
       if (stageEl && typeof window !== "undefined" && typeof window.getSelection === "function" && typeof document.createRange === "function") {
         const range = document.createRange();
@@ -974,10 +1006,14 @@ export const backupToolsMixin = {
     const needsReason = prevStatus === "OFFICIAL" || prevStatus === "ARCHIVED";
     let reason = "";
     if (needsReason) {
-      const typed = window.prompt(
-        `Giải đấu đang ở trạng thái ${prevStatus}.\nNhập lý do chuyển sang ${cleanNext} (bắt buộc cho Audit Log):`,
-        ""
-      );
+      const typed = await promptAction(this, {
+        title: `Chuyển trạng thái sang ${cleanNext}`,
+        message: `Giải đấu đang ở trạng thái ${prevStatus}.\nNhập lý do chuyển sang ${cleanNext} (bắt buộc cho Audit Log):`,
+        placeholder: "Nhập lý do tối thiểu 2 ký tự...",
+        confirmText: "Xác nhận",
+        tone: "amber",
+        icon: "📝"
+      });
       if (typed === null) return;
       reason = String(typed).trim();
       if (reason.length < 2) {
@@ -991,7 +1027,16 @@ export const backupToolsMixin = {
           : cleanNext === "ARCHIVED"
             ? "📦 Đóng giải đấu & chuyển sang CHỈ ĐỌC (ARCHIVED)?"
             : `Chuyển trạng thái kết quả từ ${prevStatus} → ${cleanNext}?`;
-      if (!window.confirm(confirmMsg)) return;
+      if (
+        !(await confirmAction(this, {
+          title: `Chuyển sang ${cleanNext}`,
+          message: confirmMsg,
+          confirmText: cleanNext === "OFFICIAL" ? "Chốt OFFICIAL" : cleanNext === "ARCHIVED" ? "Đóng giải" : "Chuyển trạng thái",
+          tone: cleanNext === "ARCHIVED" ? "rose" : "amber",
+          icon: cleanNext === "OFFICIAL" ? "🏆" : cleanNext === "ARCHIVED" ? "📦" : "🔄"
+        }))
+      )
+        return;
     }
 
     try {
@@ -1143,7 +1188,16 @@ export const backupToolsMixin = {
       targetEngine === "pocketbase"
         ? "PocketBase (VPS)"
         : "Firebase Realtime DB (RTDB)";
-    if (!window.confirm(`Chuyển TOÀN HỆ THỐNG sang ${targetName}? (Tự đồng bộ, kiểm chứng checksum 100% điểm số rồi mới chuyển)`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Chuyển hệ quản trị dữ liệu",
+        message: `Chuyển TOÀN HỆ THỐNG sang ${targetName}? (Tự đồng bộ, kiểm chứng checksum 100% điểm số rồi mới chuyển)`,
+        confirmText: "Chuyển DB",
+        tone: "amber",
+        icon: "🔄"
+      }))
+    )
+      return;
     this.state.lastEngineErrorDetail = "";
     this.captureSnapshot(`Tự lưu trước khi chuyển DB sang ${targetEngine.toUpperCase()}`, true);
     try {
@@ -1430,7 +1484,16 @@ export const backupToolsMixin = {
     if (!this.state.tournament) return;
     const prevTarget = DataService.lastSwitchRecord?.fromEngine || (DataService.engine === "rtdb" ? "pocketbase" : "rtdb");
     const targetName = prevTarget === "pocketbase" ? "PocketBase (VPS)" : "Firebase Realtime DB";
-    if (!window.confirm(`↩️ Hoàn tác (Rollback) toàn hệ thống về ${targetName} và giữ 100% điểm mới nhất?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Hoàn tác chuyển DB",
+        message: `↩️ Hoàn tác (Rollback) toàn hệ thống về ${targetName} và giữ 100% điểm mới nhất?`,
+        confirmText: "Hoàn tác",
+        tone: "amber",
+        icon: "↩️"
+      }))
+    )
+      return;
     this.state.lastEngineErrorDetail = "";
     this.captureSnapshot(`Tự lưu trước khi rollback DB về ${prevTarget.toUpperCase()}`, true);
     try {
@@ -1470,9 +1533,19 @@ export const backupToolsMixin = {
   async upgradeCurrentTournamentToV2() {
     if (!this.state.tournament) return;
     if (
-      !window.confirm(
-        "🛡️ Nâng cấp giải đấu này sang chuẩn Sharded v2?\n\n• Tự động sao lưu trước khi nâng cấp.\n• Tách riêng từng Flight/Trận thành document độc lập (chống nghẽn 36 Caddie).\n• Cất toàn bộ mã PIN vào kho bí mật riêng cho Admin.\n• Giữ nguyên 100% điểm số hiện tại!"
-      )
+      !(await confirmAction(this, {
+        title: "Nâng cấp lên Sharded v2",
+        message: "Nâng cấp giải đấu này sang chuẩn Sharded v2?",
+        details: [
+          "Tự động sao lưu trước khi nâng cấp.",
+          "Tách riêng từng Flight/Trận thành document độc lập (chống nghẽn 36 Caddie).",
+          "Cất toàn bộ mã PIN vào kho bí mật riêng cho Admin.",
+          "Giữ nguyên 100% điểm số hiện tại."
+        ],
+        confirmText: "Nâng cấp v2",
+        tone: "emerald",
+        icon: "🛡️"
+      }))
     ) {
       return;
     }
@@ -1665,7 +1738,17 @@ export const backupToolsMixin = {
       await navigator.clipboard.writeText(rules);
       this.showToast("📋 Đã copy Rules Realtime Database chuẩn bảo mật (kèm auto-lock giờ máy chủ)!");
     } catch (e) {
-      window.prompt("Copy Rules:", rules);
+      await promptAction(this, {
+        title: "Copy Rules Realtime Database",
+        message: "Nhấn giữ hoặc Ctrl+C để sao chép nội dung Rules:",
+        defaultValue: rules,
+        readOnly: true,
+        selectAll: true,
+        multiline: true,
+        cancelText: null,
+        confirmText: "Đóng",
+        icon: "📋"
+      });
     }
   },
 
@@ -1830,7 +1913,13 @@ export const backupToolsMixin = {
       return;
     }
     const defaultName = `Lưu Server lúc ${this.formatTimestampVN(Date.now())}`;
-    const label = window.prompt("Đặt tên bản lưu trên Server:", defaultName);
+    const label = await promptAction(this, {
+      title: "Lưu bản sao lưu Server",
+      message: "Đặt tên bản lưu trên Server:",
+      defaultValue: defaultName,
+      confirmText: "Lưu Server",
+      icon: "☁️"
+    });
     if (label === null) return;
     try {
       const created = await DataService.saveServerBackup(this.state.tournament, label.trim() || defaultName, false);
@@ -1864,7 +1953,16 @@ export const backupToolsMixin = {
   async restoreFromServerBackup(backupId) {
     const item = (this.state.serverBackups || []).find((b) => b.id === backupId);
     if (!item || !item.tournament) return;
-    if (!window.confirm(`Khôi phục giải đấu từ bản lưu Server:\n"${item.label}"?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Khôi phục từ Server",
+        message: `Khôi phục giải đấu từ bản lưu Server:\n"${item.label}"?`,
+        confirmText: "Khôi phục",
+        tone: "amber",
+        icon: "☁️"
+      }))
+    )
+      return;
     this.captureSnapshot(`Tự lưu trước khi khôi phục bản Server "${item.label}"`, true);
     const mergedWithLogos =
       typeof DataService.mergePreservedLogos === "function"
@@ -1889,10 +1987,16 @@ export const backupToolsMixin = {
     this._downloadBackupJson(hydrated, item.label || "Server Backup");
   },
 
-  saveManualSnapshot() {
+  async saveManualSnapshot() {
     if (!this.state.tournament) return;
     const defaultName = `Mốc lưu lúc ${this.formatTimestampVN(Date.now())}`;
-    const label = window.prompt("Đặt tên mốc sao lưu trên trình duyệt:", defaultName);
+    const label = await promptAction(this, {
+      title: "Lưu mốc khôi phục",
+      message: "Đặt tên mốc sao lưu trên trình duyệt:",
+      defaultValue: defaultName,
+      confirmText: "Lưu mốc",
+      icon: "📌"
+    });
     if (label === null) return;
     this.captureSnapshot(label.trim() || defaultName, false);
     this.showToast("📌 Đã lưu mốc khôi phục trên máy này!");
@@ -2021,7 +2125,16 @@ export const backupToolsMixin = {
     }
     const pending = this.state.pendingBackupRestore;
     if (!pending || !pending.valid) return;
-    if (!window.confirm(mode === "scores" ? "Chỉ khôi phục ĐIỂM CÁC HỐ từ file backup?" : "Khôi phục TOÀN BỘ giải đấu từ file backup?")) return;
+    if (
+      !(await confirmAction(this, {
+        title: mode === "scores" ? "Khôi phục điểm các hố" : "Khôi phục toàn bộ giải đấu",
+        message: mode === "scores" ? "Chỉ khôi phục ĐIỂM CÁC HỐ từ file backup?" : "Khôi phục TOÀN BỘ giải đấu từ file backup?",
+        confirmText: "Khôi phục",
+        tone: "amber",
+        icon: "♻️"
+      }))
+    )
+      return;
 
     try {
       this.captureSnapshot(`Tự lưu trước khi nạp backup ${pending.fileName}`, true);
@@ -2050,7 +2163,16 @@ export const backupToolsMixin = {
     }
     const snap = this.loadLocalSnapshots().find((s) => s.id === snapshotId);
     if (!snap) return;
-    if (!window.confirm(`Khôi phục về mốc "${snap.label}"?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Khôi phục mốc sao lưu",
+        message: `Khôi phục về mốc "${snap.label}"?`,
+        confirmText: "Khôi phục",
+        tone: "amber",
+        icon: "📌"
+      }))
+    )
+      return;
     try {
       this.captureSnapshot(`Tự lưu trước khi quay lui về "${snap.label}"`, true);
       const hydrated =
@@ -2114,14 +2236,33 @@ export const backupToolsMixin = {
       await navigator.clipboard.writeText(text);
       this.showToast("📋 Đã copy bảng Mã PIN Caddie! Sẵn sàng gửi Zalo.");
     } catch (e) {
-      window.prompt("Copy bảng Mã PIN:", text);
+      await promptAction(this, {
+        title: "Copy bảng Mã PIN Caddie",
+        message: "Nhấn giữ hoặc Ctrl+C để sao chép bảng Mã PIN:",
+        defaultValue: text,
+        readOnly: true,
+        selectAll: true,
+        multiline: true,
+        cancelText: null,
+        confirmText: "Đóng",
+        icon: "📋"
+      });
     }
   },
 
   async loadSimulatedScores() {
     if (!this.state.tournament) return;
     const isStroke = isStrokePlayFormat(this.state.tournament.settings.formatType);
-    if (!window.confirm("Điền dữ liệu điểm giả lập để kiểm tra Live Leaderboard, Giải thưởng & TV Mode? (Tự động sao lưu trước khi điền)")) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Nạp điểm giả lập",
+        message: "Điền dữ liệu điểm giả lập để kiểm tra Live Leaderboard, Giải thưởng & TV Mode? (Tự động sao lưu trước khi điền)",
+        confirmText: "Điền điểm giả lập",
+        tone: "amber",
+        icon: "🧪"
+      }))
+    )
+      return;
 
     this.captureSnapshot("Tự lưu trước khi chạy điểm giả lập", true);
 
@@ -2212,9 +2353,25 @@ export const backupToolsMixin = {
   async resetScoresOnly() {
     if (!this.state.tournament) return;
     const scored = DataService.countScoredEntries(this.state.tournament);
-    if (!window.confirm(`⚠️ Xóa toàn bộ điểm các hố về 0 (giữ nguyên Golfer/Cặp đấu & PIN)?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Reset toàn bộ điểm về 0",
+        message: "⚠️ Xóa toàn bộ điểm các hố về 0 (giữ nguyên Golfer/Cặp đấu & PIN)?",
+        confirmText: "Tiếp tục",
+        tone: "rose",
+        icon: "⚠️"
+      }))
+    )
+      return;
     if (scored > 0) {
-      const typed = window.prompt(`Đang có ${scored} lượt điểm! Gõ đúng chữ XOA để xác nhận reset về 0:`, "");
+      const typed = await promptAction(this, {
+        title: "Xác nhận reset điểm",
+        message: `Đang có ${scored} lượt điểm! Gõ đúng chữ XOA để xác nhận reset về 0:`,
+        placeholder: "XOA",
+        confirmText: "Reset về 0",
+        tone: "rose",
+        icon: "⚠️"
+      });
       if (String(typed || "").trim().toUpperCase() !== "XOA") {
         this.showToast("Đã hủy thao tác Reset!");
         return;
@@ -2227,9 +2384,25 @@ export const backupToolsMixin = {
 
   async restoreOfficialTournament() {
     const scored = DataService.countScoredEntries(this.state.tournament);
-    if (!window.confirm("Khôi phục dữ liệu mẫu giải Đối kháng ICT Team Cup 2026 (điểm về 0)?")) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Khôi phục dữ liệu mẫu ICT 2026",
+        message: "Khôi phục dữ liệu mẫu giải Đối kháng ICT Team Cup 2026 (điểm về 0)?",
+        confirmText: "Tiếp tục",
+        tone: "amber",
+        icon: "🔄"
+      }))
+    )
+      return;
     if (scored > 0) {
-      const typed = window.prompt(`Đang có ${scored} lượt điểm! Gõ XOA để xác nhận:`, "");
+      const typed = await promptAction(this, {
+        title: "Xác nhận ghi đè dữ liệu",
+        message: `Đang có ${scored} lượt điểm! Gõ XOA để xác nhận:`,
+        placeholder: "XOA",
+        confirmText: "Xác nhận ghi đè",
+        tone: "rose",
+        icon: "⚠️"
+      });
       if (String(typed || "").trim().toUpperCase() !== "XOA") return;
     }
     this.captureSnapshot("Tự lưu trước khi khôi phục giải mẫu ICT 2026", true);

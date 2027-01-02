@@ -499,18 +499,31 @@ export const modalsUtilsMixin = {
     confirmText = "Xác nhận",
     cancelText = "Hủy",
     tone = "emerald",
-    icon = ""
+    icon = "",
+    inputConfig = null
   } = {}) {
+    const isPrompt = Boolean(inputConfig);
     const modal = document.getElementById("modal-app-confirm");
     if (!modal) {
       const fullText = [message, ...(Array.isArray(details) ? details : [])].filter(Boolean).join("\n");
-      return Promise.resolve(typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(fullText) : true);
+      if (isPrompt) {
+        return Promise.resolve(
+          typeof window !== "undefined" && typeof window.prompt === "function"
+            ? window.prompt(fullText, inputConfig.defaultValue ?? "")
+            : null
+        );
+      }
+      return Promise.resolve(
+        typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(fullText) : true
+      );
     }
 
     if (typeof this._confirmDialogResolver === "function") {
       const prevResolve = this._confirmDialogResolver;
+      const prevMode = this._confirmDialogMode;
       this._confirmDialogResolver = null;
-      prevResolve(false);
+      this._confirmDialogMode = "confirm";
+      prevResolve(prevMode === "prompt" ? null : false);
     }
 
     const headerEl = document.getElementById("confirm-dialog-header");
@@ -518,6 +531,9 @@ export const modalsUtilsMixin = {
     const titleEl = document.getElementById("confirm-dialog-title");
     const msgEl = document.getElementById("confirm-dialog-message");
     const detailsEl = document.getElementById("confirm-dialog-details");
+    const inputWrap = document.getElementById("confirm-dialog-input-wrap");
+    const inputEl = document.getElementById("confirm-dialog-input");
+    const textareaEl = document.getElementById("confirm-dialog-textarea");
     const cancelBtn = document.getElementById("confirm-dialog-cancel");
     const okBtn = document.getElementById("confirm-dialog-ok");
 
@@ -556,6 +572,32 @@ export const modalsUtilsMixin = {
       }
     }
 
+    const useMulti = Boolean(isPrompt && inputConfig.multiline && textareaEl);
+    const activeField = useMulti ? textareaEl : inputEl;
+    this._confirmDialogMode = isPrompt ? "prompt" : "confirm";
+    this._confirmDialogMultiline = useMulti;
+    if (inputWrap && activeField) {
+      if (isPrompt) {
+        activeField.value = inputConfig.defaultValue != null ? String(inputConfig.defaultValue) : "";
+        activeField.placeholder = String(inputConfig.placeholder || "");
+        activeField.readOnly = Boolean(inputConfig.readOnly);
+        inputEl?.classList.toggle("hidden", useMulti);
+        textareaEl?.classList.toggle("hidden", !useMulti);
+        inputWrap.classList.remove("hidden");
+      } else {
+        if (inputEl) {
+          inputEl.value = "";
+          inputEl.readOnly = false;
+        }
+        if (textareaEl) {
+          textareaEl.value = "";
+          textareaEl.readOnly = false;
+          textareaEl.classList.add("hidden");
+        }
+        inputWrap.classList.add("hidden");
+      }
+    }
+
     if (cancelBtn) {
       cancelBtn.textContent = String(cancelText || "Hủy");
       cancelBtn.classList.toggle("hidden", cancelText === null);
@@ -571,7 +613,14 @@ export const modalsUtilsMixin = {
     setTimeout(() => {
       if (!this.state.confirmDialogOpen) return;
       try {
-        okBtn?.focus();
+        if (isPrompt && activeField) {
+          activeField.focus();
+          if (inputConfig.selectAll || inputConfig.readOnly || inputConfig.defaultValue) {
+            activeField.select?.();
+          }
+        } else {
+          okBtn?.focus();
+        }
       } catch (_) {}
     }, 30);
 
@@ -580,16 +629,55 @@ export const modalsUtilsMixin = {
     });
   },
 
+  showPromptDialog(opts = {}) {
+    const { defaultValue = "", placeholder = "", readOnly = false, selectAll = false, multiline = false, ...rest } = opts;
+    return this.showConfirmDialog({
+      title: "Nhập thông tin",
+      icon: "✏️",
+      ...rest,
+      inputConfig: { defaultValue, placeholder, readOnly, selectAll, multiline }
+    });
+  },
+
+  showAlertDialog(opts = {}) {
+    return this.showConfirmDialog({
+      title: "Cảnh báo",
+      confirmText: "Đã hiểu",
+      tone: "amber",
+      icon: "⚠️",
+      ...opts,
+      cancelText: null
+    });
+  },
+
   resolveConfirmDialog(accepted) {
     const modal = document.getElementById("modal-app-confirm");
     if (modal) modal.classList.add("hidden");
+    const isPrompt = this._confirmDialogMode === "prompt";
+    const fieldId = this._confirmDialogMultiline ? "confirm-dialog-textarea" : "confirm-dialog-input";
+    const inputWrap = typeof document !== "undefined" ? document.getElementById("confirm-dialog-input-wrap") : null;
+    const inputEl = typeof document !== "undefined" ? document.getElementById("confirm-dialog-input") : null;
+    const textareaEl = typeof document !== "undefined" ? document.getElementById("confirm-dialog-textarea") : null;
+    const activeField = fieldId === "confirm-dialog-textarea" ? textareaEl : inputEl;
+    const inputVal = activeField ? String(activeField.value) : "";
+    if (inputWrap) inputWrap.classList.add("hidden");
+    [inputEl, textareaEl].forEach((el) => {
+      if (el) {
+        el.value = "";
+        el.readOnly = false;
+      }
+    });
+    textareaEl?.classList.add("hidden");
+    inputEl?.classList.remove("hidden");
+    this._confirmDialogMode = "confirm";
+    this._confirmDialogMultiline = false;
     this.state.confirmDialogOpen = false;
     const prevFocus = this._confirmDialogPrevFocus;
     this._confirmDialogPrevFocus = null;
     const resolver = this._confirmDialogResolver;
     this._confirmDialogResolver = null;
     if (typeof resolver === "function") {
-      resolver(Boolean(accepted));
+      resolver(isPrompt ? (accepted ? inputVal : null) : Boolean(accepted));
     }
     if (prevFocus && typeof prevFocus.focus === "function" && prevFocus.isConnected !== false) {
       setTimeout(() => {

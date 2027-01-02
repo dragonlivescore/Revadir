@@ -747,7 +747,7 @@ export const caddieStrokeKeypadMixin = {
               <label class="inline-flex items-center gap-1 shrink-0">
                 <span class="text-emerald-900 font-bold">Đổi:</span>
                 <select data-change-action="change-start-hole"
-                  class="px-2 py-1 rounded-lg bg-white text-slate-950 border border-emerald-400 text-xs font-black outline-none">
+                  class="px-2 py-1 rounded-lg bg-white text-slate-950 border border-emerald-400 text-base sm:text-xs font-black outline-none">
                   ${startHoleOptions}
                 </select>
               </label>

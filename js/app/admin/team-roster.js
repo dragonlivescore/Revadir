@@ -9,6 +9,7 @@ import {
 } from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
 import { getAdminUI } from "../helpers.js";
+import { confirmAction } from "../dialog-helpers.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("admin-team-roster");
@@ -88,9 +89,17 @@ export const adminTeamRosterActionsMixin = {
       return;
     }
 
-    const ok = window.confirm(
-      `🔄 Chuyển toàn bộ Golfer đang mang tên CLB cũ:\n"${fromClean}"\n→ sang CLB mới:\n"${toClean}"?\n\n• Giữ nguyên 100% điểm số, HDC và đội hình 12 VĐV.\n• Tự động dọn tên CLB cũ khỏi danh sách Giải Đồng Đội.`
-    );
+    const ok = await confirmAction(this, {
+      title: "Chuyển đổi tên CLB",
+      message: `Chuyển toàn bộ Golfer đang mang tên CLB cũ:\n"${fromClean}"\n→ sang CLB mới:\n"${toClean}"?`,
+      details: [
+        "Giữ nguyên 100% điểm số, HDC và đội hình 12 VĐV.",
+        "Tự động dọn tên CLB cũ khỏi danh sách Giải Đồng Đội."
+      ],
+      confirmText: "Chuyển đổi",
+      tone: "amber",
+      icon: "🔄"
+    });
     if (!ok) return;
 
     try {

@@ -7,6 +7,7 @@
 import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
 import { getAdminUI, loadAdminUI, loadExcelService } from "../helpers.js";
+import { confirmAction, alertAction } from "../dialog-helpers.js";
 import { ERROR_CODES } from "../../utils/errors.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -275,7 +276,12 @@ export const adminExcelPinsMixin = {
       log.logError(err, { details: { action: "applyPendingExcelImport", importKind: pending.importKind } });
       const msg = err?.message || "Lỗi nạp Excel hoặc đồng bộ bảng mã PIN lên máy chủ!";
       this.showToast(`⚠️ ${msg}`);
-      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") {
+        await alertAction(this, {
+          title: "Cảnh báo đồng bộ mã PIN",
+          message: msg
+        });
+      }
     }
   },
 
@@ -437,7 +443,16 @@ export const adminExcelPinsMixin = {
       this.showToast("Chưa có Flight / Trận đấu nào để tạo mã PIN!");
       return;
     }
-    if (!window.confirm(`Tạo mới ngẫu nhiên mã PIN 4 chữ số cho toàn bộ ${items.length} ${isStroke ? "Flight" : "trận đấu"}?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Tạo lại toàn bộ mã PIN",
+        message: `Tạo mới ngẫu nhiên mã PIN 4 chữ số cho toàn bộ ${items.length} ${isStroke ? "Flight" : "trận đấu"}?`,
+        confirmText: "Tạo PIN mới",
+        tone: "amber",
+        icon: "🎲"
+      }))
+    )
+      return;
 
     const adminPin = String(this.state.tournament.settings.adminPin || "8386").toUpperCase();
     const used = new Set([adminPin, "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999", "1234"]);
@@ -458,7 +473,12 @@ export const adminExcelPinsMixin = {
       log.logError(err, { details: { action: "randomizeAllPins", count: pairs.length } });
       const msg = err?.message || "Lỗi đồng bộ mã PIN mới lên máy chủ!";
       this.showToast(`⚠️ ${msg}`);
-      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") {
+        await alertAction(this, {
+          title: "Cảnh báo đồng bộ mã PIN",
+          message: msg
+        });
+      }
     }
   }
 };

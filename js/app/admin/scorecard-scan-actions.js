@@ -186,7 +186,16 @@ async function loadImageSource(fileOrBlob) {
       try {
         URL.revokeObjectURL(tempUrl);
       } catch (_) {}
-      reject(new Error("Không mở được tệp ảnh đã chọn."));
+      const isHeic =
+        /\.(heic|heif)$/i.test(String(fileOrBlob?.name || "")) ||
+        /image\/hei[cf]/i.test(String(fileOrBlob?.type || ""));
+      reject(
+        new Error(
+          isHeic
+            ? "Trình duyệt máy tính này không giải mã được ảnh iPhone (.HEIC/.HEIF). Vui lòng mở quét trên iPhone/Safari hoặc đổi ảnh sang JPG/PNG!"
+            : "Không mở được tệp ảnh đã chọn."
+        )
+      );
     };
     img.src = tempUrl;
   });
@@ -657,6 +666,7 @@ export const adminScorecardScanActionsMixin = {
     const st = ensureScanState(this);
     let addedCount = 0;
     let failedCount = 0;
+    let firstErrorMsg = "";
 
     for (const file of files) {
       try {
@@ -684,17 +694,30 @@ export const adminScorecardScanActionsMixin = {
         addedCount++;
       } catch (err) {
         failedCount++;
+        const msg = String(err?.message || "").trim();
+        if (msg && (!firstErrorMsg || (/HEIC/i.test(msg) && !/HEIC/i.test(firstErrorMsg)))) {
+          firstErrorMsg = msg;
+        }
         log.logError(err, { details: { action: "scoreScanCompressFile" } });
       }
     }
 
     if (addedCount > 0) {
-      this.showToast(`📷 Đã thêm ${addedCount} ảnh vào hàng đợi quét AI.`);
       renderModalIfOpen(this);
       pumpScanQueue(this);
     }
-    if (failedCount > 0) {
-      this.showToast(`⚠️ Có ${failedCount} ảnh không đọc được, vui lòng thử chọn lại.`);
+    if (addedCount > 0 && failedCount > 0) {
+      const detail = firstErrorMsg ? ` (${firstErrorMsg})` : "";
+      this.showToast(`📷 Đã thêm ${addedCount} ảnh; ${failedCount} ảnh lỗi${detail}`, { durationMs: 5200 });
+    } else if (addedCount > 0) {
+      this.showToast(`📷 Đã thêm ${addedCount} ảnh vào hàng đợi quét AI.`);
+    } else if (failedCount > 0) {
+      const errText = firstErrorMsg
+        ? failedCount === 1
+          ? `⚠️ ${firstErrorMsg}`
+          : `⚠️ Có ${failedCount} ảnh không đọc được (${firstErrorMsg})`
+        : `⚠️ Có ${failedCount} ảnh không đọc được, vui lòng thử chọn lại.`;
+      this.showToast(errText, { durationMs: 5200 });
     }
   },
 

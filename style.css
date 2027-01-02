@@ -335,6 +335,18 @@ body.tv-mode .dragon-corner-credit {
   }
 }
 
+/* Chống iOS Safari / Zalo WKWebView tự động phóng to khi chạm ô nhập/chọn < 16px */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    body:not(.tv-mode)
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]):not([type="button"]):not([type="submit"]),
+    body:not(.tv-mode) select,
+    body:not(.tv-mode) textarea {
+      font-size: max(16px, 1em);
+    }
+  }
+}
+
 /* ==========================================================================
    TV BIG SCREEN BROADCAST MODE (MATCH PLAY & STROKE PLAY)
    ========================================================================== */
@@ -686,7 +698,7 @@ body.tv-mode #leaderboard-strokeplay-section:not(.hidden) {
 }
 
 body.tv-mode #stroke-individual-panel:not(.hidden),
-body.tv-mode #stroke-leaderboard-body,
+body.tv-mode #stroke-leaderboard-body:not(.hidden):not(:empty),
 body.tv-mode #stroke-team-panel:not(.hidden) {
   flex: 1 1 0% !important;
   min-height: 0 !important;

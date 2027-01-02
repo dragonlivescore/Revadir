@@ -162,6 +162,7 @@ export const navigationMixin = {
   },
 
   _resetTournamentSessionState({ clearUrlPin = false } = {}) {
+    if (this.state.confirmDialogOpen) this.resolveConfirmDialog?.(false);
     this.clearCaddieLockTimer?.();
     this._clearPeriodicBackupTimer?.();
     this._stopLeaderboardFreshnessTimer?.();
@@ -251,6 +252,8 @@ export const navigationMixin = {
     if (typeof document !== "undefined") {
       const strokeSearchEl = document.getElementById("stroke-search-input");
       if (strokeSearchEl) strokeSearchEl.value = "";
+      const matchSearchEl = document.getElementById("match-search-input");
+      if (matchSearchEl) matchSearchEl.value = "";
     }
     resetEvaluationCache();
     LeaderboardUI.resetRenderCache?.();
@@ -284,7 +287,7 @@ export const navigationMixin = {
     this._syncPwaManifest(slug, "");
 
     if (!slug) {
-      this.flushAllPendingCaddieDrafts?.();
+      this.flushAllPendingCaddieDrafts?.({ skipInteractivePrompts: true });
       this._resetTournamentSessionState({ clearUrlPin: true });
       DataService.disconnectTournament();
       this.state.currentSlug = "";
@@ -443,11 +446,11 @@ export const navigationMixin = {
     };
 
     if (this._hasPendingOrInflightCaddieDrafts?.()) {
-      return Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000 }))
+      return Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000, skipInteractivePrompts: true }))
         .catch(() => {})
         .then(finalizeOpen);
     }
-    this.flushAllPendingCaddieDrafts?.();
+    this.flushAllPendingCaddieDrafts?.({ skipInteractivePrompts: true });
     finalizeOpen();
     return Promise.resolve();
   },
@@ -482,10 +485,10 @@ export const navigationMixin = {
     }
     const navSeq = (this._navSeq = (this._navSeq || 0) + 1);
     if (this._hasPendingOrInflightCaddieDrafts?.()) {
-      await Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000 })).catch(() => {});
+      await Promise.resolve(this.flushAllPendingCaddieDrafts?.({ timeoutMs: 2000, skipInteractivePrompts: true })).catch(() => {});
       if (this._navSeq !== navSeq) return;
     } else {
-      this.flushAllPendingCaddieDrafts?.();
+      this.flushAllPendingCaddieDrafts?.({ skipInteractivePrompts: true });
     }
     this._resetTournamentSessionState({ clearUrlPin: true });
     DataService.disconnectTournament();
@@ -1173,7 +1176,6 @@ export const navigationMixin = {
   // ==========================================================================
   navigate(viewName) {
     if (this.state.view === "caddie" && viewName !== "caddie") {
-      this.flushAllPendingCaddieDrafts?.();
       this.clearCaddieLockTimer?.();
       getCaddiePocketGuard()?.destroy?.();
       getCaddieUI()?.cleanupStrokeV2Ui?.();
@@ -1743,6 +1745,15 @@ export const navigationMixin = {
 
   onStrokeSearchInput(val) {
     this.state.strokeSearchQuery = String(val || "");
+    if (typeof LeaderboardUI.scheduleRender === "function") {
+      LeaderboardUI.scheduleRender(this, new Set(), { debounceMs: 80, forceFullRender: false });
+    } else {
+      LeaderboardUI.render(this, new Set(), { forceFullRender: false });
+    }
+  },
+
+  onMatchSearchInput(val) {
+    this.state.matchSearchQuery = String(val || "");
     if (typeof LeaderboardUI.scheduleRender === "function") {
       LeaderboardUI.scheduleRender(this, new Set(), { debounceMs: 80, forceFullRender: false });
     } else {

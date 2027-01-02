@@ -175,14 +175,36 @@ export const syncPollingMixin = {
       this.flushPendingPersistence?.();
     });
 
+    const wantsPbSse = () =>
+      this.clientContext.view === "caddie" ||
+      !this._isPublicPocketBaseViewer?.() ||
+      (Boolean(this.clientContext?.tvMode) &&
+        (typeof this._canAttachPocketBaseTvSse !== "function" || this._canAttachPocketBaseTvSse(this._currentData)));
+
     window.addEventListener("pageshow", (evt) => {
       if (!evt?.persisted || this.mode !== "firebase" || !this.tournamentSlug) return;
+      this.flushOfflineQueue?.();
+      this.flushPendingAuditEvents?.().catch(() => {});
+      if (document.hidden) return;
+      if (this.engine === "pocketbase") {
+        if (wantsPbSse() && typeof this._refreshPocketBaseTransport === "function") {
+          this._pbSawOffline = false;
+          this._refreshPocketBaseTransport();
+        } else {
+          this.fetchPocketBaseOnce?.(false);
+          if (this._isEcoPollingActive?.()) this._scheduleNextEcoPoll?.();
+        }
+        return;
+      }
       if (this._shouldUseRtdbWebSocket?.()) {
         this._resumeRtdbSocketFromHidden?.();
       } else if (this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
         this._registerRtdbPresence?.();
         this.fetchCaddieRestOnce?.(false);
         this._scheduleNextCaddieRestPoll?.();
+      } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
+        this.fetchRtdbRestOnce?.(false);
+        this._scheduleNextEcoPoll?.();
       }
     });
 
@@ -194,15 +216,29 @@ export const syncPollingMixin = {
         }
         this.flushOfflineQueue();
         this.flushPendingAuditEvents?.().catch(() => {});
-        if (!document.hidden && this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
+        if (!document.hidden && this.engine === "pocketbase") {
+          if (wantsPbSse()) {
+            const sseActive =
+              this._pbTransportMode === "tv_sse" ||
+              this._pbTransportMode === "caddie_sse" ||
+              this._pbTransportMode === "admin_sse";
+            const sseAge = Date.now() - (Number(this._lastSseHeartbeatAt) || 0);
+            if (this._pbSawOffline || !sseActive || sseAge > 45000) {
+              this._pbSawOffline = false;
+              this._refreshPocketBaseTransport?.();
+            } else {
+              this.fetchPocketBaseOnce?.(false, { skipEdge: true });
+            }
+          } else {
+            this.fetchPocketBaseOnce?.(false);
+            if (this._isEcoPollingActive?.()) this._scheduleNextEcoPoll?.();
+          }
+        } else if (!document.hidden && this.engine === "rtdb" && this._rtdbTransportMode === "caddie_rest") {
           this.fetchCaddieRestOnce?.(false);
           this._scheduleNextCaddieRestPoll?.();
           this._writeRtdbPresenceSelf?.().catch(() => {});
         } else if (!document.hidden && this.clientContext.view !== "caddie") {
-          if (this.engine === "pocketbase") {
-            this.fetchPocketBaseOnce?.(false);
-            if (this._isEcoPollingActive()) this._scheduleNextEcoPoll();
-          } else if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
+          if (this.engine === "rtdb" && this._rtdbTransportMode === "edge_rest") {
             this.fetchRtdbRestOnce(false);
             this._scheduleNextEcoPoll();
           }
@@ -212,6 +248,7 @@ export const syncPollingMixin = {
 
     window.addEventListener("offline", () => {
       if (this.mode === "firebase" && this.tournamentSlug) {
+        if (this.engine === "pocketbase") this._pbSawOffline = true;
         this._emitConnection({ connected: false });
       }
     });

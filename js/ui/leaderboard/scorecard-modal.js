@@ -596,7 +596,7 @@ export const scorecardModalMixin = {
     );
 
     const isPeoria = isPeoriaFormat(settings.formatType);
-    const isAdminViewer = Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
+    const isAdminViewer = !app?.state?.tvMode && Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
     const canRevealPeoria = !isPeoria || isPeoriaPublicRevealed(settings) || isAdminViewer;
 
     if (isPeoria && !canRevealPeoria) {

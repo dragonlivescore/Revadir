@@ -327,7 +327,7 @@ export function buildSinglePlayerScorecardHTML(app, flight, player, playerIdx, c
       <div class="rounded-xl bg-emerald-50 border border-emerald-300 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
         <span class="font-extrabold text-emerald-950">🚩 Chọn Hố xuất phát (hiển thị Livescore):</span>
         <select data-change-action="change-start-hole"
-          class="px-2 py-1 rounded-lg bg-white text-slate-950 border border-emerald-400 text-xs font-black outline-none">
+          class="px-2 py-1 rounded-lg bg-white text-slate-950 border border-emerald-400 text-base sm:text-xs font-black outline-none">
           ${course.holeNumbers
             .map((hNum) => `<option value="${hNum}" ${hNum === startHole ? "selected" : ""}>Hố ${hNum}</option>`)
             .join("")}

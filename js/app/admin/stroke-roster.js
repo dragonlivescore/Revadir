@@ -17,6 +17,7 @@ import {
 } from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
 import { getAdminUI } from "../helpers.js";
+import { confirmAction, alertAction } from "../dialog-helpers.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("admin-stroke-roster");
@@ -194,14 +195,28 @@ export const adminStrokeRosterMixin = {
       log.logError(err, { details: { action: "saveAdminFlight" } });
       const msg = err?.message || "Lỗi lưu Flight hoặc đồng bộ bảng mã PIN!";
       this.showToast(`⚠️ ${msg}`);
-      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") {
+        await alertAction(this, {
+          title: "Cảnh báo đồng bộ mã PIN",
+          message: msg
+        });
+      }
     }
   },
 
   async deleteAdminFlight(flightId) {
     const target = this.state.tournament?.flights?.find((f) => f.id === flightId);
     if (!target) return;
-    if (!window.confirm(`Xóa nhóm "${target.flightName}"?`)) return;
+    if (
+      !(await confirmAction(this, {
+        title: "Xóa Flight",
+        message: `Xóa nhóm "${target.flightName}"?`,
+        confirmText: "Xóa nhóm",
+        tone: "rose",
+        icon: "🗑"
+      }))
+    )
+      return;
     this.captureSnapshot(`Tự lưu trước khi xóa ${target.flightName}`, true);
     await DataService.deleteFlight(flightId);
     if (this.state.flightFormDraft?.editId === flightId) {

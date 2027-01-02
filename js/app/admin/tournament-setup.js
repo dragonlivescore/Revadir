@@ -31,6 +31,7 @@ import {
 } from "../../engines/stroke-play-engine.js";
 import { DataService, sanitizeBannerThumbUrl, formatDateRangeVN } from "../../services/data-service.js";
 import { getAdminUI } from "../helpers.js";
+import { alertAction } from "../dialog-helpers.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("admin-setup");
@@ -778,7 +779,12 @@ export const adminTournamentSetupMixin = {
       log.logError(err, { details: { action: "saveSetupToCurrentTournament" } });
       const msg = err?.message || "Lỗi lưu cấu hình hoặc đồng bộ mã PIN lên máy chủ!";
       this.showToast(`⚠️ ${msg}`);
-      if (err?.code === "PIN_SYNC_FAILED") window.alert(`⚠️ CẢNH BÁO ĐỒNG BỘ MÃ PIN:\n\n${msg}`);
+      if (err?.code === "PIN_SYNC_FAILED") {
+        await alertAction(this, {
+          title: "Cảnh báo đồng bộ mã PIN",
+          message: msg
+        });
+      }
       return;
     }
 

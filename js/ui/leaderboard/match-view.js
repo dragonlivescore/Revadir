@@ -513,6 +513,13 @@ export const matchViewMixin = {
     const emptyEl = document.getElementById("matches-empty");
     if (!grid || !emptyEl) return;
 
+    const searchInputEl = document.getElementById("match-search-input");
+    const curMatchSearch = String(app.state.matchSearchQuery || "");
+    if (searchInputEl && document.activeElement !== searchInputEl && searchInputEl.value !== curMatchSearch) {
+      searchInputEl.value = curMatchSearch;
+    }
+
+    const isAdminViewer = !app?.state?.tvMode && Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
     const forceFullRender = Boolean(options?.forceFullRender);
 
     if (hasMultiDay && (app.state.leaderboardDay === "2" || app.state.leaderboardDay === "3") && !showDay2) {
@@ -525,6 +532,7 @@ export const matchViewMixin = {
         "matches-empty-desc",
         "Danh sách các cặp đấu đang được Ban Tổ Chức bảo mật và sẽ mở công khai trước giờ thi đấu."
       );
+      toggleElHidden("matches-empty-admin-btn", true);
       return;
     }
 
@@ -574,9 +582,12 @@ export const matchViewMixin = {
       setElText(
         "matches-empty-desc",
         ev.totalMatches === 0
-          ? "Vào trang Quản trị (Admin) để tải lên file Excel hoặc thêm các cặp đấu mới."
-          : "Chọn 'Tất cả' để xem toàn bộ các trận đấu."
+          ? isAdminViewer
+            ? "Vào trang Quản trị (Admin) để tải lên file Excel hoặc thêm các cặp đấu mới."
+            : "Danh sách các cặp đấu đang được Ban Tổ Chức cập nhật."
+          : "Thử xóa từ khóa tìm kiếm hoặc chọn bộ lọc 'Tất cả' để xem toàn bộ các trận đấu."
       );
+      toggleElHidden("matches-empty-admin-btn", !(isAdminViewer && ev.totalMatches === 0));
       this._lastPatchStats = {
         mode: "match",
         matches: { total: 0, created: 0, reused: 0, moved: 0, removed: 0, nodesPatched: 0, cellsPatched: 0 }

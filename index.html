@@ -452,7 +452,7 @@
 
         <div class="w-full sm:w-64">
           <input id="stroke-search-input" type="search" oninput="App.onStrokeSearchInput(this.value)" placeholder="🔍 Tìm tên Golfer, CLB, Flight, VGA..."
-            class="w-full px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium outline-none focus:border-orange-500" />
+            class="w-full px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white text-base sm:text-sm font-medium outline-none focus:border-orange-500" />
         </div>
       </div>
 
@@ -463,8 +463,8 @@
       <div id="stroke-empty-state" class="hidden text-center py-14 px-6 bg-white tv-surface rounded-2xl border border-slate-200 shadow-sm">
         <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3 text-2xl">🏌️</div>
         <h4 class="text-base font-extrabold text-slate-900 tv-section-title mb-1">Chưa có danh sách Golfer trong giải đấu</h4>
-        <p class="text-sm text-slate-500 tv-subtext mb-4">Vào trang Admin để tải File Excel Mẫu (.xlsx), nạp danh sách các Flight hoặc bấm chạy thử điểm giả lập!</p>
-        <button onclick="App.openPinModal('admin')" class="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-extrabold shadow-sm transition">Mở Trang Quản Trị (Admin)</button>
+        <p id="stroke-empty-desc" class="text-sm text-slate-500 tv-subtext mb-4">Danh sách Golfer và các nhóm đấu đang được Ban Tổ Chức cập nhật.</p>
+        <button id="stroke-empty-admin-btn" type="button" onclick="App.openPinModal('admin')" class="hidden tv-hide px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-extrabold shadow-sm transition">Mở Trang Quản Trị (Admin)</button>
       </div>
       </div>
 
@@ -685,6 +685,12 @@
       <div class="p-5 space-y-3">
         <p id="confirm-dialog-message" class="text-sm font-semibold text-slate-700 leading-relaxed whitespace-pre-line"></p>
         <ul id="confirm-dialog-details" class="hidden rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 space-y-1 text-xs font-bold text-slate-700 max-h-48 overflow-y-auto"></ul>
+        <div id="confirm-dialog-input-wrap" class="hidden space-y-1.5">
+          <input id="confirm-dialog-input" type="text" autocomplete="off"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-base sm:text-sm font-semibold text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20" />
+          <textarea id="confirm-dialog-textarea" rows="6"
+            class="hidden w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-base sm:text-xs font-mono text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 resize-y"></textarea>
+        </div>
       </div>
       <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
         <button id="confirm-dialog-cancel" type="button" onclick="App.resolveConfirmDialog(false)" class="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs sm:text-sm font-extrabold transition">

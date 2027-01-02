@@ -431,9 +431,6 @@ export const syncPocketbaseMixin = {
           this.lastPocketBaseError = "";
           this.stats.lastSyncAt = now;
           this._lastPbFetchAt = now;
-          if (this._pbTransportMode === "tv_sse" || this._pbTransportMode === "caddie_sse" || this._pbTransportMode === "admin_sse") {
-            this._lastSseHeartbeatAt = Math.max(Number(this._lastSseHeartbeatAt) || 0, now);
-          }
           this.recordFetchTelemetry?.({
             latencyMs,
             engine: "pocketbase",
@@ -820,6 +817,7 @@ export const syncPocketbaseMixin = {
           onReconnect: () => {
             if (!isCallbackActive() || this.engine !== "pocketbase") return;
             const now = Date.now();
+            this._pbSawOffline = false;
             this._lastSseHeartbeatAt = now;
             this.recordSseTelemetry?.({ event: "reconnect", transport: "tv_sse", now });
             if (this._pbTransportMode !== "tv_sse" && this._canAttachPocketBaseTvSse(this._currentData)) {
@@ -866,6 +864,7 @@ export const syncPocketbaseMixin = {
         this._pbTransportMode = "tv_sse";
         this._stopEcoPolling?.();
         const now = Date.now();
+        this._pbSawOffline = false;
         this._lastSseHeartbeatAt = now;
         this.recordSseTelemetry?.({ event: "connected", transport: "tv_sse", now });
         this._emitConnection({ connected: true, error: "" });
@@ -931,6 +930,7 @@ export const syncPocketbaseMixin = {
         onReconnect: () => {
           if (!isCallbackActive() || this.engine !== "pocketbase") return;
           const now = Date.now();
+          this._pbSawOffline = false;
           this._lastSseHeartbeatAt = now;
           this.recordSseTelemetry?.({ event: "reconnect", transport: targetMode, now });
           this.fetchPocketBaseOnce?.(false, { skipEdge: true }).catch(() => {});
@@ -1014,6 +1014,7 @@ export const syncPocketbaseMixin = {
       }
 
       const now = Date.now();
+      this._pbSawOffline = false;
       this._lastSseHeartbeatAt = now;
       this.recordSseTelemetry?.({ event: "connected", transport: this._pbTransportMode, now });
       this._emitConnection({ connected: true, error: "" });

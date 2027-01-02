@@ -182,7 +182,7 @@ function renderNineHoleComparisonTable(halfTitle, holes, itemId) {
           placeholder="–"
           title="${escapeHtml(titleParts.join(" • "))}"
           onchange="App.scoreScanEditCardHole('${escapeJsStr(itemId)}', ${h.holeNumber}, this.value)"
-          class="w-full min-w-[26px] h-7 text-center text-[11px] tabular-nums rounded border outline-none focus:ring-2 focus:ring-emerald-400 ${inputCls}" />
+          class="w-full min-w-[34px] px-0 h-8 sm:h-7 text-center text-base sm:text-[11px] tabular-nums rounded border outline-none focus:ring-2 focus:ring-emerald-400 ${inputCls}" />
       </td>`;
     })
     .join("");
@@ -324,7 +324,7 @@ function renderCaptureTab(st, counts) {
           <span class="text-2xl leading-none">📷</span>
           <span class="text-sm font-black">Chụp bằng Camera máy</span>
           <span class="text-[11px] font-semibold text-emerald-100">Lấy nét cận cảnh &amp; HDR tốt nhất</span>
-          <input id="score-scan-native-camera" type="file" accept="image/*" capture="environment" class="sr-only" onchange="App.scoreScanHandleFiles(this)" />
+          <input id="score-scan-native-camera" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*" capture="environment" class="sr-only" onchange="App.scoreScanHandleFiles(this)" />
         </label>
 
         <label for="score-scan-gallery-input"
@@ -332,7 +332,7 @@ function renderCaptureTab(st, counts) {
           <span class="text-2xl leading-none">🖼️</span>
           <span class="text-sm font-black">Chọn nhiều ảnh từ Thư viện</span>
           <span class="text-[11px] font-semibold text-sky-100">Tải 1 loạt thẻ đã chụp sẵn</span>
-          <input id="score-scan-gallery-input" type="file" accept="image/*" multiple class="sr-only" onchange="App.scoreScanHandleFiles(this)" />
+          <input id="score-scan-gallery-input" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*" multiple class="sr-only" onchange="App.scoreScanHandleFiles(this)" />
         </label>
       </div>
 
@@ -503,7 +503,7 @@ function renderSelectedItemDetail(item, flights) {
           ${renderConfidenceBadge(item.matchConfidence)}
         </div>
         <select onchange="App.scoreScanAssignPlayer('${escapeJsStr(item.id)}', this.value)"
-          class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-emerald-600 text-xs sm:text-sm font-black text-slate-900 outline-none">
+          class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-emerald-600 text-base sm:text-sm font-black text-slate-900 outline-none">
           ${renderPlayerSelectOptions(flights, item.matchedFlight?.id, item.matchedPlayer?.id)}
         </select>
       </div>
@@ -724,7 +724,7 @@ function renderMissingTab(st, progress) {
           value="${escapeHtml(st.missingQuery || "")}"
           placeholder="Tìm theo tên golfer hoặc số nhóm..."
           oninput="App.scoreScanFilterMissing(this.value)"
-          class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-600 text-xs font-bold text-slate-900 outline-none" />
+          class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-600 text-base sm:text-xs font-bold text-slate-900 outline-none" />
       </div>
       <div class="space-y-2.5">${listHtml}</div>
     </div>

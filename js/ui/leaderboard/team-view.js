@@ -434,15 +434,20 @@ export const strokeTeamViewMixin = {
         delete panel.dataset.shellMode;
         delete panel.dataset.divisionsSig;
       }
+      const showAdminCta = !app?.state?.tvMode && Boolean(app?.state?.adminUnlocked || app?.state?.systemAdminLoggedIn);
       const emptyHtml = `
         <div class="text-center py-14 px-6 bg-white tv-surface rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto text-2xl">🏆</div>
           <h4 class="text-base font-extrabold text-slate-900 tv-section-title">Chưa có danh sách VĐV thi đấu ${escapeHtml(cfg.title)}</h4>
           <p class="text-xs sm:text-sm text-slate-500 tv-subtext max-w-xl mx-auto leading-relaxed">
-            Vào trang <strong>Admin</strong> → mục <strong>Chọn Nhanh Đội Hình Đồng Đội</strong> (hoặc điền cột <code>Đồng Đội (A/B/C)</code> trong file Excel mẫu) để đánh dấu <strong>${teamEval.targetRosterTotal} VĐV chính thức</strong> cho từng CLB.
+            ${
+              showAdminCta
+                ? `Vào trang <strong>Admin</strong> → mục <strong>Chọn Nhanh Đội Hình Đồng Đội</strong> (hoặc điền cột <code>Đồng Đội (A/B/C)</code> trong file Excel mẫu) để đánh dấu <strong>${teamEval.targetRosterTotal} VĐV chính thức</strong> cho từng CLB.`
+                : "Danh sách đội hình VĐV chính thức của các CLB đang được Ban Tổ Chức cập nhật."
+            }
           </p>
-          <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <button type="button" onclick="App.openPinModal('admin')" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition">Mở Trang Quản Trị (Admin)</button>
+          <div class="tv-hide flex flex-wrap items-center justify-center gap-2 pt-1">
+            ${showAdminCta ? `<button type="button" onclick="App.openPinModal('admin')" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition">Mở Trang Quản Trị (Admin)</button>` : ""}
             <button type="button" onclick="App.setStrokeCompetitionTab('individual')" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition">← Quay lại Giải Cá Nhân</button>
           </div>
         </div>

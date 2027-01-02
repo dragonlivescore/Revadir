@@ -81,7 +81,7 @@ export const caddieMatchEntryMixin = {
         `
         <label class="inline-flex items-center gap-1.5 text-slate-100 text-xs font-bold shrink-0">
           <span>🚩 Xuất phát:</span>
-          <select ${lockState.isLocked ? "disabled" : ""} onchange="App.changeCaddieStartHole(this.value)" class="px-2 py-1 rounded-lg bg-white text-slate-950 border border-amber-300 text-xs font-black outline-none disabled:opacity-50">
+          <select ${lockState.isLocked ? "disabled" : ""} onchange="App.changeCaddieStartHole(this.value)" class="px-2 py-1 rounded-lg bg-white text-slate-950 border border-amber-300 text-base sm:text-xs font-black outline-none disabled:opacity-50">
             ${startHoleOptions}
           </select>
         </label>

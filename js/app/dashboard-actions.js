@@ -38,6 +38,7 @@ import {
   setElText,
   toggleElHidden
 } from "./helpers.js";
+import { confirmAction, promptAction } from "./dialog-helpers.js";
 import { ERROR_CODES } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
 import { extractLogoSettingsFromDraft } from "./branding-helpers.js";
@@ -214,9 +215,16 @@ export const dashboardActionsMixin = {
         return;
       }
 
-      const wantManual = window.confirm(
-        "Quét tự động không tìm thấy thêm giải nào bị ẩn ngoài danh sách hiện tại.\n\nNếu bạn nhớ đường dẫn (slug) của giải cũ vẫn mở được trên trình duyệt, bấm OK để nhập slug và khôi phục ngay vào Dashboard!"
-      );
+      const wantManual = await confirmAction(this, {
+        title: "Không tìm thấy thêm giải bị ẩn",
+        message: "Quét tự động không tìm thấy thêm giải nào bị ẩn ngoài danh sách hiện tại.",
+        details: [
+          "Nếu nhớ đường dẫn (slug) của giải cũ vẫn mở được trên trình duyệt, bấm nút bên dưới để nhập slug và khôi phục ngay vào Dashboard."
+        ],
+        confirmText: "Nhập slug thủ công",
+        tone: "amber",
+        icon: "🔎"
+      });
       if (wantManual) {
         await this.recoverTournamentByManualSlug();
       }
@@ -231,10 +239,13 @@ export const dashboardActionsMixin = {
       this.openSystemLoginModal();
       return;
     }
-    const raw = window.prompt(
-      "Nhập đường dẫn (slug) hoặc dán link đầy đủ của giải cũ cần khôi phục về Dashboard (nhiều giải ngăn cách bằng dấu phẩy):",
-      ""
-    );
+    const raw = await promptAction(this, {
+      title: "Khôi phục giải theo slug",
+      message: "Nhập đường dẫn (slug) hoặc dán link đầy đủ của giải cũ cần khôi phục về Dashboard (nhiều giải ngăn cách bằng dấu phẩy):",
+      placeholder: "vd: outing-thang-12, club-cup-2026",
+      confirmText: "Khôi phục",
+      icon: "🔎"
+    });
     if (raw === null) return;
     const slugs = String(raw)
       .split(/[\n,;]+/)
@@ -279,7 +290,16 @@ export const dashboardActionsMixin = {
       await navigator.clipboard.writeText(fullUrl);
       this.showToast(`📋 Đã copy link giải: ${fullUrl}`);
     } catch (e) {
-      window.prompt("Copy đường dẫn giải đấu:", fullUrl);
+      await promptAction(this, {
+        title: "Copy đường dẫn giải đấu",
+        message: "Nhấn giữ hoặc Ctrl+C để sao chép đường dẫn giải đấu bên dưới:",
+        defaultValue: fullUrl,
+        readOnly: true,
+        selectAll: true,
+        cancelText: null,
+        confirmText: "Đóng",
+        icon: "📋"
+      });
     }
   },
 
@@ -323,10 +343,14 @@ export const dashboardActionsMixin = {
     const target = (this.state.tournamentsIndex || []).find((t) => t.slug === clean);
     if (!target) return;
 
-    const typed = window.prompt(
-      `⚠️ XÓA VĨNH VIỄN GIẢI ĐẤU:\n"${target.name}" (/${clean})\n\nToàn bộ bảng điểm, danh sách Golfer và đường dẫn /${clean} sẽ bị xóa khỏi hệ thống.\n\nGõ chính xác slug "${clean}" để xác nhận xóa:`,
-      ""
-    );
+    const typed = await promptAction(this, {
+      title: "Xóa vĩnh viễn giải đấu",
+      message: `Giải: "${target.name}" (/${clean})\nToàn bộ bảng điểm, danh sách Golfer và đường dẫn /${clean} sẽ bị xóa khỏi hệ thống.\nGõ chính xác slug "${clean}" để xác nhận xóa:`,
+      placeholder: clean,
+      confirmText: "Xóa vĩnh viễn",
+      tone: "rose",
+      icon: "⚠️"
+    });
     if (typed === null) return;
     if (String(typed).trim().toLowerCase() !== clean.toLowerCase()) {
       this.showToast(`Đã hủy xóa — bạn cần gõ chính xác "${clean}" để xác nhận!`);

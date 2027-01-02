@@ -23,11 +23,15 @@ export const LEADERBOARD_MATCHPLAY_INNER_HTML = `
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 min-w-0">
           <h3 id="lb-section-heading" class="tv-section-title text-lg sm:text-xl font-extrabold text-slate-900">Danh Sách Trận Đấu</h3>
-          <span id="lb-total-matches-pill" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700 tv-pill-bg">0 trận</span>
+          <span id="lb-total-matches-pill" class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700 tv-pill-bg">0 trận</span>
         </div>
-        <p class="tv-hide text-xs text-slate-500">Bấm vào từng trận để xem Scorecard 18 hố chi tiết.</p>
+        <div class="tv-hide w-full sm:w-64">
+          <input id="match-search-input" type="search" oninput="App.onMatchSearchInput(this.value)" placeholder="🔍 Tìm Golfer hoặc mã trận..."
+            class="w-full px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white text-base sm:text-sm font-medium outline-none focus:border-orange-500" />
+        </div>
+        <p class="tv-hide hidden sm:block text-xs text-slate-500 w-full">Bấm vào từng trận để xem Scorecard 18 hố chi tiết.</p>
       </div>
 
       <div id="matches-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4"></div>
@@ -35,7 +39,7 @@ export const LEADERBOARD_MATCHPLAY_INNER_HTML = `
       <div id="matches-empty" class="hidden text-center py-14 px-6 bg-white tv-surface rounded-2xl border border-slate-200 shadow-sm">
         <div class="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3 text-2xl">⛳</div>
         <h4 class="text-base font-bold text-slate-800 tv-section-title mb-1" id="matches-empty-title">Chưa có cặp đấu nào</h4>
-        <p class="text-sm text-slate-500 tv-subtext mb-4" id="matches-empty-desc">Vào trang Quản trị (Admin) để thêm các cặp đấu mới cho giải.</p>
-        <button onclick="App.openPinModal('admin')" class="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold transition">Mở trang Admin</button>
+        <p class="text-sm text-slate-500 tv-subtext mb-4" id="matches-empty-desc">Danh sách các cặp đấu đang được Ban Tổ Chức cập nhật.</p>
+        <button id="matches-empty-admin-btn" type="button" onclick="App.openPinModal('admin')" class="hidden tv-hide px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold transition">Mở trang Admin</button>
       </div>
 `;

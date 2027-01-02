@@ -21,6 +21,7 @@ import {
   CADDIE_RESUME_STORAGE_KEY,
   CADDIE_RESUME_MAX_AGE_MS
 } from "./helpers.js";
+import { confirmAction, promptAction } from "./dialog-helpers.js";
 import { ERROR_CODES, formatErrorForCaddie, isLockOrPermissionError } from "../utils/errors.js";
 import { createLogger } from "../utils/logger.js";
 
@@ -796,7 +797,7 @@ export const caddieActionsMixin = {
     return true;
   },
 
-  async flushFlightHoleDraft(flightId, holeNum, silentToast = false) {
+  async flushFlightHoleDraft(flightId, holeNum, silentToast = false, flushOpts = {}) {
     const hKey = String(holeNum);
     const timerKey = `${flightId}_${hKey}`;
     clearTimeout(this._caddieBatchTimers[timerKey]);
@@ -811,8 +812,8 @@ export const caddieActionsMixin = {
     if (this._inflightHoleFlushes.has(timerKey)) {
       const prevOk = await this._inflightHoleFlushes.get(timerKey);
       const remaining = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
-      if (remaining && Object.keys(remaining).length > 0) {
-        return this.flushFlightHoleDraft(flightId, holeNum, silentToast);
+      if (remaining && Object.keys(remaining).length > 0 && !flushOpts?.skipInteractivePrompts) {
+        return this.flushFlightHoleDraft(flightId, holeNum, silentToast, flushOpts);
       }
       if (prevOk && !silentToast) {
         this.showToast(`✓ Đã lưu điểm Hố ${holeNum}!`);
@@ -824,7 +825,7 @@ export const caddieActionsMixin = {
     if (!patch || Object.keys(patch).length === 0) return false;
 
     const slugAtFlush = this.state.currentSlug || DataService.tournamentSlug || "";
-    const copyPatch = { ...patch };
+    let copyPatch = { ...patch };
 
     // Nếu nhóm chưa nhập bất kỳ hố nào trước đó và chưa chốt startHoleExplicit -> tự nhận diện Shotgun
     const flEval = this.state.evaluation?.evaluatedFlights?.find((f) => f.id === flightId);
@@ -833,57 +834,75 @@ export const caddieActionsMixin = {
       options.autoStartHole = Number(holeNum);
     }
 
-    if (this.state.adminUnlocked) {
-      const rawFlight = this.state.tournament?.flights?.find((f) => f.id === flightId);
-      const modifiedPlayerIds = Object.entries(copyPatch)
-        .filter(([pid, nextVal]) => {
-          const oldVal = rawFlight?.scores?.[pid]?.[hKey] ?? null;
-          return oldVal !== null && oldVal !== nextVal;
-        })
-        .map(([pid]) => pid);
-      if (modifiedPlayerIds.length > 0) {
-        const reasonInput =
-          typeof window !== "undefined" && typeof window.prompt === "function"
-            ? window.prompt(`Nhập lý do Admin chỉnh sửa điểm Hố ${holeNum} (bắt buộc cho Audit Log):`, "")
-            : "";
-        const cleanReason = String(reasonInput == null ? "" : reasonInput).trim();
-        if (cleanReason.length < 2) {
-          const holeDraft = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
-          if (holeDraft && typeof holeDraft === "object") {
-            modifiedPlayerIds.forEach((pid) => {
-              delete holeDraft[pid];
-            });
-            if (Object.keys(holeDraft).length === 0) {
-              delete this.state.caddiePendingDrafts[flightId][hKey];
-            } else {
-              // Hẹn lại timer để các điểm mới của golfer khác trên cùng hố không bị kẹt nháp
-              this._caddieBatchTimers[timerKey] = setTimeout(() => {
-                this.flushFlightHoleDraft(flightId, holeNum, true);
-              }, CADDIE_HOLE_BATCH_DELAY_MS);
-            }
-            this._savePersistedCaddieDrafts();
-          }
-          this.showToast("⚠️ Cần nhập lý do tối thiểu 2 ký tự khi Admin chỉnh sửa điểm!");
-          if (this.state.view === "caddie") CaddieUI.render(this);
-          return false;
-        }
-        options.auditSource = "admin_correction";
-        options.auditReason = cleanReason;
-      }
-    }
-
-    if (slugAtFlush && (this.state.currentSlug || DataService.tournamentSlug || "") !== slugAtFlush) {
-      return false;
-    }
-
-    this._savingHoleKeys.add(timerKey);
-    this.handleConnectionUpdate(this.state.connection);
-
     const runPromise = (async () => {
+      let markedSaving = false;
       try {
+        if (this.state.adminUnlocked) {
+          const rawFlight = this.state.tournament?.flights?.find((f) => f.id === flightId);
+          const modifiedPlayerIds = Object.entries(copyPatch)
+            .filter(([pid, nextVal]) => {
+              const oldVal = rawFlight?.scores?.[pid]?.[hKey] ?? null;
+              return oldVal !== null && oldVal !== nextVal;
+            })
+            .map(([pid]) => pid);
+          if (modifiedPlayerIds.length > 0) {
+            if (flushOpts?.skipInteractivePrompts) {
+              // Đang chuyển giải / về Portal: không bật modal treo lơ lửng; giữ nháp cần lý do Admin trong localStorage,
+              // chỉ đẩy đi các điểm nhập mới (nếu có) không phải sửa điểm cũ!
+              modifiedPlayerIds.forEach((pid) => {
+                delete copyPatch[pid];
+              });
+              this._savePersistedCaddieDrafts();
+              if (Object.keys(copyPatch).length === 0) return false;
+            } else {
+              const reasonInput = await promptAction(this, {
+                title: "Lý do chỉnh sửa điểm",
+                message: `Nhập lý do Admin chỉnh sửa điểm Hố ${holeNum} (bắt buộc cho Audit Log):`,
+                placeholder: "Ví dụ: Đối chiếu thẻ giấy, sửa gõ nhầm...",
+                confirmText: "Lưu thay đổi",
+                tone: "amber",
+                icon: "📝"
+              });
+              if (slugAtFlush && (this.state.currentSlug || DataService.tournamentSlug || "") !== slugAtFlush) {
+                return false;
+              }
+              const cleanReason = String(reasonInput == null ? "" : reasonInput).trim();
+              if (cleanReason.length < 2) {
+                const holeDraft = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
+                if (holeDraft && typeof holeDraft === "object") {
+                  modifiedPlayerIds.forEach((pid) => {
+                    delete holeDraft[pid];
+                  });
+                  if (Object.keys(holeDraft).length === 0) {
+                    delete this.state.caddiePendingDrafts[flightId][hKey];
+                  } else {
+                    // Hẹn lại timer để các điểm mới của golfer khác trên cùng hố không bị kẹt nháp
+                    this._caddieBatchTimers[timerKey] = setTimeout(() => {
+                      this.flushFlightHoleDraft(flightId, holeNum, true);
+                    }, CADDIE_HOLE_BATCH_DELAY_MS);
+                  }
+                  this._savePersistedCaddieDrafts();
+                }
+                this.showToast("⚠️ Cần nhập lý do tối thiểu 2 ký tự khi Admin chỉnh sửa điểm!");
+                if (this.state.view === "caddie") CaddieUI.render(this);
+                return false;
+              }
+              options.auditSource = "admin_correction";
+              options.auditReason = cleanReason;
+              const liveDraftAfterPrompt = this.state.caddiePendingDrafts?.[flightId]?.[hKey];
+              if (liveDraftAfterPrompt && Object.keys(liveDraftAfterPrompt).length > 0) {
+                copyPatch = { ...copyPatch, ...liveDraftAfterPrompt };
+              }
+            }
+          }
+        }
+
         if (slugAtFlush && (DataService.tournamentSlug || this.state.currentSlug || "") !== slugAtFlush) {
           return false;
         }
+        this._savingHoleKeys.add(timerKey);
+        markedSaving = true;
+        this.handleConnectionUpdate(this.state.connection);
         const res = await DataService.setFlightHoleScores(flightId, Number(holeNum), copyPatch, options);
         const stillSameSlug =
           !slugAtFlush || (this.state.currentSlug || DataService.tournamentSlug || "") === slugAtFlush;
@@ -944,8 +963,10 @@ export const caddieActionsMixin = {
         return false;
       } finally {
         this._inflightHoleFlushes.delete(timerKey);
-        this._savingHoleKeys.delete(timerKey);
-        this.handleConnectionUpdate(this.state.connection);
+        if (markedSaving) {
+          this._savingHoleKeys.delete(timerKey);
+          this.handleConnectionUpdate(this.state.connection);
+        }
       }
     })();
 
@@ -958,10 +979,11 @@ export const caddieActionsMixin = {
       ok &&
       leftover &&
       Object.keys(leftover).length > 0 &&
+      !flushOpts?.skipInteractivePrompts &&
       !this._caddieBatchTimers[timerKey] &&
       !this._inflightHoleFlushes.has(timerKey)
     ) {
-      return this.flushFlightHoleDraft(flightId, holeNum, silentToast);
+      return this.flushFlightHoleDraft(flightId, holeNum, silentToast, flushOpts);
     }
 
     return ok;
@@ -975,27 +997,39 @@ export const caddieActionsMixin = {
     return hasPending || hasInflight;
   },
 
-  flushAllPendingCaddieDrafts({ timeoutMs = 0 } = {}) {
-    const promises = [];
+  flushAllPendingCaddieDrafts({ timeoutMs = 0, skipInteractivePrompts = false } = {}) {
+    const entries = [];
     Object.keys(this.state.caddiePendingDrafts || {}).forEach((flightId) => {
       const holesObj = this.state.caddiePendingDrafts[flightId] || {};
       Object.keys(holesObj).forEach((hKey) => {
-        promises.push(this.flushFlightHoleDraft(flightId, Number(hKey), true));
+        entries.push([flightId, Number(hKey)]);
       });
     });
-    if (this._inflightHoleFlushes && this._inflightHoleFlushes.size > 0) {
-      for (const p of this._inflightHoleFlushes.values()) {
-        promises.push(p);
+    const inflightList =
+      this._inflightHoleFlushes && this._inflightHoleFlushes.size > 0
+        ? Array.from(this._inflightHoleFlushes.values())
+        : [];
+    if (entries.length === 0 && inflightList.length === 0) return Promise.resolve([]);
+
+    // Chạy tuần tự để tránh mở chồng 2 hộp thoại lý do Admin khi có nhiều hố nháp cùng lúc
+    const seqPromise = (async () => {
+      const results = [];
+      for (let i = 0; i < entries.length; i++) {
+        const [flightId, hNum] = entries[i];
+        results.push(await this.flushFlightHoleDraft(flightId, hNum, true, { skipInteractivePrompts }));
       }
-    }
-    if (promises.length === 0) return Promise.resolve([]);
-    const allPromise = Promise.all(promises);
+      if (inflightList.length > 0) {
+        await Promise.allSettled(inflightList);
+      }
+      return results;
+    })();
+
     const boundedMs = Number(timeoutMs) || 0;
-    if (boundedMs <= 0) return allPromise;
+    if (boundedMs <= 0) return seqPromise;
 
     let timer = null;
     return Promise.race([
-      Promise.allSettled(promises),
+      seqPromise.catch(() => []),
       new Promise((resolve) => {
         timer = setTimeout(() => resolve("timeout"), boundedMs);
       })
@@ -1167,10 +1201,23 @@ export const caddieActionsMixin = {
               ? "TIED"
               : null;
       if (oldVal !== null && oldVal !== nextNorm) {
-        const reasonInput =
-          typeof window !== "undefined" && typeof window.prompt === "function"
-            ? window.prompt(`Nhập lý do Admin chỉnh sửa điểm Hố ${holeNumber} (bắt buộc cho Audit Log):`, "")
-            : "";
+        if (!this._promptingMatchHoleKeys) this._promptingMatchHoleKeys = new Set();
+        if (this._promptingMatchHoleKeys.size > 0 || this.state.confirmDialogOpen) return;
+        this._promptingMatchHoleKeys.add(inflightKey);
+        let reasonInput = null;
+        try {
+          reasonInput = await promptAction(this, {
+            title: "Lý do chỉnh sửa điểm",
+            message: `Nhập lý do Admin chỉnh sửa điểm Hố ${holeNumber} (bắt buộc cho Audit Log):`,
+            placeholder: "Ví dụ: Đối chiếu thẻ giấy, sửa bấm nhầm...",
+            confirmText: "Lưu thay đổi",
+            tone: "amber",
+            icon: "📝"
+          });
+        } finally {
+          this._promptingMatchHoleKeys.delete(inflightKey);
+        }
+        if (this.state.currentSlug !== slugAtCall || this.state.activeCaddieMatchId !== matchId) return;
         const cleanReason = String(reasonInput == null ? "" : reasonInput).trim();
         if (cleanReason.length < 2) {
           this.showToast("⚠️ Cần nhập lý do tối thiểu 2 ký tự khi Admin chỉnh sửa điểm!");
@@ -1302,8 +1349,17 @@ export const caddieActionsMixin = {
   },
 
   async lockEntityFromCaddie(entityId) {
+    const slugAtCall = this.state.currentSlug || DataService.tournamentSlug || "";
     const isStroke = isStrokePlayFormat(this.state.tournament?.settings?.formatType);
-    if (!window.confirm("🔒 Khóa bảng điểm này ngay lập tức? (Sau khi khóa chỉ Admin mới mở lại được.)")) return;
+    const ok = await confirmAction(this, {
+      title: "Khóa bảng điểm ngay",
+      message: "🔒 Khóa bảng điểm này ngay lập tức? (Sau khi khóa chỉ Admin mới mở lại được.)",
+      confirmText: "Khóa ngay",
+      tone: "amber",
+      icon: "🔒"
+    });
+    if (!ok) return;
+    if (slugAtCall && (this.state.currentSlug || DataService.tournamentSlug || "") !== slugAtCall) return;
     try {
       if (isStroke) await DataService.setFlightLock(entityId, { locked: true, adminUnlockedOverride: false });
       else await DataService.setMatchLock(entityId, { locked: true, adminUnlockedOverride: false });

@@ -14,7 +14,7 @@ import {
 import { computeFreshnessStatus, FRESHNESS_THRESHOLDS } from "../services/engine-telemetry.js";
 import { appScheduler } from "../services/lifecycle-scheduler.js";
 import { ECO_TV_POLL_MS, PB_ECO_TV_POLL_MS } from "../services/data/constants.js";
-import { isStrokePlayFormat, isPeoriaFormat } from "../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, isPeoriaFormat, isPeoriaPublicRevealed } from "../engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { renderTournamentLogosStripHTML } from "../ui/leaderboard/helpers.js";
 import { escapeHtml } from "../utils/dom.js";
@@ -84,6 +84,10 @@ export function nextTvPage(currentPage, totalPages) {
   return { nextPage: 0, wrapped: true };
 }
 
+function isPeoriaHiddenOnTv(settings) {
+  return Boolean(settings && isPeoriaFormat(settings.formatType) && !isPeoriaPublicRevealed(settings));
+}
+
 /**
  * Xây dựng danh sách các tab hợp lệ để TV tự luân phiên (bỏ qua tab rỗng).
  */
@@ -93,6 +97,16 @@ export function buildTvRotationSequence(tournament, evaluation) {
   const isStroke = isStrokePlayFormat(settings.formatType);
 
   if (isStroke) {
+    if (isPeoriaHiddenOnTv(settings)) {
+      return [
+        {
+          type: "stroke_division",
+          competitionTab: "individual",
+          divisionTab: "gross",
+          label: "Chờ Công Bố Peoria"
+        }
+      ];
+    }
     const showBestGrossTab = settings.prizeConfig?.enableBestGross !== false;
     const showBestNetTab = Boolean(settings.prizeConfig?.enableBestNet);
     const showOverallTab = !showBestGrossTab && !showBestNetTab;
@@ -144,6 +158,7 @@ export function buildTvRotationSequence(tournament, evaluation) {
     if (
       settings.teamCompetition?.enabled &&
       teamEval?.enabled &&
+      Number(teamEval.totalAssignedGolfers) > 0 &&
       Array.isArray(teamEval.teams) &&
       teamEval.teams.length > 0
     ) {
@@ -414,8 +429,10 @@ export function captureTvScoreSnapshot(tournament, evaluation) {
     };
   }
 
+  const hideLaterMatchDays = Boolean(evaluation.hasMultiDay && !tournament?.settings?.showDay2Public);
   const matchStateById = {};
   (evaluation.evaluatedMatches || []).forEach((m) => {
+    if (hideLaterMatchDays && Number(m.day) >= 2) return;
     const s = m.stats || {};
     matchStateById[m.id] = {
       state: s.state || "upcoming",
@@ -435,6 +452,7 @@ export function captureTvScoreSnapshot(tournament, evaluation) {
  */
 export function detectTvTickerEvents(prevSnap, nextSnap, tournament, evaluation) {
   if (!prevSnap || !nextSnap || !tournament || !evaluation) return [];
+  if (nextSnap.isStroke && isPeoriaHiddenOnTv(tournament?.settings)) return [];
   const events = [];
 
   if (nextSnap.isStroke && prevSnap.isStroke) {
@@ -536,7 +554,9 @@ export function detectTvTickerEvents(prevSnap, nextSnap, tournament, evaluation)
       }
     });
   } else if (!nextSnap.isStroke && !prevSnap.isStroke) {
+    const hideLaterMatchDays = Boolean(evaluation.hasMultiDay && !tournament?.settings?.showDay2Public);
     (evaluation.evaluatedMatches || []).forEach((m) => {
+      if (hideLaterMatchDays && Number(m.day) >= 2) return;
       const prevM = prevSnap.matchStateById?.[m.id];
       const nextM = nextSnap.matchStateById?.[m.id];
       if (!prevM || !nextM) return;
@@ -642,7 +662,26 @@ export const tvModeMixin = {
       this.state.strokeStatusFilter = "all";
       this.state.strokeCourseFilter = "all";
       this.state.strokeSearchQuery = "";
+      this.state.matchSearchQuery = "";
       this.state.strokeDisplayMode = "table";
+      if (this.state.confirmDialogOpen) {
+        this.resolveConfirmDialog?.(false);
+      }
+      if (
+        !isStrokePlayFormat(this.state.tournament?.settings?.formatType) &&
+        this.state.evaluation?.hasMultiDay &&
+        !this.state.tournament?.settings?.showDay2Public
+      ) {
+        this.state.leaderboardDay = "1";
+      }
+      if (isPeoriaHiddenOnTv(this.state.tournament?.settings)) {
+        this.state.tvRankDeltaMap = {};
+        this._tvTickerQueue = [];
+        this._tvActiveTickerEvent = null;
+        this._tvScoreSnapshot = null;
+        appScheduler.cancel("tv:ticker");
+        toggleElHidden("tv-ticker", true);
+      }
       this.closeScorecardModal?.();
       if (this.state.expandedGolferIds instanceof Set) {
         this.state.expandedGolferIds.clear();
@@ -767,11 +806,15 @@ export const tvModeMixin = {
     if (!t || !ev) return "Live Leaderboard";
     if (!isStrokePlayFormat(t.settings?.formatType)) {
       if (ev.hasMultiDay) {
+        if (!t.settings?.showDay2Public) return "Đối Kháng • Ngày 1";
         return this.state.leaderboardDay === "all"
           ? "Tất cả các ngày"
           : `Đối Kháng • Ngày ${this.state.leaderboardDay || "1"}`;
       }
       return "Đối Kháng";
+    }
+    if (isPeoriaHiddenOnTv(t.settings)) {
+      return "Chờ Công Bố Peoria";
     }
     if (this.state.strokeCompetitionTab === "team" && ev.teamCompetition?.enabled) {
       return ev.teamCompetition.config?.title || "Giải Đồng Đội";
@@ -1483,14 +1526,11 @@ export const tvModeMixin = {
   _onTvDataUpdated(tournament, evaluation) {
     this.state.tvLastDataUpdatedAt = Date.now();
     const settings = tournament?.settings || {};
-    const resultStatus = String(settings.resultStatus || "").trim().toUpperCase();
-    const isAdminViewer = Boolean(this.state.adminUnlocked || this.state.systemAdminLoggedIn);
+    const isAdminViewer = !this.state.tvMode && Boolean(this.state.adminUnlocked || this.state.systemAdminLoggedIn);
     const peoriaHiddenForViewer =
       isPeoriaFormat(settings.formatType) &&
       !isAdminViewer &&
-      !settings.peoriaConfig?.revealPublic &&
-      resultStatus !== "OFFICIAL" &&
-      resultStatus !== "ARCHIVED";
+      !isPeoriaPublicRevealed(settings);
 
     if (peoriaHiddenForViewer) {
       this.state.tvRankDeltaMap = {};
