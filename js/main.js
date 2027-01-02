@@ -677,6 +677,8 @@ App._tryResumeCaddieSession = function () {
     }
     if (
       DataService.mode === "firebase" &&
+      DataService.engine !== "pocketbase" &&
+      saved.engine !== "pocketbase" &&
       saved.uid &&
       !String(saved.uid).startsWith("pb_") &&
       !DataService.auth &&

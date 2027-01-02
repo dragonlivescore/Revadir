@@ -19,16 +19,35 @@ function _shouldPreloadFirebaseOnBoot(self) {
       }
       if (typeof localStorage !== "undefined") {
         if (localStorage.getItem(HAS_SYS_ADMIN_HINT_KEY) === "1") return true;
-        if (localStorage.getItem("dgl_caddie_resume_v1")) return true;
         const rawSlug =
           params.get("t") ||
           String(window.location?.pathname || "").replace(/^\/+|\/+$/g, "").split("/")[0] ||
           "";
-        const cleanSlug = String(rawSlug || "").trim().toLowerCase();
-        if (cleanSlug) {
+        const initialSlug = String(rawSlug || "").trim().toLowerCase();
+        const isSlugForcedRtdb = (cleanSlug) => {
+          if (!cleanSlug) return false;
           if (localStorage.getItem(`dragon_ls_engine_override_${cleanSlug}`) === "rtdb") return true;
           const cachedGlobal = localStorage.getItem(`dragon_ls_engine_global_${cleanSlug}`);
           if (cachedGlobal && JSON.parse(cachedGlobal)?.activeEngine === "rtdb") return true;
+          return false;
+        };
+        if (initialSlug && isSlugForcedRtdb(initialSlug)) return true;
+
+        const rawResume = localStorage.getItem("dgl_caddie_resume_v1");
+        if (rawResume) {
+          const parsedResume = JSON.parse(rawResume);
+          const resumeSlug = String(parsedResume?.slug || initialSlug || "").trim().toLowerCase();
+          const resumeEngine = String(parsedResume?.engine || "").trim().toLowerCase();
+          const resumeUid = String(parsedResume?.uid || "");
+          const pbConfigured = Boolean(window.APP_CONFIG?.pocketbaseUrl);
+          const defaultIsRtdb =
+            String(window.APP_CONFIG?.defaultEngine || "").trim().toLowerCase() === "rtdb";
+          const usesRtdb =
+            resumeEngine === "rtdb" ||
+            isSlugForcedRtdb(resumeSlug) ||
+            !pbConfigured ||
+            (defaultIsRtdb && resumeEngine !== "pocketbase" && !resumeUid.startsWith("pb_"));
+          if (usesRtdb) return true;
         }
       }
     } else if (typeof localStorage !== "undefined") {

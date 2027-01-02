@@ -148,8 +148,11 @@ export const mutationsCommonMixin = {
   normalizeTournament(raw) {
     const safeRaw = raw && typeof raw === "object" ? raw : {};
     const rawSettings = safeRaw.settings || {};
+    const isVaultAuthorized = Boolean(
+      this._isAdminVaultAuthorized ? this._isAdminVaultAuthorized() : this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin
+    );
     const activeVault =
-      this.clientContext.adminUnlocked &&
+      isVaultAuthorized &&
       this._privateVaultCache &&
       this._privateVaultCache.slug === this.tournamentSlug
         ? this._privateVaultCache
@@ -381,8 +384,11 @@ export const mutationsCommonMixin = {
   },
 
   _normalizeSingleFlightEntity(fl, settings, fallbackIndex = 0, existingPin = "") {
+    const isVaultAuthorized = Boolean(
+      this._isAdminVaultAuthorized ? this._isAdminVaultAuthorized() : this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin
+    );
     const activeVault =
-      this.clientContext.adminUnlocked &&
+      isVaultAuthorized &&
       this._privateVaultCache &&
       this._privateVaultCache.slug === this.tournamentSlug
         ? this._privateVaultCache
@@ -430,8 +436,11 @@ export const mutationsCommonMixin = {
   },
 
   _normalizeSingleMatchEntity(m, settings, fallbackIndex = 0, existingPin = "") {
+    const isVaultAuthorized = Boolean(
+      this._isAdminVaultAuthorized ? this._isAdminVaultAuthorized() : this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin
+    );
     const activeVault =
-      this.clientContext.adminUnlocked &&
+      isVaultAuthorized &&
       this._privateVaultCache &&
       this._privateVaultCache.slug === this.tournamentSlug
         ? this._privateVaultCache
@@ -1021,8 +1030,13 @@ export const mutationsCommonMixin = {
       if (this.engine === "pocketbase") {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: false,
-          includePins: incomingPin !== undefined && Boolean(incomingPin)
+          includePins: false
         });
+        if (incomingPin !== undefined && Boolean(incomingPin)) {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            adminPin: incomingPin
+          });
+        }
         return;
       }
       const now = this.nowServer();
@@ -1075,7 +1089,7 @@ export const mutationsCommonMixin = {
       }
 
       if (incomingPin && this.tournamentSlug) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         const vault = this._extractVaultFromNormalized(current, this.tournamentSlug);
         vault.adminPin = incomingPin;
         await this._syncPinVaultAndClaims(this.tournamentSlug, vault, { requiredEngine: "rtdb" });
@@ -1114,13 +1128,19 @@ export const mutationsCommonMixin = {
       lockUpdatedAt: now
     };
 
-    let clearedAnyOverride = false;
+    const clearedEntities = [];
     if (lockedBool) {
       const clearOverrideForList = (list, subCol, lockMapKey) => {
+        const entityType = subCol === "matches" ? "match" : "flight";
         list.forEach((item) => {
           if (item.adminUnlockedOverride) {
             item.adminUnlockedOverride = false;
-            clearedAnyOverride = true;
+            clearedEntities.push({
+              entityType,
+              entityId: item.id,
+              action: "patch",
+              meta: { adminUnlockedOverride: false }
+            });
             rtdbUpdates[`${subCol}/${item.id}/adminUnlockedOverride`] = false;
             controlUpdates[`${lockMapKey}/${item.id}/adminUnlockedOverride`] = false;
           }
@@ -1136,9 +1156,14 @@ export const mutationsCommonMixin = {
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: clearedAnyOverride,
+          includeEntities: false,
           includePins: false
         });
+        if (clearedEntities.length > 0) {
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entities: clearedEntities
+          });
+        }
         return;
       }
 
@@ -1195,7 +1220,8 @@ export const mutationsCommonMixin = {
       if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: false
+          includePins: false,
+          overwriteScores: true
         });
       } else {
         const now = this.nowServer();

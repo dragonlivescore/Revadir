@@ -34,3 +34,8 @@ description: Quy tắc kiến trúc, bảo mật, đồng bộ dữ liệu và k
 ## 3. Toolchain Windows PowerShell
 - Trên Windows PowerShell 5.1, luôn dùng `npm.cmd test`, `npm.cmd run build`, `npx.cmd vitest run` (không gọi `npm` / `npx` trực tiếp khi `npm.ps1` bị chặn).
 - Luôn chạy `node --check` cho `public/_worker.js`, `pocketbase/pb_hooks/dgl_lib.js`, `pocketbase/pb_hooks/dgl_public.pb.js` sau khi sửa tầng Edge/PocketBase.
+
+## 4. Bắt buộc chia vai kiểm tra độc lập sau thay đổi code (Non-UI)
+- **Phạm vi bắt buộc**: Sau mọi thay đổi hoặc bổ sung code không phải chỉnh sửa giao diện thuần túy (bao gồm logic nghiệp vụ, state/cache/DOM patching, sync/realtime/offline, backend/PocketBase/Worker/SW, bảo mật/rules, import/export/audit, scripts/build/CI), **bắt buộc** chạy kiểm tra độc lập bằng các reviewer read-only dựa trên diff vừa sửa trước khi kết luận hoàn thành.
+- **Ngoại lệ duy nhất**: Chỉnh sửa giao diện thuần túy (CSS/Tailwind class tĩnh, màu sắc, spacing, bố cục tĩnh, câu chữ hiển thị) không thay đổi logic, handler, `id`/selector, binding `App.*` hay luồng dữ liệu. Nếu thay đổi có tính chất lai (vừa UI vừa logic/binding), luôn áp dụng chế độ bắt buộc.
+- **Quy trình áp dụng**: Kích hoạt skill `multi-role-review-ship` ở chế độ **Post-Change Independent Diff Review** (chia 2 subagent `research` read-only đối kháng kiểm tra `git diff` + các caller liên quan về lỗi mới phát sinh, regression và thiếu test; vá dứt điểm toàn bộ CRITICAL/MODERATE rồi chạy lại cổng kiểm chứng trước khi bàn giao).

@@ -415,11 +415,17 @@ export const adminTournamentSetupMixin = {
     });
 
     try {
-      await DataService.setFullTournament({
-        ...this.state.tournament,
-        settings: nextSettings,
-        matches: updatedMatches
-      });
+      await DataService.setFullTournament(
+        {
+          ...this.state.tournament,
+          settings: nextSettings,
+          matches: updatedMatches
+        },
+        {
+          overwriteScores: false,
+          includePins: false
+        }
+      );
       this.resetMatchForm();
       getAdminUI()?.renderTournamentSetupPanel(this);
       this.showToast(`✅ Đã lưu công thức mới & tính lại UP đầu trận cho ${updatedMatches.length} trận (giữ nguyên 100% điểm các hố)!`);

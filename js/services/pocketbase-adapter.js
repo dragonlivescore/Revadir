@@ -14,7 +14,45 @@ import PocketBase, { LocalAuthStore } from "pocketbase";
 import { ERROR_CODES, createAppError } from "../utils/errors.js";
 
 export const POCKETBASE_AUTH_STORAGE_KEY = "dgl_pb_auth_v1";
+export const POCKETBASE_DEVICE_ID_STORAGE_KEY = "dgl_device_id_v1";
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+let _fallbackClientDeviceId = "";
+
+export function getOrCreateClientDeviceId() {
+  const isValid = (val) => typeof val === "string" && /^[a-zA-Z0-9_-]{8,64}$/.test(val);
+  try {
+    if (typeof localStorage !== "undefined") {
+      const existing = localStorage.getItem(POCKETBASE_DEVICE_ID_STORAGE_KEY);
+      if (isValid(existing)) return existing;
+    }
+  } catch (_) {}
+
+  if (isValid(_fallbackClientDeviceId)) return _fallbackClientDeviceId;
+
+  let generated = "";
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      generated = "dgl_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+  } catch (_) {}
+  if (!isValid(generated)) {
+    generated =
+      "dgl_" +
+      Date.now().toString(36) +
+      "_" +
+      Math.random().toString(36).slice(2, 12) +
+      Math.random().toString(36).slice(2, 10);
+  }
+  _fallbackClientDeviceId = generated;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(POCKETBASE_DEVICE_ID_STORAGE_KEY, generated);
+    }
+  } catch (_) {}
+  return generated;
+}
 
 let _pbInstance = null;
 let _pbBaseUrl = "";
@@ -130,6 +168,23 @@ export function mapPocketBaseError(err, fallbackMessage = "Lỗi kết nối má
       legacyCode: hookCode || (status === 401 ? "UNAUTHENTICATED" : "PERMISSION_DENIED"),
       message: rawMessage,
       userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "SAFETY_BLOCK") {
+    return createAppError(ERROR_CODES.SAFETY_BLOCK, {
+      legacyCode: "SAFETY_BLOCK",
+      message: rawMessage,
+      userMessage: rawMessage,
+      cause: err
+    });
+  }
+  if (hookCode === "PIN_CONFLICT") {
+    return createAppError(ERROR_CODES.CONFLICT, {
+      legacyCode: "PIN_CONFLICT",
+      message: rawMessage,
+      userMessage: rawMessage,
+      retryable: false,
       cause: err
     });
   }
@@ -349,10 +404,11 @@ export async function loginWithPin(slug, pin, targetRole = "caddie", options = {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   const prevAuth = getAuthState(pb);
   const keepSystemAdmin = prevAuth.isSystemAdmin && options.overwriteSystemAdmin !== true;
+  const clientDeviceId = options.clientDeviceId || getOrCreateClientDeviceId();
   return _withTimeout(async (signal) => {
     const res = await pb.send("/api/dgl/pin-login", {
       method: "POST",
-      body: { slug, pin, targetRole },
+      body: { slug, pin, targetRole, clientDeviceId },
       signal,
       requestKey: null
     });
@@ -685,6 +741,34 @@ export async function syncTournamentAdmin(payload, options = {}) {
         requestKey: null
       }),
     options.timeoutMs || 20000
+  );
+}
+
+export async function patchEntityMetaAdmin(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/admin/entity-meta", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 12000
+  );
+}
+
+export async function patchEntityPinsAdmin(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/admin/entity-pins", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 12000
   );
 }
 
@@ -1148,6 +1232,8 @@ export async function subscribeTournamentMatches(slug, callback, options = {}) {
 
 export const PocketBaseAdapter = Object.freeze({
   POCKETBASE_AUTH_STORAGE_KEY,
+  POCKETBASE_DEVICE_ID_STORAGE_KEY,
+  getOrCreateClientDeviceId,
   getPocketBaseConfig,
   isPocketBaseConfigured,
   mapPocketBaseError,
@@ -1168,6 +1254,8 @@ export const PocketBaseAdapter = Object.freeze({
   writeStartHole,
   writeEntityLock,
   syncTournamentAdmin,
+  patchEntityMetaAdmin,
+  patchEntityPinsAdmin,
   inspectFirebaseStandbyAdmin,
   purgeFirebaseStandbyAdmin,
   getPrivatePins,

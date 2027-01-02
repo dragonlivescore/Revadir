@@ -116,7 +116,8 @@ export default defineConfig(({ mode }) => ({
           }
           if (
             normalized.includes("/node_modules/pocketbase") ||
-            normalized.includes("/js/services/pocketbase-adapter.js")
+            normalized.includes("/js/services/pocketbase-adapter.js") ||
+            normalized.includes("/js/services/pocketbase-admin-sync.js")
           ) {
             return "pocketbase";
           }

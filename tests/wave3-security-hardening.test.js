@@ -372,8 +372,8 @@ describe("Wave 3 Security Hardening (Option A)", () => {
     });
     const okRes = okRun.handler(okRun.fakeEvent);
     expect(okRes.ok).toBe(true);
-    const ipEntries = Array.from(attemptsStore.keys()).filter((k) => k.startsWith("ip:"));
-    expect(ipEntries).toHaveLength(0);
+    const devEntries = Array.from(attemptsStore.keys()).filter((k) => k.startsWith("dev:"));
+    expect(devEntries).toHaveLength(0);
 
     // Omitting targetRole MUST enforce admin scope (rejects caddie PIN with WRONG_ROLE and records under :admin:)
     const omittedRun = runPinLoginHookVm({

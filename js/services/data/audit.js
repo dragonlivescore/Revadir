@@ -527,13 +527,19 @@ export const auditMixin = {
       lockUpdatedAt: now
     };
 
-    let clearedAnyOverride = false;
+    const clearedEntities = [];
     if (toStatus === "OFFICIAL" || toStatus === "ARCHIVED") {
       const clearOverrides = (list, subCol, lockMapKey) => {
+        const entityType = subCol === "matches" ? "match" : "flight";
         list.forEach((item) => {
           if (item.adminUnlockedOverride) {
             item.adminUnlockedOverride = false;
-            clearedAnyOverride = true;
+            clearedEntities.push({
+              entityType,
+              entityId: item.id,
+              action: "patch",
+              meta: { adminUnlockedOverride: false }
+            });
             rtdbUpdates[`${subCol}/${item.id}/adminUnlockedOverride`] = false;
             controlUpdates[`${lockMapKey}/${item.id}/adminUnlockedOverride`] = false;
           }
@@ -549,9 +555,15 @@ export const auditMixin = {
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: clearedAnyOverride,
+          includeEntities: false,
           includePins: false
         });
+        if (clearedEntities.length > 0) {
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entities: clearedEntities,
+            allowInArchived: true
+          });
+        }
       } else {
         if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
           await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);

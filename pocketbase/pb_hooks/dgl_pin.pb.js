@@ -37,11 +37,25 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
 
   const nowMs = Date.now();
   const roleScope = isAdminTarget ? "admin" : "caddie";
-  const ipHash = lib.hashIpKey(lib.extractClientIp(e));
+  const clientIp = lib.extractClientIp(e);
+  const ipHash = lib.hashIpKey(clientIp);
+  const rawDeviceId = body.clientDeviceId || lib.getRequestHeader(e, "X-DGL-Device-Id") || "";
+  const deviceHash = lib.hashDeviceKey(clientIp, rawDeviceId);
+  const deviceScopeKey = `dev:${slug}:${roleScope}:${deviceHash}`;
   const ipScopeKey = `ip:${slug}:${roleScope}:${ipHash}`;
   const globalScopeKey = `global:${slug}:${roleScope}`;
 
-  const checkRateLimit = (scopeKey, isGlobal) => {
+  const formatRateLimitMessage = (scopeKind, waitSec) => {
+    if (scopeKind === "global") {
+      return `Cổng nhập mã PIN đang tạm bảo vệ chống dò tự động. Vui lòng thử lại sau ${waitSec} giây.`;
+    }
+    if (scopeKind === "ip") {
+      return `Mạng Wi-Fi/4G hiện tại có quá nhiều lượt nhập sai mã PIN liên tiếp. Vui lòng thử lại sau ${waitSec} giây.`;
+    }
+    return `Nhập sai mã PIN quá ${lib.PIN_RATE_LIMIT_CONFIG.maxFailuresBeforeLock} lần trên thiết bị này. Vui lòng thử lại sau ${waitSec} giây.`;
+  };
+
+  const checkRateLimit = (scopeKey, scopeKind) => {
     let rec = null;
     try {
       rec = $app.findFirstRecordByFilter(
@@ -62,22 +76,24 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
     const lockedUntil = Number(rec.getFloat("lockedUntil")) || 0;
     if (lockedUntil > nowMs) {
       const waitSec = Math.max(1, Math.ceil((lockedUntil - nowMs) / 1000));
-      const text = isGlobal
-        ? `Cổng nhập mã PIN đang tạm bảo vệ chống dò tự động. Vui lòng thử lại sau ${waitSec} giây.`
-        : `Nhập sai mã PIN quá ${lib.PIN_RATE_LIMIT_CONFIG.maxFailuresBeforeLock} lần. Vui lòng thử lại sau ${waitSec} giây.`;
-      throw lib.fail(429, "PIN_RATE_LIMITED", text);
+      throw lib.fail(429, "PIN_RATE_LIMITED", formatRateLimitMessage(scopeKind, waitSec));
     }
+  };
+
+  const getScopeWindowMs = (scopeKind) => {
+    if (scopeKind === "global") return lib.PIN_RATE_LIMIT_CONFIG.globalWindowMs;
+    if (scopeKind === "ip") return lib.PIN_RATE_LIMIT_CONFIG.ipWindowMs;
+    return lib.PIN_RATE_LIMIT_CONFIG.deviceWindowMs || 15 * 60 * 1000;
   };
 
   const recordPinFailuresAtomic = () => {
     const out = {
+      device: { failCount: 0, lockSec: 0 },
       ip: { failCount: 0, lockSec: 0 },
       global: { failCount: 0, lockSec: 0 }
     };
-    const updateOne = (txApp, scopeKey, isGlobal) => {
-      const windowMs = isGlobal
-        ? lib.PIN_RATE_LIMIT_CONFIG.globalWindowMs
-        : lib.PIN_RATE_LIMIT_CONFIG.ipWindowMs;
+    const updateOne = (txApp, scopeKey, scopeKind) => {
+      const windowMs = getScopeWindowMs(scopeKind);
       let rec = null;
       try {
         rec = txApp.findFirstRecordByFilter(
@@ -101,9 +117,10 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
       const prevLockedUntil = Number(rec.getFloat("lockedUntil")) || 0;
       const lockExpired = prevLockedUntil > 0 && nowMs >= prevLockedUntil;
       const windowExpired = prevLast > 0 && nowMs - prevLast > windowMs;
-      let nextCount = lockExpired && isGlobal ? 0 : windowExpired ? 0 : rec.getInt("failCount") || 0;
+      // H-01: Bắt buộc reset `failCount` về 0 ngay khi hết thời gian khóa (`lockExpired`) ở MỌI tầng
+      let nextCount = lockExpired || windowExpired ? 0 : rec.getInt("failCount") || 0;
       nextCount += 1;
-      const lockSec = lib.computeLockoutSeconds(nextCount, isGlobal, roleScope);
+      const lockSec = lib.computeLockoutSeconds(nextCount, scopeKind, roleScope);
       rec.set("failCount", nextCount);
       rec.set("lastAttemptAt", nowMs);
       if (lockSec > 0) {
@@ -116,8 +133,9 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
     };
     try {
       $app.runInTransaction((txApp) => {
-        out.ip = updateOne(txApp, ipScopeKey, false);
-        out.global = updateOne(txApp, globalScopeKey, true);
+        out.device = updateOne(txApp, deviceScopeKey, "device");
+        out.ip = updateOne(txApp, ipScopeKey, "ip");
+        out.global = updateOne(txApp, globalScopeKey, "global");
       });
     } catch (err) {
       try {
@@ -127,12 +145,12 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
     return out;
   };
 
-  const clearIpRateLimit = () => {
+  const clearDeviceRateLimit = () => {
     try {
       const rec = $app.findFirstRecordByFilter(
         "pin_login_attempts",
         "scope_key = {:k}",
-        { k: ipScopeKey }
+        { k: deviceScopeKey }
       );
       if (rec) {
         $app.delete(rec);
@@ -142,29 +160,23 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
 
   const rejectWithRateLimit = (status, code, baseMsg) => {
     const state = recordPinFailuresAtomic();
-    const ipState = state.ip;
-    const globalState = state.global;
-    if (ipState.lockSec > 0) {
-      throw lib.fail(
-        429,
-        "PIN_RATE_LIMITED",
-        `Nhập sai mã PIN quá ${lib.PIN_RATE_LIMIT_CONFIG.maxFailuresBeforeLock} lần. Vui lòng thử lại sau ${ipState.lockSec} giây.`
-      );
+    if (state.device.lockSec > 0) {
+      throw lib.fail(429, "PIN_RATE_LIMITED", formatRateLimitMessage("device", state.device.lockSec));
     }
-    if (globalState.lockSec > 0) {
-      throw lib.fail(
-        429,
-        "PIN_RATE_LIMITED",
-        `Cổng nhập mã PIN đang tạm bảo vệ chống dò tự động. Vui lòng thử lại sau ${globalState.lockSec} giây.`
-      );
+    if (state.ip.lockSec > 0) {
+      throw lib.fail(429, "PIN_RATE_LIMITED", formatRateLimitMessage("ip", state.ip.lockSec));
     }
-    const remaining = lib.PIN_RATE_LIMIT_CONFIG.maxFailuresBeforeLock - ipState.failCount;
+    if (state.global.lockSec > 0) {
+      throw lib.fail(429, "PIN_RATE_LIMITED", formatRateLimitMessage("global", state.global.lockSec));
+    }
+    const remaining = lib.PIN_RATE_LIMIT_CONFIG.maxFailuresBeforeLock - state.device.failCount;
     const hint = remaining >= 1 && remaining <= 2 ? ` (còn ${remaining} lần thử)` : "";
     throw lib.fail(status, code, `${baseMsg}${hint}`);
   };
 
-  checkRateLimit(globalScopeKey, true);
-  checkRateLimit(ipScopeKey, false);
+  checkRateLimit(globalScopeKey, "global");
+  checkRateLimit(ipScopeKey, "ip");
+  checkRateLimit(deviceScopeKey, "device");
 
   const pinHash = lib.computePinHash(slug, cleanPin);
   let claim = null;
@@ -204,7 +216,7 @@ routerAdd("POST", "/api/dgl/pin-login", (e) => {
     }
   }
 
-  clearIpRateLimit();
+  clearDeviceRateLimit();
 
   // Tạo hoặc cập nhật bản ghi auth trong collection `caddies` theo (slug, pin_hash)
   let caddieRec = null;

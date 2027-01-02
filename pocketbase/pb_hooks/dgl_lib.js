@@ -12,7 +12,12 @@ const DEFAULT_AUTO_LOCK_DELAY_SEC = 60;
 const MAX_BACKUPS_PER_TOURNAMENT = 30;
 const PIN_RATE_LIMIT_CONFIG = {
   maxFailuresBeforeLock: 5,
-  ipWindowMs: 15 * 60 * 1000,
+  deviceWindowMs: 15 * 60 * 1000,
+  ipWindowMs: 5 * 60 * 1000,
+  ipAdminThreshold: 15,
+  ipAdminLockSec: 180,
+  ipCaddieThreshold: 38,
+  ipCaddieLockSec: 120,
   globalWindowMs: 2 * 60 * 1000,
   globalAdminThreshold: 20,
   globalAdminLockSec: 30,
@@ -112,12 +117,41 @@ function hashIpKey(ip) {
 }
 
 /**
- * Tính số giây khóa tạm thời lũy tiến dựa trên số lần nhập sai PIN.
+ * Chuẩn hóa mã định danh thiết bị lưu ở `localStorage` của trình duyệt client.
  */
-function computeLockoutSeconds(failCount, isGlobal, targetRole) {
+function sanitizeClientDeviceId(rawDeviceId) {
+  const s = String(rawDeviceId || "").trim();
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(s)) return "";
+  return s;
+}
+
+/**
+ * Băm cặp `(IP đã chuẩn hóa + clientDeviceId)` để tách hạn mức 5 lần sai/thiết bị
+ * dưới cùng 1 IP NAT của Wi-Fi Clubhouse / 4G CGNAT (H-01).
+ */
+function hashDeviceKey(ip, rawDeviceId) {
+  const normIp = normalizeClientIp(ip);
+  const cleanDev = sanitizeClientDeviceId(rawDeviceId) || "no_device_id";
+  return hashStringShort("dgl_dev_v1:" + normIp + ":" + cleanDev);
+}
+
+/**
+ * Tính số giây khóa tạm thời dựa trên số lần nhập sai PIN theo 3 tầng:
+ *   - "device" (hoặc boolean `false` tương thích cũ): 5 lần sai / 15 phút / thiết bị -> 120s..900s
+ *   - "ip": 38 lần sai / 5 phút / IP NAT cho Caddie (120s), 15 lần / 5 phút cho Admin (180s)
+ *   - "global" (hoặc boolean `true` tương thích cũ): chống botnet phân tán toàn giải
+ */
+function computeLockoutSeconds(failCount, scopeKindOrIsGlobal, targetRole) {
   const count = Number(failCount) || 0;
-  if (isGlobal) {
-    const isAdmin = String(targetRole || "").toLowerCase() === "admin";
+  const isAdmin = String(targetRole || "").toLowerCase() === "admin";
+  const scopeKind =
+    scopeKindOrIsGlobal === true || scopeKindOrIsGlobal === "global"
+      ? "global"
+      : scopeKindOrIsGlobal === "ip"
+        ? "ip"
+        : "device";
+
+  if (scopeKind === "global") {
     const threshold = isAdmin
       ? PIN_RATE_LIMIT_CONFIG.globalAdminThreshold
       : PIN_RATE_LIMIT_CONFIG.globalCaddieThreshold;
@@ -125,6 +159,18 @@ function computeLockoutSeconds(failCount, isGlobal, targetRole) {
       return isAdmin
         ? PIN_RATE_LIMIT_CONFIG.globalAdminLockSec
         : PIN_RATE_LIMIT_CONFIG.globalCaddieLockSec;
+    }
+    return 0;
+  }
+
+  if (scopeKind === "ip") {
+    const threshold = isAdmin
+      ? PIN_RATE_LIMIT_CONFIG.ipAdminThreshold
+      : PIN_RATE_LIMIT_CONFIG.ipCaddieThreshold;
+    if (count >= threshold) {
+      return isAdmin
+        ? PIN_RATE_LIMIT_CONFIG.ipAdminLockSec
+        : PIN_RATE_LIMIT_CONFIG.ipCaddieLockSec;
     }
     return 0;
   }
@@ -1689,6 +1735,8 @@ module.exports = {
   normalizeClientIp,
   extractClientIp,
   hashIpKey,
+  sanitizeClientDeviceId,
+  hashDeviceKey,
   computeLockoutSeconds,
   isForbiddenObjectKey,
   RTDB_PURGE_SLUG_BRANCHES,

@@ -1,11 +1,26 @@
 ---
 name: multi-role-review-ship
 description: >-
-  Use this skill when executing multi-module roadmap/sprint tasks or when the user asks to
-  divide roles and thoroughly review code ("chia vai check kỹ lại code") before shipping.
+  Use this skill automatically after any non-UI code change or feature addition to run an
+  independent multi-role diff review, as well as when executing multi-module roadmap/sprint
+  tasks or when the user asks to divide roles and thoroughly review code ("chia vai check kỹ lại code") before shipping.
 ---
 
 # Quy trình Chia Vai Triển Khai & Code Review Độc Lập
+
+## Chế độ Post-Change Independent Diff Review (Bắt buộc sau mọi sửa/bổ sung code Non-UI)
+Áp dụng cho mọi thay đổi/bổ sung không phải chỉnh sửa giao diện thuần túy (CSS/Tailwind tĩnh, layout/copy không đổi logic/handler/`id`/dữ liệu):
+
+1. **Tự kiểm tra sơ bộ**: Chạy test/build/syntax check (`npm.cmd test`, `npm.cmd run build`, `node --check` nếu chạm Worker/PocketBase hooks) trên bản sửa vừa làm.
+2. **Chia 2 subagent `research` (read-only) chạy song song kiểm tra độc lập trên `git diff` & các file liên quan**:
+   - **Reviewer A (Logic, Data, Sync, Security & Regression)**: Soi kỹ chính các đoạn code mới thêm/sửa về edge case, race condition, null/undefined, mutation in-place, privacy/auth, offline/failover và tương thích runtime (Worker / PocketBase JSVM).
+   - **Reviewer B (Contracts, Callers, Side-effects & Test Coverage)**: Kiểm tra các nơi gọi hàm (callers/exports), hợp đồng DOM/ID/`App.*`, `htmlCache`/keyed patcher, ảnh hưởng CI/bundle budget và độ phủ test hồi quy cho nhánh mới sửa.
+3. **Phân loại & Vá dứt điểm**: Phân nhóm lỗi theo **CRITICAL / MODERATE / MINOR** kèm `file:line`. Vá toàn bộ **CRITICAL** và **MODERATE** trước khi kết luận hoàn thành; chạy lại cổng kiểm chứng sau khi vá (nếu bản vá lớn hoặc chạm nhiều module, chạy vòng check xác nhận lại).
+4. **Báo cáo ngắn gọn**: Nêu rõ kết quả kiểm tra độc lập của 2 vai (hoặc các lỗi đã phát hiện & vá triệt để) trong phản hồi bàn giao.
+
+---
+
+## Chế độ Full Multi-Module Sprint / Audit
 
 ## Pha 1 — Khảo sát song song & Baseline
 1. Chạy `npm.cmd test` lấy mốc baseline.

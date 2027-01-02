@@ -12,15 +12,12 @@
  */
 
 import { isStrokePlayFormat, isPeoriaFormat, isPeoriaPublicRevealed } from "../../engines/stroke-play-engine.js";
-import { hasValidTournamentPayload } from "./constants.js";
+import { hasValidTournamentPayload, sanitizeTournamentSlug } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { appScheduler } from "../lifecycle-scheduler.js";
 import { createLogger } from "../../utils/logger.js";
 
 const log = createLogger("sync-pb");
-
-const PB_PRESENCE_HEARTBEAT_MS = 45 * 1000;
-const PB_STATS_POLL_MS = 15 * 1000;
 
 let _pbAdapterPromise = null;
 
@@ -82,6 +79,28 @@ function _mapPbMatchRecordToSharded(rec) {
   };
 }
 
+function _readPocketBaseJwtExpSeconds(token) {
+  if (!token || typeof token !== "string") return 0;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return 0;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, "=");
+    const jsonStr =
+      typeof atob === "function"
+        ? atob(padded)
+        : typeof Buffer !== "undefined"
+          ? Buffer.from(padded, "base64").toString("utf8")
+          : "";
+    if (!jsonStr) return 0;
+    const payload = JSON.parse(jsonStr);
+    const exp = Number(payload?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
 export const syncPocketbaseMixin = {
   async _loadPocketBaseAdapter() {
     if (!_pbAdapterPromise) {
@@ -90,28 +109,77 @@ export const syncPocketbaseMixin = {
     return _pbAdapterPromise;
   },
 
-  getPocketBaseAuthSummary() {
+  getPocketBaseSessionState() {
+    const empty = {
+      isAuthenticated: false,
+      expired: false,
+      isAdmin: false,
+      isSystemAdmin: false,
+      isTournamentAdmin: false,
+      isCaddie: false,
+      role: "",
+      uid: "",
+      rawId: "",
+      slug: "",
+      entityType: "",
+      entityId: "",
+      tournamentPbId: "",
+      email: "",
+      collectionName: ""
+    };
     try {
       const raw = typeof localStorage !== "undefined" ? localStorage.getItem("dgl_pb_auth_v1") : "";
-      if (!raw) return { isAdmin: false, isSystemAdmin: false, email: "", collectionName: "" };
+      if (!raw) return empty;
       const parsed = JSON.parse(raw);
-      const token = String(parsed?.token || "");
+      const token = String(parsed?.token || "").trim();
       const rec = parsed?.record || parsed?.model || null;
-      if (!token || !rec) return { isAdmin: false, isSystemAdmin: false, email: "", collectionName: "" };
+      if (!token || !rec || typeof rec !== "object") return empty;
+
+      const expSec = _readPocketBaseJwtExpSeconds(token);
+      if (expSec <= 0 || expSec * 1000 <= Date.now() + 5000) {
+        return { ...empty, expired: true };
+      }
+
       const colName = String(rec.collectionName || "");
+      const recRole = String(rec.role || "");
       const isSystemAdmin = colName === "_superusers" || colName === "admins";
-      const isAdmin =
-        isSystemAdmin ||
-        (colName === "caddies" && rec.role === "admin");
+      const isTournamentAdmin = isSystemAdmin || (colName === "caddies" && recRole === "admin");
+      const isCaddie = colName === "caddies" && recRole === "caddie";
+      const rawId = String(rec.id || "").trim();
+
       return {
-        isAdmin,
+        isAuthenticated: true,
+        expired: false,
+        isAdmin: isTournamentAdmin,
         isSystemAdmin,
+        isTournamentAdmin,
+        isCaddie,
+        role: isTournamentAdmin ? "admin" : isCaddie ? "caddie" : "",
+        uid: rawId ? `pb_${rawId}` : "",
+        rawId,
+        slug: sanitizeTournamentSlug(rec.slug || ""),
+        entityType: String(rec.entityType || ""),
+        entityId: String(rec.entityId || ""),
+        tournamentPbId: String(rec.tournament || ""),
         email: String(rec.email || ""),
         collectionName: colName
       };
     } catch (_) {
+      return empty;
+    }
+  },
+
+  getPocketBaseAuthSummary() {
+    const s = this.getPocketBaseSessionState();
+    if (!s.isAuthenticated) {
       return { isAdmin: false, isSystemAdmin: false, email: "", collectionName: "" };
     }
+    return {
+      isAdmin: s.isAdmin,
+      isSystemAdmin: s.isSystemAdmin,
+      email: s.email,
+      collectionName: s.collectionName
+    };
   },
 
   async loginPocketBaseAdmin(email, password) {
@@ -610,116 +678,13 @@ export const syncPocketbaseMixin = {
   },
 
   async _startPocketBasePresenceHeartbeat(pbAdapter, isStaleFn = null) {
-    const scheduler = this._scheduler || appScheduler;
-    scheduler.cancel("pb:presence-heartbeat");
-    if (this._pbPresenceTimer) {
-      this._pbPresenceTimer = null;
-    }
-    const authState = pbAdapter.getAuthState();
-    if (!authState.isAuthenticated || !this._pbTournamentId || !this.tournamentSlug) return;
-
-    const genAtStart = Number(this._pbSubGeneration) || 0;
-    const slugAtStart = this.tournamentSlug;
-    const isGuardStale = () =>
-      this.engine !== "pocketbase" ||
-      this.tournamentSlug !== slugAtStart ||
-      (Number(this._pbSubGeneration) || 0) !== genAtStart ||
-      (typeof isStaleFn === "function" && isStaleFn());
-
-    const sendHeartbeat = async () => {
-      if (isGuardStale()) {
-        scheduler.cancel("pb:presence-heartbeat");
-        this._pbPresenceTimer = null;
-        return;
-      }
-      if (typeof document !== "undefined" && document.hidden) return;
-      try {
-        const sid = this._getPresenceSessionId?.() || `pb_${Date.now()}`;
-        const role = this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin ? "admin" : "caddie";
-        const rec = await pbAdapter.upsertPresence({
-          tournamentPbId: this._pbTournamentId,
-          slug: this.tournamentSlug,
-          sessionId: sid,
-          role,
-          uid: authState.uid,
-          entityType: this.clientContext.caddieEntityType || "",
-          entityId: this.clientContext.caddieEntityId || ""
-        });
-        if (rec?.id && !isGuardStale()) this._pbPresenceRecordId = rec.id;
-      } catch (_) {}
-    };
-
-    await sendHeartbeat();
-    if (isGuardStale()) return;
-    this._pbPresenceTimer = scheduler.scheduleInterval(
-      "pb:presence-heartbeat",
-      sendHeartbeat,
-      PB_PRESENCE_HEARTBEAT_MS,
-      { group: "presence", pauseWhenHidden: true }
-    );
+    const { startPbPresenceHeartbeat } = await import("../pocketbase-admin-sync.js");
+    return startPbPresenceHeartbeat(this, pbAdapter, isStaleFn);
   },
 
   async _startPocketBaseAdminStatsPoll(pbAdapter, isStaleFn = null) {
-    const scheduler = this._scheduler || appScheduler;
-    scheduler.cancel("pb:stats-poll");
-    if (this._pbStatsTimer) {
-      this._pbStatsTimer = null;
-    }
-    const authState = pbAdapter.getAuthState();
-    if (!authState.isTournamentAdmin || !this.tournamentSlug) return;
-
-    const genAtStart = Number(this._pbSubGeneration) || 0;
-    const slugAtStart = this.tournamentSlug;
-    const isGuardStale = () =>
-      this.engine !== "pocketbase" ||
-      this.tournamentSlug !== slugAtStart ||
-      (Number(this._pbSubGeneration) || 0) !== genAtStart ||
-      (typeof isStaleFn === "function" && isStaleFn());
-
-    const pollStats = async () => {
-      if (isGuardStale()) {
-        scheduler.cancel("pb:stats-poll");
-        this._pbStatsTimer = null;
-        return;
-      }
-      if (typeof document !== "undefined" && document.hidden) return;
-      try {
-        const res = await pbAdapter.fetchServerStats(this.tournamentSlug);
-        if (res?.ok && !isGuardStale()) {
-          const total = Number(res.presence?.total) || 0;
-          const caddie = Number(res.presence?.caddie) || 0;
-          const admin = Number(res.presence?.admin) || 0;
-          const sseClients = Number(res.sseClients) || 0;
-          const now = Date.now();
-          this.presenceStats = {
-            ...this.presenceStats,
-            supported: true,
-            total,
-            caddie,
-            admin,
-            wsTotal: sseClients,
-            sseClients,
-            peakTotal: Math.max(Number(this.presenceStats?.peakTotal) || 0, total),
-            peakCaddie: Math.max(Number(this.presenceStats?.peakCaddie) || 0, caddie),
-            peakAdmin: Math.max(Number(this.presenceStats?.peakAdmin) || 0, admin),
-            peakWsTotal: Math.max(Number(this.presenceStats?.peakWsTotal) || 0, sseClients),
-            updatedAt: now
-          };
-          if (typeof this.onPresenceChange === "function") {
-            this.onPresenceChange({ ...this.presenceStats });
-          }
-        }
-      } catch (_) {}
-    };
-
-    await pollStats();
-    if (isGuardStale()) return;
-    this._pbStatsTimer = scheduler.scheduleInterval(
-      "pb:stats-poll",
-      pollStats,
-      PB_STATS_POLL_MS,
-      { group: "stats", pauseWhenHidden: true }
-    );
+    const { startPbAdminStatsPoll } = await import("../pocketbase-admin-sync.js");
+    return startPbAdminStatsPoll(this, pbAdapter, isStaleFn);
   },
 
   async _refreshPocketBaseTransport() {

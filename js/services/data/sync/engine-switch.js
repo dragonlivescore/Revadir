@@ -635,7 +635,9 @@ export const syncEngineSwitchMixin = {
         affectsData: false
       });
     }
-    const res = await this._writeFullTournamentToPocketBase(this.tournamentSlug, latest);
+    const res = await this._writeFullTournamentToPocketBase(this.tournamentSlug, latest, {
+      overwriteScores: true
+    });
     const itemCount = isStrokePlayFormat(latest.settings.formatType)
       ? latest.flights.length
       : latest.matches.length;
@@ -722,7 +724,8 @@ export const syncEngineSwitchMixin = {
 
       const preSwitchDigest = computeTournamentParityDigest(enriched);
       await this._writeFullShardedTournamentRemote(this.tournamentSlug, enriched, {
-        requiredEngine: targetEngine
+        requiredEngine: targetEngine,
+        overwriteScores: true
       });
 
       // Đọc kiểm chứng ngay trên DB đích trước khi phát tín hiệu chuyển toàn giải!

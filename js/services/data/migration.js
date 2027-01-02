@@ -6,7 +6,7 @@ import { clampHoleForCombo, normalizeCourseComboId } from "../../config/courses.
 import { MatchPlayEngine, normalizeMatchDay } from "../../engines/match-play-engine.js";
 import { StrokePlayEngine, isStrokePlayFormat, isPeoriaFormat, normalizeTeamDivisionCode } from "../../engines/stroke-play-engine.js";
 import { sanitizeClubName } from "./branding.js";
-import { sanitizeTournamentSlug, formatDateRangeVN } from "./constants.js";
+import { sanitizeTournamentSlug } from "./constants.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { createLogger } from "../../utils/logger.js";
 
@@ -120,94 +120,16 @@ export const migrationMixin = {
     };
   },
 
+  async _writePocketBaseEntityMeta(slug, payload = {}) {
+    const { executePbEntityMeta } = await import("../pocketbase-admin-sync.js");
+    return executePbEntityMeta(this, slug, payload);
+  },
+
   async _writeFullTournamentToPocketBase(slug, normalizedData, options = {}) {
     const cleanSlug = sanitizeTournamentSlug(slug);
     if (!cleanSlug || !this.isPocketBaseConfigured()) return null;
-
-    await this._ensurePrivateVaultLoaded(cleanSlug);
-    const normalized = this.normalizeTournament(normalizedData);
-    const now = this.nowServer();
-    const publicSettings = this._sanitizeSettingsForPublic(normalized.settings);
-    const includeEntities = options.includeEntities !== false;
-    const includePins = options.includePins !== false;
-
-    const payload = {
-      slug: cleanSlug,
-      schemaVersion: 6,
-      storageLayout: "sharded_v2",
-      settings: publicSettings,
-      meta: {
-        name: String(publicSettings.name || publicSettings.tournamentName || cleanSlug),
-        subtitle: String(publicSettings.subtitle || "Dragon Golf Links"),
-        startDate: String(publicSettings.startDate || ""),
-        endDate: String(publicSettings.endDate || ""),
-        dateRangeText: formatDateRangeVN(publicSettings.startDate, publicSettings.endDate),
-        formatType: String(publicSettings.formatType || "stroke_net"),
-        courseCombo: String(publicSettings.courseCombo || "AB"),
-        activeCourseCombos: Array.isArray(publicSettings.activeCourseCombos)
-          ? publicSettings.activeCourseCombos
-          : [String(publicSettings.courseCombo || "AB")],
-        bannerThumbUrl: String(publicSettings.bannerThumbUrl || ""),
-        status: String(publicSettings.resultStatus || "LIVE").trim()
-      }
-    };
-    if (typeof options.isPublicOnPortal === "boolean") {
-      payload.isPublicOnPortal = options.isPublicOnPortal;
-    }
-    if (options.clearRtdbPurgePause === true) {
-      payload.clearRtdbPurgePause = true;
-    }
-
-    if (includeEntities) {
-      payload.flights = normalized.flights.map((fl) =>
-        this._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
-      );
-      payload.matches = normalized.matches.map((m) =>
-        this._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
-      );
-    }
-
-    if (includePins) {
-      const vault = options.vaultOverride || this._extractVaultFromNormalized(normalized, cleanSlug);
-      payload.privatePins = {
-        adminPin: vault.adminPin || "",
-        flightPins: vault.flightPins || {},
-        matchPins: vault.matchPins || {},
-        updatedAt: now
-      };
-      const pinClaims = {};
-      if (vault.adminPin) {
-        const h = await this.computePinHash(cleanSlug, vault.adminPin);
-        if (h) pinClaims[h] = { role: "admin", entityType: "tournament", entityId: "admin" };
-      }
-      for (const [fid, rawP] of Object.entries(vault.flightPins || {})) {
-        const h = await this.computePinHash(cleanSlug, rawP);
-        if (h) pinClaims[h] = { role: "caddie", entityType: "flight", entityId: fid };
-      }
-      for (const [mid, rawP] of Object.entries(vault.matchPins || {})) {
-        const h = await this.computePinHash(cleanSlug, rawP);
-        if (h) pinClaims[h] = { role: "caddie", entityType: "match", entityId: mid };
-      }
-      payload.pinClaims = pinClaims;
-    }
-
-    const pbAdapter = await this._loadPocketBaseAdapter();
-    const res = await pbAdapter.syncTournamentAdmin(payload);
-    if (res?.pbId && cleanSlug === this.tournamentSlug) {
-      this._pbTournamentId = String(res.pbId);
-    }
-    this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
-    this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(payload);
-    if (
-      options.skipStandbyLagBump !== true &&
-      this.standbyState &&
-      this.standbyState.targetEngine === "rtdb"
-    ) {
-      this.standbyState.inSync = false;
-      this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
-    }
-    this._bumpStats();
-    return res;
+    const { executePbFullTournamentSync } = await import("../pocketbase-admin-sync.js");
+    return executePbFullTournamentSync(this, cleanSlug, normalizedData, options);
   },
 
   /**
@@ -225,7 +147,10 @@ export const migrationMixin = {
           : this.getEffectiveEngine();
 
     if (requiredEngine === "pocketbase") {
-      await this._writeFullTournamentToPocketBase(cleanSlug, normalizedData, options);
+      await this._writeFullTournamentToPocketBase(cleanSlug, normalizedData, {
+        ...options,
+        overwriteScores: options.overwriteScores !== false
+      });
       if (cleanSlug === this.tournamentSlug) {
         this.storageLayout = "sharded_v2";
       }
@@ -236,11 +161,15 @@ export const migrationMixin = {
     if (!this.rtdb && this.isRtdbConfigured()) {
       await this.ensureFirebaseRuntimeLoaded?.();
     }
-    await this._ensurePrivateVaultLoaded(cleanSlug);
+    const includePins = options.includePins !== false;
+    const hasInlineAdminPin = Boolean(this._normalizePinValue(normalizedData?.settings?.adminPin, true));
+    await this._ensurePrivateVaultLoaded(cleanSlug, {
+      strict: includePins && !hasInlineAdminPin
+    });
     const normalized = this.normalizeTournament(normalizedData);
     const now = this.nowServer();
     const publicSettings = this._sanitizeSettingsForPublic(normalized.settings);
-    const vault = this._extractVaultFromNormalized(normalized, cleanSlug);
+    const vault = includePins ? this._extractVaultFromNormalized(normalized, cleanSlug) : null;
 
     const shouldHidePeoria =
       isPeoriaFormat(normalized.settings?.formatType) &&
@@ -285,7 +214,9 @@ export const migrationMixin = {
       }
     });
 
-    await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine: "rtdb" });
+    if (includePins && vault) {
+      await this._syncPinVaultAndClaims(cleanSlug, vault, { requiredEngine: "rtdb" });
+    }
 
     if (this.rtdb) {
       if (typeof this.rtdb.ref === "function") {

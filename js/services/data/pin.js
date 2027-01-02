@@ -329,14 +329,28 @@ export const pinMixin = {
     };
   },
 
-  async _readPrivateVaultRemote(cleanSlug) {
+  _isAdminVaultAuthorized() {
+    return Boolean(
+      this.clientContext?.adminUnlocked ||
+        this.authStatus?.isSystemAdmin ||
+        this.getPocketBaseAuthSummary?.()?.isAdmin
+    );
+  },
+
+  async _readPrivateVaultRemoteDetailed(cleanSlug) {
     const readPocketBase = async () => {
-      if (!this.isPocketBaseConfigured()) return null;
+      if (!this.isPocketBaseConfigured()) return { status: "unavailable", data: null, error: null };
       try {
         const pbAdapter = await this._loadPocketBaseAdapter();
-        return await pbAdapter.getPrivatePins(cleanSlug);
-      } catch (_) {
-        return null;
+        if (typeof pbAdapter.getPrivatePins !== "function") {
+          return { status: "not_found", data: null, error: null };
+        }
+        const data = await pbAdapter.getPrivatePins(cleanSlug);
+        return data && typeof data === "object"
+          ? { status: "found", data, error: null }
+          : { status: "not_found", data: null, error: null };
+      } catch (err) {
+        return { status: "error", data: null, error: err };
       }
     };
 
@@ -344,48 +358,106 @@ export const pinMixin = {
       if (!this.rtdb && this.isRtdbConfigured?.()) {
         await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
       }
-      if (!this.rtdb) return null;
+      if (!this.rtdb) return { status: "unavailable", data: null, error: null };
       try {
         const snap = await this.rtdb.ref(`${this.rtdbPath}/private_pins/${cleanSlug}`).get();
         this.stats.rtdbEvents++;
         this._bumpStats();
-        return snap.exists() ? snap.val() : null;
-      } catch (e) {
-        return null;
+        return snap.exists()
+          ? { status: "found", data: snap.val(), error: null }
+          : { status: "not_found", data: null, error: null };
+      } catch (err) {
+        return { status: "error", data: null, error: err };
       }
     };
 
-    const preferPb = this.engine === "pocketbase" || (this.engine !== "rtdb" && this.getEffectiveEngine() === "pocketbase");
-    let vault = preferPb ? await readPocketBase() : await readRtdb();
-    if (!vault) {
-      vault = preferPb ? await readRtdb() : await readPocketBase();
+    const preferPb =
+      this.engine === "pocketbase" ||
+      (this.engine !== "rtdb" && this.getEffectiveEngine() === "pocketbase");
+
+    if (preferPb) {
+      // Khi đang chạy PocketBase làm DB chính: không tự ý fallback sang bản mirror RTDB (trễ 5 phút) khi PB lỗi mạng!
+      const pbRes = await readPocketBase();
+      if (pbRes.status !== "unavailable") return pbRes;
+      return readRtdb();
     }
-    return vault;
+
+    const rtdbRes = await readRtdb();
+    if (rtdbRes.status === "found" || rtdbRes.status === "error") return rtdbRes;
+    const pbRes = await readPocketBase();
+    if (pbRes.status === "found") return pbRes;
+    if (rtdbRes.status === "not_found" || pbRes.status === "not_found") {
+      return { status: "not_found", data: null, error: null };
+    }
+    if (pbRes.status === "error") return pbRes;
+    return { status: "unavailable", data: null, error: null };
   },
 
-  async _ensurePrivateVaultLoaded(slug = this.tournamentSlug) {
+  async _readPrivateVaultRemote(cleanSlug) {
+    const res = await this._readPrivateVaultRemoteDetailed(cleanSlug);
+    return res.data;
+  },
+
+  async _ensurePrivateVaultLoaded(slug = this.tournamentSlug, options = {}) {
     const cleanSlug = sanitizeTournamentSlug(slug || this.tournamentSlug);
     if (!cleanSlug || this.mode !== "firebase") return this._privateVaultCache;
-    if (!this.clientContext.adminUnlocked && !this.authStatus.isSystemAdmin) return this._privateVaultCache;
-    if (this._privateVaultCache && this._privateVaultCache.slug === cleanSlug) {
+    if (!this._isAdminVaultAuthorized()) return this._privateVaultCache;
+    if (
+      this._privateVaultCache &&
+      this._privateVaultCache.slug === cleanSlug &&
+      this._privateVaultCache.loaded !== false
+    ) {
       return this._privateVaultCache;
     }
 
-    const vault = await this._readPrivateVaultRemote(cleanSlug);
-    if (vault && typeof vault === "object") {
-      const norm = this._normalizeVaultObject(vault, cleanSlug);
+    const res = await this._readPrivateVaultRemoteDetailed(cleanSlug);
+    if (res.status === "found" && res.data && typeof res.data === "object") {
+      const norm = this._normalizeVaultObject(res.data, cleanSlug);
       this._privateVaultCache = {
         slug: cleanSlug,
+        loaded: true,
+        existsRemote: true,
         adminPin: norm.adminPin,
         flightPins: { ...norm.flightPins },
         matchPins: { ...norm.matchPins }
       };
+      return this._privateVaultCache;
+    }
+
+    if (res.status === "not_found") {
+      this._privateVaultCache = {
+        slug: cleanSlug,
+        loaded: true,
+        existsRemote: false,
+        adminPin: "",
+        flightPins: {},
+        matchPins: {}
+      };
+      return this._privateVaultCache;
+    }
+
+    if (options?.strict === true && (res.status === "error" || res.status === "unavailable")) {
+      throw createAppError(ERROR_CODES.PIN_SYNC_FAILED, {
+        legacyCode: "PIN_VAULT_UNAVAILABLE",
+        message:
+          "Không tải được kho mã PIN từ máy chủ do mạng chập chờn. Đã chặn thao tác lưu để bảo vệ mã PIN hiện có.",
+        userMessage:
+          "Không tải được kho mã PIN từ máy chủ do mạng chập chờn. Đã chặn thao tác lưu để bảo vệ mã PIN hiện có — vui lòng thử lại!",
+        retryable: true,
+        affectsData: false,
+        cause: res.error
+      });
     }
     return this._privateVaultCache;
   },
 
+  async _patchPocketBaseEntityPins(slug, patch = {}) {
+    const { executePbEntityPins } = await import("../pocketbase-admin-sync.js");
+    return executePbEntityPins(this, slug, patch);
+  },
+
   async _loadAdminPinVaultIfUnlocked() {
-    if (this.mode !== "firebase" || !this.tournamentSlug || (!this.clientContext.adminUnlocked && !this.authStatus.isSystemAdmin)) {
+    if (this.mode !== "firebase" || !this.tournamentSlug || !this._isAdminVaultAuthorized()) {
       return null;
     }
     const slug = sanitizeTournamentSlug(this.tournamentSlug);

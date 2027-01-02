@@ -30,12 +30,18 @@ export const caddieActionsMixin = {
   _saveCaddieResumeState(entityType, entityId) {
     const slug = sanitizeTournamentSlug(this.state.currentSlug);
     if (!slug || !entityType || !entityId) return;
-    const uid = DataService.auth?.currentUser?.uid || DataService.authStatus?.uid || "";
+    const isPb = DataService.mode === "firebase" && DataService.engine === "pocketbase";
+    const pbSession = isPb ? DataService.getPocketBaseSessionState?.() : null;
+    const uid = isPb
+      ? pbSession?.uid || ""
+      : DataService.auth?.currentUser?.uid || DataService.authStatus?.uid || "";
+    const engine = DataService.mode !== "firebase" ? "local" : isPb ? "pocketbase" : "rtdb";
     try {
       localStorage.setItem(
         CADDIE_RESUME_STORAGE_KEY,
         JSON.stringify({
           slug,
+          engine,
           entityType,
           entityId,
           uid,
@@ -97,8 +103,38 @@ export const caddieActionsMixin = {
       return;
     }
 
-    // Ở chế độ Firebase: phải chờ onAuthStateChanged khôi phục UID trước khi so khớp
-    if (DataService.mode === "firebase") {
+    // Ở chế độ Server: PocketBase xác thực trực tiếp qua JWT `dgl_pb_auth_v1` (0 KB Firebase SDK),
+    // còn Firebase RTDB chờ `onAuthStateChanged` khôi phục UID trước khi so khớp.
+    if (DataService.mode === "firebase" && DataService.engine === "pocketbase") {
+      const pbSession = DataService.getPocketBaseSessionState?.();
+      const matchesCaddieClaim = Boolean(
+        pbSession?.isAuthenticated &&
+          pbSession.isCaddie &&
+          pbSession.slug === slug &&
+          pbSession.entityType === saved.entityType &&
+          pbSession.entityId === saved.entityId &&
+          (!saved.uid || saved.uid === pbSession.uid)
+      );
+      const matchesAdminTestingCaddie = Boolean(
+        pbSession?.isAuthenticated &&
+          (pbSession.isSystemAdmin || (pbSession.isTournamentAdmin && pbSession.slug === slug)) &&
+          saved.uid &&
+          saved.uid === pbSession.uid
+      );
+      if (!matchesCaddieClaim && !matchesAdminTestingCaddie) {
+        this._clearCaddieResumeState();
+        this._caddieResumeAttemptedForSlug = slug;
+        return;
+      }
+      if (pbSession?.tournamentPbId && !DataService._pbTournamentId) {
+        DataService._pbTournamentId = pbSession.tournamentPbId;
+      }
+    } else if (DataService.mode === "firebase") {
+      if (saved.engine === "pocketbase" || String(saved.uid || "").startsWith("pb_")) {
+        this._clearCaddieResumeState();
+        this._caddieResumeAttemptedForSlug = slug;
+        return;
+      }
       const currentUid = DataService.auth?.currentUser?.uid || DataService.authStatus?.uid || "";
       if (!DataService.authStatus?.initialized && !currentUid) {
         return; // Chờ onSystemAuthStateChange gọi lại _tryResumeCaddieSession()

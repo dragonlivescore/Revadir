@@ -13,7 +13,7 @@
 
 .EXAMPLE
   .\scripts\setup-vps-gemini.ps1
-  .\scripts\setup-vps-gemini.ps1 -Model "gemini-2.5-flash-lite" -MaxRpm 30
+  .\scripts\setup-vps-gemini.ps1 -Model "gemini-2.5-flash" -MaxRpm 30
   .\scripts\setup-vps-gemini.ps1 -VpsHost "root@161.248.147.4" -PbEnvPath "/opt/pocketbase/.env"
 #>
 
@@ -21,7 +21,7 @@
 param(
   [string]$VpsHost = "root@161.248.147.4",
   [string]$PbEnvPath = "/opt/pocketbase/.env",
-  [string]$Model = "gemini-3.5-flash-lite",
+  [string]$Model = "gemini-2.5-flash",
   [int]$MaxRpm = 30,
   [string]$HealthUrl = "https://api.dragonlivescore.com/api/health"
 )

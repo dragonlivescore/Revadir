@@ -41,7 +41,7 @@ export const mutationsMatchMixin = {
       else current.matches.push(merged);
     });
 
-    await this.setFullTournament(current);
+    await this.setFullTournament(current, { overwriteScores: false });
     return day2Matches.length;
   },
 
@@ -53,10 +53,10 @@ export const mutationsMatchMixin = {
 
     const day = normalizeMatchDay(metaFields.day ?? existing.day);
     const comboId = MatchPlayEngine.resolveCourseCombo(day, current.settings, metaFields);
-    const nextPin =
-      this._normalizePinValue(metaFields.pin, false) ||
-      this._normalizePinValue(existing.pin, false);
-    const pinChanged = Boolean(nextPin && nextPin !== this._normalizePinValue(existing.pin, false));
+    const hasExplicitPin = Boolean(metaFields && Object.prototype.hasOwnProperty.call(metaFields, "pin"));
+    const prevPin = this._normalizePinValue(existing.pin, false);
+    const nextPin = hasExplicitPin ? this._normalizePinValue(metaFields.pin, false) : prevPin;
+    const pinChanged = Boolean(hasExplicitPin && nextPin !== prevPin);
 
     const publicMeta = {
       order: day * 100 + Number(metaFields.matchNumber || existing.matchNumber),
@@ -78,9 +78,16 @@ export const mutationsMatchMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: Boolean(pinChanged || nextPin)
+        if (pinChanged) {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            matchPins: { [matchId]: nextPin || null }
+          });
+        }
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "match",
+          entityId: matchId,
+          action: "patch",
+          meta: publicMeta
         });
         return;
       }
@@ -112,8 +119,8 @@ export const mutationsMatchMixin = {
         rtdbUpdates[`matches/${matchId}/${k}`] = v;
       });
 
-      if (isSharded && (pinChanged || nextPin)) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+      if (isSharded && pinChanged) {
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
           this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -155,9 +162,17 @@ export const mutationsMatchMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: true
+        if (normalizedPin) {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            matchPins: { [publicMatch.id]: normalizedPin }
+          });
+        }
+        const { holes: _ignoredHoles, ...metaWithoutHoles } = publicMatch;
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "match",
+          entityId: publicMatch.id,
+          action: "upsert",
+          meta: metaWithoutHoles
         });
         return;
       }
@@ -171,7 +186,7 @@ export const mutationsMatchMixin = {
       }
 
       if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
           this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -200,9 +215,13 @@ export const mutationsMatchMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: true
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "match",
+          entityId: matchId,
+          action: "delete"
+        });
+        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+          matchPins: { [matchId]: null }
         });
         return;
       }
@@ -213,7 +232,7 @@ export const mutationsMatchMixin = {
       }
 
       if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
           this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -237,8 +256,8 @@ export const mutationsMatchMixin = {
   async updateMatchPins(pinPairs) {
     this._requireAdmin("cập nhật mã PIN trận đấu");
     if (!Array.isArray(pinPairs) || pinPairs.length === 0) return;
-    if (this.mode === "firebase" && this.storageLayout === "sharded_v2") {
-      await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+    if (this.mode === "firebase" && this.storageLayout === "sharded_v2" && this.engine !== "pocketbase") {
+      await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
     }
     const current = this._cloneCurrent();
     const map = new Map(pinPairs.map((p) => [p.id, this._normalizePinValue(p.pin, false)]));
@@ -248,9 +267,12 @@ export const mutationsMatchMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: false,
-          includePins: true
+        const matchPinsPatch = {};
+        map.forEach((pinVal, id) => {
+          matchPinsPatch[id] = pinVal || null;
+        });
+        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+          matchPins: matchPinsPatch
         });
         return;
       }

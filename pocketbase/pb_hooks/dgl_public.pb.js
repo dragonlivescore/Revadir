@@ -337,12 +337,20 @@ routerAdd(
       const incomingMeta =
         body.meta && typeof body.meta === "object" && !Array.isArray(body.meta) ? body.meta : {};
 
-      // Bảo toàn các khóa nội bộ server (đặc biệt `rtdbPurgedAt`) & chống Prototype Pollution (Wave 3)
+      // Bảo toàn các khóa nội bộ server (đặc biệt `rtdbPurgedAt` & danh sách xóa mirror) & chống Prototype Pollution (Wave 3)
       const mergedMeta = lib.sanitizePlainObjectKeys(existingMeta);
       const incomingMetaKeys = Object.keys(incomingMeta);
       for (let i = 0; i < incomingMetaKeys.length; i++) {
         const k = incomingMetaKeys[i];
-        if (!k || lib.isForbiddenObjectKey(k) || k === "rtdbPurgedAt") continue;
+        if (
+          !k ||
+          lib.isForbiddenObjectKey(k) ||
+          k === "rtdbPurgedAt" ||
+          k === "rtdbDeletedFlights" ||
+          k === "rtdbDeletedMatches"
+        ) {
+          continue;
+        }
         mergedMeta[k] = incomingMeta[k];
       }
 
@@ -409,6 +417,7 @@ routerAdd(
       txApp.save(tourn);
 
       const tid = tourn.id;
+      const overwriteScores = body.overwriteScores === true;
       let flightCount = 0;
       let matchCount = 0;
 
@@ -435,6 +444,7 @@ routerAdd(
           keepIds[fid] = true;
 
           let rec = existingMap[fid];
+          const hadExistingFlight = Boolean(rec);
           if (!rec) {
             rec = new Record(flCol);
             rec.set("tournament", tid);
@@ -454,20 +464,42 @@ routerAdd(
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
           rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
           rec.set("players", Array.isArray(item.players) ? item.players : []);
-          rec.set("scores", lib.sanitizeNestedScoreMap(item.scores));
+          if (!hadExistingFlight || overwriteScores) {
+            rec.set("scores", lib.sanitizeNestedScoreMap(item.scores));
+          }
           rec.set("updatedAt", nowMs);
           rec.set("rev", (rec.getInt("rev") || 0) + 1);
           txApp.save(rec);
           flightCount++;
         }
 
+        const prevDeletedFlCount = Array.isArray(mergedMeta.rtdbDeletedFlights)
+          ? mergedMeta.rtdbDeletedFlights.length
+          : 0;
+        const deletedFlightSet = Object.create(null);
+        if (Array.isArray(mergedMeta.rtdbDeletedFlights)) {
+          for (let d = 0; d < mergedMeta.rtdbDeletedFlights.length; d++) {
+            const dfid = String(mergedMeta.rtdbDeletedFlights[d] || "").trim();
+            if (dfid && !lib.isForbiddenObjectKey(dfid) && !keepIds[dfid]) {
+              deletedFlightSet[dfid] = true;
+            }
+          }
+        }
         if (body.pruneMissing !== false) {
           for (let i = 0; i < existingFlights.length; i++) {
             const ef = existingFlights[i];
-            if (!keepIds[ef.getString("flight_id")]) {
+            const efid = ef.getString("flight_id");
+            if (!keepIds[efid]) {
               txApp.delete(ef);
+              if (efid && !lib.isForbiddenObjectKey(efid)) {
+                deletedFlightSet[efid] = true;
+              }
             }
           }
+        }
+        mergedMeta.rtdbDeletedFlights = Object.keys(deletedFlightSet);
+        if (mergedMeta.rtdbDeletedFlights.length !== prevDeletedFlCount || mergedMeta.rtdbDeletedFlights.length > 0) {
+          tourn.set("meta", mergedMeta);
         }
       }
 
@@ -494,6 +526,7 @@ routerAdd(
           keepIds[mid] = true;
 
           let rec = existingMap[mid];
+          const hadExistingMatch = Boolean(rec);
           if (!rec) {
             rec = new Record(mCol);
             rec.set("tournament", tid);
@@ -515,24 +548,102 @@ routerAdd(
           rec.set("locked", Boolean(item.locked));
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
           rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
-          rec.set("holes", lib.sanitizePlainObjectKeys(item.holes));
+          if (!hadExistingMatch || overwriteScores) {
+            rec.set("holes", lib.sanitizePlainObjectKeys(item.holes));
+          }
           rec.set("updatedAt", nowMs);
           rec.set("rev", (rec.getInt("rev") || 0) + 1);
           txApp.save(rec);
           matchCount++;
         }
 
-        if (body.pruneMissing !== false) {
-          for (let i = 0; i < existingMatches.length; i++) {
-            const em = existingMatches[i];
-            if (!keepIds[em.getString("match_id")]) {
-              txApp.delete(em);
+        const prevDeletedMCount = Array.isArray(mergedMeta.rtdbDeletedMatches)
+          ? mergedMeta.rtdbDeletedMatches.length
+          : 0;
+        const deletedMatchSet = Object.create(null);
+        if (Array.isArray(mergedMeta.rtdbDeletedMatches)) {
+          for (let d = 0; d < mergedMeta.rtdbDeletedMatches.length; d++) {
+            const dmid = String(mergedMeta.rtdbDeletedMatches[d] || "").trim();
+            if (dmid && !lib.isForbiddenObjectKey(dmid) && !keepIds[dmid]) {
+              deletedMatchSet[dmid] = true;
             }
           }
         }
+        if (body.pruneMissing !== false) {
+          for (let i = 0; i < existingMatches.length; i++) {
+            const em = existingMatches[i];
+            const emid = em.getString("match_id");
+            if (!keepIds[emid]) {
+              txApp.delete(em);
+              if (emid && !lib.isForbiddenObjectKey(emid)) {
+                deletedMatchSet[emid] = true;
+              }
+            }
+          }
+        }
+        mergedMeta.rtdbDeletedMatches = Object.keys(deletedMatchSet);
+        if (mergedMeta.rtdbDeletedMatches.length !== prevDeletedMCount || mergedMeta.rtdbDeletedMatches.length > 0) {
+          tourn.set("meta", mergedMeta);
+        }
       }
 
-      // Đồng bộ private_pins (nếu có)
+      // Đồng bộ private_pins & pin_claims có khóa an toàn chống C-03 (không xóa trắng PIN khi vault rỗng)
+      const allowClearAllPins = body.allowClearAllPins === true;
+      const allowClearAdminPin = allowClearAllPins || body.allowClearAdminPin === true;
+
+      let parsedPinClaims = null;
+      let incomingHasAdminClaim = false;
+      if (body.pinClaims && typeof body.pinClaims === "object") {
+        const entries = Array.isArray(body.pinClaims)
+          ? body.pinClaims
+          : Object.keys(body.pinClaims).map((h) => Object.assign({ pin_hash: h }, body.pinClaims[h]));
+        parsedPinClaims = [];
+        const seenHashes = Object.create(null);
+        for (let i = 0; i < entries.length; i++) {
+          const c = entries[i];
+          if (!c || typeof c !== "object") continue;
+          const hash = String(c.pin_hash || c.pinHash || "").trim().toLowerCase();
+          if (!/^[a-f0-9]{64}$/.test(hash) || seenHashes[hash]) continue;
+          seenHashes[hash] = true;
+          const nextRole = c.role === "admin" ? "admin" : "caddie";
+          const nextEntityType =
+            c.entityType === "match" ? "match" : c.entityType === "tournament" ? "tournament" : "flight";
+          const nextEntityId = String(c.entityId || "admin");
+          if (nextRole === "admin") incomingHasAdminClaim = true;
+          parsedPinClaims.push({
+            hash: hash,
+            role: nextRole,
+            entityType: nextEntityType,
+            entityId: nextEntityId
+          });
+        }
+
+        const existingClaimsCheck = txApp.findRecordsByFilter("pin_claims", "slug = {:slug}", "", 1000, 0, {
+          slug: slug
+        });
+        if (existingClaimsCheck.length > 0 && parsedPinClaims.length === 0 && !allowClearAllPins) {
+          throw lib.fail(
+            409,
+            "SAFETY_BLOCK",
+            "Chặn bảo vệ: Không cho phép xóa trắng toàn bộ bảng mã PIN hiện có khi không có cờ xác nhận tường minh."
+          );
+        }
+        let oldHasAdminClaim = false;
+        for (let i = 0; i < existingClaimsCheck.length; i++) {
+          if (existingClaimsCheck[i].getString("role") === "admin") {
+            oldHasAdminClaim = true;
+            break;
+          }
+        }
+        if (oldHasAdminClaim && !incomingHasAdminClaim && !allowClearAdminPin) {
+          throw lib.fail(
+            409,
+            "SAFETY_BLOCK",
+            "Chặn bảo vệ: Dữ liệu đồng bộ thiếu mã PIN Admin hiện có. Vui lòng tải lại trang rồi thử lại."
+          );
+        }
+      }
+
       if (body.privatePins && typeof body.privatePins === "object") {
         let vaultRec = null;
         try {
@@ -540,20 +651,32 @@ routerAdd(
         } catch (_) {
           vaultRec = null;
         }
-        if (!vaultRec) {
+        const incomingVault = lib.sanitizeNestedPinVault(body.privatePins);
+        if (vaultRec) {
+          const prevVault = lib.readJsonField(vaultRec, "data", {});
+          const prevAdminPin = lib.normalizePinValue(prevVault && prevVault.adminPin, true);
+          const nextAdminPin = lib.normalizePinValue(incomingVault && incomingVault.adminPin, true);
+          if (prevAdminPin && !nextAdminPin && !allowClearAdminPin) {
+            throw lib.fail(
+              409,
+              "SAFETY_BLOCK",
+              "Chặn bảo vệ: Kho mã PIN gửi lên thiếu mã PIN Admin hiện có. Vui lòng tải lại trang rồi thử lại."
+            );
+          }
+        } else {
           const vCol = txApp.findCollectionByNameOrId("private_pins");
           vaultRec = new Record(vCol);
           vaultRec.set("tournament", tid);
           vaultRec.set("slug", slug);
         }
-        vaultRec.set("data", lib.sanitizeNestedPinVault(body.privatePins));
+        vaultRec.set("data", incomingVault);
         vaultRec.set("updatedAt", nowMs);
         txApp.save(vaultRec);
       }
 
       // Đồng bộ pin_claims (nếu có: map { [pinHash]: { role, entityType, entityId } } hoặc mảng)
       let pinClaimCount = 0;
-      if (body.pinClaims && typeof body.pinClaims === "object") {
+      if (parsedPinClaims !== null) {
         const pcCol = txApp.findCollectionByNameOrId("pin_claims");
         const oldClaims = txApp.findRecordsByFilter("pin_claims", "slug = {:slug}", "", 1000, 0, {
           slug: slug
@@ -562,32 +685,22 @@ routerAdd(
           txApp.delete(oldClaims[i]);
         }
 
-        const entries = Array.isArray(body.pinClaims)
-          ? body.pinClaims
-          : Object.keys(body.pinClaims).map((h) => Object.assign({ pin_hash: h }, body.pinClaims[h]));
-
         const validClaimByHash = {};
-        for (let i = 0; i < entries.length; i++) {
-          const c = entries[i];
-          const hash = String(c.pin_hash || c.pinHash || "").trim().toLowerCase();
-          if (!/^[a-f0-9]{64}$/.test(hash)) continue;
-          const nextRole = c.role === "admin" ? "admin" : "caddie";
-          const nextEntityType =
-            c.entityType === "match" ? "match" : c.entityType === "tournament" ? "tournament" : "flight";
-          const nextEntityId = String(c.entityId || "admin");
+        for (let i = 0; i < parsedPinClaims.length; i++) {
+          const c = parsedPinClaims[i];
           const rec = new Record(pcCol);
           rec.set("tournament", tid);
           rec.set("slug", slug);
-          rec.set("pin_hash", hash);
-          rec.set("role", nextRole);
-          rec.set("entityType", nextEntityType);
-          rec.set("entityId", nextEntityId);
+          rec.set("pin_hash", c.hash);
+          rec.set("role", c.role);
+          rec.set("entityType", c.entityType);
+          rec.set("entityId", c.entityId);
           rec.set("updatedAt", nowMs);
           txApp.save(rec);
-          validClaimByHash[hash] = {
-            role: nextRole,
-            entityType: nextEntityType,
-            entityId: nextEntityId
+          validClaimByHash[c.hash] = {
+            role: c.role,
+            entityType: c.entityType,
+            entityId: c.entityId
           };
           pinClaimCount++;
         }
@@ -611,6 +724,19 @@ routerAdd(
         }
       }
 
+      if (
+        parsedPinClaims !== null ||
+        (body.privatePins && typeof body.privatePins === "object") ||
+        Array.isArray(mergedMeta.rtdbDeletedFlights) ||
+        Array.isArray(mergedMeta.rtdbDeletedMatches)
+      ) {
+        tourn.set("meta", mergedMeta);
+        if (parsedPinClaims !== null || (body.privatePins && typeof body.privatePins === "object")) {
+          tourn.set("mirroredRev", 0);
+        }
+        txApp.save(tourn);
+      }
+
       result = {
         ok: true,
         pbId: tid,
@@ -619,6 +745,674 @@ routerAdd(
         flightCount: flightCount,
         matchCount: matchCount,
         pinClaimCount: pinClaimCount,
+        updatedAt: nowMs
+      };
+    });
+
+    return e.json(200, result);
+  },
+  $apis.requireAuth()
+);
+
+/**
+ * Cập nhật nguyên tử metadata của 1 hoặc nhiều Flight/Match mà TUYỆT ĐỐI KHÔNG ghi đè
+ * điểm live (`scores` / `holes`) của Caddie và KHÔNG chạm vào `pin_claims` / `caddies` (C-01, C-03).
+ */
+routerAdd(
+  "POST",
+  "/api/dgl/admin/entity-meta",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+    const slug = lib.sanitizeSlug(body.slug);
+
+    if (!slug) {
+      throw lib.fail(400, "INVALID_SLUG", "Thiếu slug giải đấu.");
+    }
+
+    const rawOps = Array.isArray(body.entities) ? body.entities : [body];
+    if (rawOps.length === 0 || rawOps.length > 500) {
+      throw lib.fail(400, "VALIDATION", "Danh sách thực thể cập nhật metadata không hợp lệ.");
+    }
+
+    const ALLOWED_PLAYER_PATCH_KEYS = [
+      "name",
+      "vga",
+      "club",
+      "hdc",
+      "divisionId",
+      "teamDivision",
+      "excluded",
+      "paperVerifiedAt"
+    ];
+
+    const sanitizePlayerList = (rawPlayers, prevPaperMap, preservePaperVerified) => {
+      if (!Array.isArray(rawPlayers)) return [];
+      const out = [];
+      for (let i = 0; i < rawPlayers.length; i++) {
+        const p = rawPlayers[i];
+        if (!p || typeof p !== "object" || Array.isArray(p)) continue;
+        const cleanP = lib.sanitizePlainObjectKeys(p, { skipKeys: ["pin", "pinHash"] });
+        const pid = String(cleanP.id || `p${i + 1}`).trim();
+        if (!pid || lib.isForbiddenObjectKey(pid)) continue;
+        const plainP = Object.assign({}, cleanP, { id: pid });
+        if (
+          preservePaperVerified &&
+          prevPaperMap &&
+          prevPaperMap[pid] > 0 &&
+          (Number(plainP.paperVerifiedAt) || 0) <= 0
+        ) {
+          plainP.paperVerifiedAt = prevPaperMap[pid];
+        }
+        out.push(plainP);
+      }
+      return out;
+    };
+
+    const nowMs = Date.now();
+    let result = null;
+
+    $app.runInTransaction((txApp) => {
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      if (!actor.isAdmin) {
+        throw lib.fail(403, "PERMISSION_DENIED", "Chỉ Admin mới có quyền cập nhật thông tin nhóm/trận.");
+      }
+
+      const tourn = lib.findTournamentBySlug(txApp, slug);
+      if (!tourn) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+
+      const tournSettings = lib.readJsonField(tourn, "settings", {});
+      const resultStatus = String(tournSettings.resultStatus || "LIVE").trim().toUpperCase();
+      if (resultStatus === "ARCHIVED" && body.allowInArchived !== true) {
+        throw lib.fail(403, "TOURNAMENT_ARCHIVED", "Giải đấu đã đóng và lưu trữ (ARCHIVED) — chỉ đọc.");
+      }
+
+      const tid = tourn.id;
+      const updatedEntities = [];
+      const tournMeta = lib.sanitizePlainObjectKeys(lib.readJsonField(tourn, "meta", {}));
+      const deletedFlightSet = Object.create(null);
+      const deletedMatchSet = Object.create(null);
+      if (Array.isArray(tournMeta.rtdbDeletedFlights)) {
+        for (let i = 0; i < tournMeta.rtdbDeletedFlights.length; i++) {
+          const df = String(tournMeta.rtdbDeletedFlights[i] || "").trim();
+          if (df && !lib.isForbiddenObjectKey(df)) deletedFlightSet[df] = true;
+        }
+      }
+      if (Array.isArray(tournMeta.rtdbDeletedMatches)) {
+        for (let i = 0; i < tournMeta.rtdbDeletedMatches.length; i++) {
+          const dm = String(tournMeta.rtdbDeletedMatches[i] || "").trim();
+          if (dm && !lib.isForbiddenObjectKey(dm)) deletedMatchSet[dm] = true;
+        }
+      }
+      let touchedMetaDeleteList = false;
+
+      for (let idx = 0; idx < rawOps.length; idx++) {
+        const op = rawOps[idx];
+        if (!op || typeof op !== "object") {
+          throw lib.fail(400, "VALIDATION", "Dữ liệu thao tác entity-meta không hợp lệ.");
+        }
+        const entityType = String(op.entityType || "").trim().toLowerCase();
+        if (entityType !== "flight" && entityType !== "match") {
+          throw lib.fail(400, "VALIDATION", "entityType phải là 'flight' hoặc 'match'.");
+        }
+        const entityId = String(op.entityId || "").trim();
+        if (!entityId || lib.isForbiddenObjectKey(entityId)) {
+          throw lib.fail(400, "VALIDATION", "Thiếu hoặc sai entityId.");
+        }
+        const action = String(op.action || "patch").trim().toLowerCase();
+        if (action !== "upsert" && action !== "patch" && action !== "delete") {
+          throw lib.fail(400, "VALIDATION", "action không hợp lệ (chỉ nhận upsert, patch, delete).");
+        }
+
+        if (action === "delete") {
+          const rec = lib.findEntityRecord(txApp, entityType, tid, entityId);
+          if (rec) {
+            txApp.delete(rec);
+          }
+          if (entityType === "match") {
+            deletedMatchSet[entityId] = true;
+          } else {
+            deletedFlightSet[entityId] = true;
+          }
+          touchedMetaDeleteList = true;
+          updatedEntities.push({
+            entityType: entityType,
+            entityId: entityId,
+            deleted: true,
+            updatedAt: nowMs
+          });
+          continue;
+        }
+
+        if (entityType === "match" && deletedMatchSet[entityId]) {
+          delete deletedMatchSet[entityId];
+          touchedMetaDeleteList = true;
+        } else if (entityType === "flight" && deletedFlightSet[entityId]) {
+          delete deletedFlightSet[entityId];
+          touchedMetaDeleteList = true;
+        }
+
+        const meta = op.meta && typeof op.meta === "object" && !Array.isArray(op.meta) ? op.meta : null;
+
+        if (entityType === "flight") {
+          let rec = lib.findEntityRecord(txApp, "flight", tid, entityId);
+          const isNew = !rec;
+          if (isNew) {
+            if (action !== "upsert" && !meta) {
+              throw lib.fail(404, "ENTITY_NOT_FOUND", `Không tìm thấy Flight: ${entityId}`);
+            }
+            const flCol = txApp.findCollectionByNameOrId("flights");
+            rec = new Record(flCol);
+            rec.set("tournament", tid);
+            rec.set("slug", slug);
+            rec.set("flight_id", entityId);
+            rec.set("mirroredRev", 0);
+            rec.set("order", 1);
+            rec.set("day", 1);
+            rec.set("flightNumber", 1);
+            rec.set("flightName", entityId);
+            rec.set("teeTime", "");
+            rec.set("courseCombo", String(tournSettings.courseCombo || "AB"));
+            rec.set("startHole", 1);
+            rec.set("startHoleExplicit", false);
+            rec.set("locked", false);
+            rec.set("adminUnlockedOverride", false);
+            rec.set("finishedAt", 0);
+            rec.set("players", []);
+            rec.set("scores", {});
+          }
+
+          let activePlayers = lib.readJsonField(rec, "players", []);
+          const prevPaperMap = Object.create(null);
+          if (Array.isArray(activePlayers)) {
+            for (let pIdx = 0; pIdx < activePlayers.length; pIdx++) {
+              const ep = activePlayers[pIdx];
+              if (ep && ep.id && Number(ep.paperVerifiedAt) > 0) {
+                prevPaperMap[String(ep.id)] = Math.round(Number(ep.paperVerifiedAt));
+              }
+            }
+          }
+
+          if (meta) {
+            if (meta.order !== undefined) rec.set("order", Number(meta.order) || 1);
+            if (meta.day !== undefined) rec.set("day", Number(meta.day) || 1);
+            if (meta.flightNumber !== undefined) rec.set("flightNumber", Number(meta.flightNumber) || 1);
+            if (meta.flightName !== undefined) rec.set("flightName", String(meta.flightName || entityId));
+            if (meta.teeTime !== undefined) rec.set("teeTime", String(meta.teeTime || ""));
+            if (meta.courseCombo !== undefined) {
+              rec.set("courseCombo", String(meta.courseCombo || tournSettings.courseCombo || "AB"));
+            }
+            if (meta.startHole !== undefined) {
+              rec.set("startHole", lib.clampHoleNumber(meta.startHole) || 1);
+            }
+            if (meta.startHoleExplicit !== undefined) {
+              rec.set("startHoleExplicit", Boolean(meta.startHoleExplicit));
+            }
+            if (meta.locked !== undefined) rec.set("locked", Boolean(meta.locked));
+            if (meta.adminUnlockedOverride !== undefined) {
+              rec.set("adminUnlockedOverride", Boolean(meta.adminUnlockedOverride));
+            }
+            if (meta.finishedAt !== undefined) {
+              rec.set("finishedAt", Number(meta.finishedAt) > 0 ? Number(meta.finishedAt) : 0);
+            }
+            if (Array.isArray(meta.players)) {
+              activePlayers = sanitizePlayerList(
+                meta.players,
+                prevPaperMap,
+                op.preservePaperVerified !== false
+              );
+              rec.set("players", activePlayers);
+            }
+          }
+
+          if (op.playerPatches && typeof op.playerPatches === "object" && !Array.isArray(op.playerPatches)) {
+            const safePatches = lib.sanitizePlainObjectKeys(op.playerPatches);
+            const curList = Array.isArray(activePlayers) ? activePlayers : [];
+            const nextPlayers = [];
+            for (let pIdx = 0; pIdx < curList.length; pIdx++) {
+              const curP = curList[pIdx];
+              if (!curP || typeof curP !== "object") continue;
+              const pid = String(curP.id || "").trim();
+              const patchForPlayer = pid ? safePatches[pid] : null;
+              if (!patchForPlayer || typeof patchForPlayer !== "object" || Array.isArray(patchForPlayer)) {
+                nextPlayers.push(curP);
+                continue;
+              }
+              const copyP = Object.assign({}, curP);
+              for (let kIdx = 0; kIdx < ALLOWED_PLAYER_PATCH_KEYS.length; kIdx++) {
+                const field = ALLOWED_PLAYER_PATCH_KEYS[kIdx];
+                if (Object.prototype.hasOwnProperty.call(patchForPlayer, field)) {
+                  if (field === "paperVerifiedAt") {
+                    const num = Number(patchForPlayer.paperVerifiedAt);
+                    copyP.paperVerifiedAt = !isNaN(num) && num > 0 ? Math.round(num) : 0;
+                  } else if (field === "hdc") {
+                    copyP.hdc = Math.round(Number(patchForPlayer.hdc) || 0);
+                  } else if (field === "excluded") {
+                    copyP.excluded = Boolean(patchForPlayer.excluded === true);
+                  } else {
+                    copyP[field] = String(patchForPlayer[field] == null ? "" : patchForPlayer[field]).trim();
+                  }
+                }
+              }
+              nextPlayers.push(copyP);
+            }
+            activePlayers = nextPlayers;
+            rec.set("players", activePlayers);
+          }
+
+          // Chỉ dùng khi swapFlightPlayers chuyển điểm của đúng golfer được đổi nhóm (giữ nguyên điểm các golfer còn lại!)
+          if (
+            op.scorePlayerPatches &&
+            typeof op.scorePlayerPatches === "object" &&
+            !Array.isArray(op.scorePlayerPatches)
+          ) {
+            const curScores = lib.sanitizeNestedScoreMap(lib.readJsonField(rec, "scores", {}));
+            const pKeys = Object.keys(op.scorePlayerPatches);
+            for (let sIdx = 0; sIdx < pKeys.length; sIdx++) {
+              const pid = String(pKeys[sIdx] || "").trim();
+              if (!pid || lib.isForbiddenObjectKey(pid)) continue;
+              const holeMap = op.scorePlayerPatches[pid];
+              if (holeMap === null) {
+                delete curScores[pid];
+              } else if (holeMap && typeof holeMap === "object" && !Array.isArray(holeMap)) {
+                const cleanHoles = {};
+                const hKeys = Object.keys(holeMap);
+                let validCount = 0;
+                for (let hIdx = 0; hIdx < hKeys.length; hIdx++) {
+                  const hNum = lib.clampHoleNumber(hKeys[hIdx]);
+                  if (hNum === null) continue;
+                  const strokes = parseInt(String(holeMap[hKeys[hIdx]]), 10);
+                  if (!isNaN(strokes) && strokes >= 1 && strokes <= 25) {
+                    cleanHoles[String(hNum)] = strokes;
+                    validCount++;
+                  }
+                }
+                if (validCount > 0) {
+                  curScores[pid] = cleanHoles;
+                } else {
+                  delete curScores[pid];
+                }
+              }
+            }
+            const plainScores = {};
+            const outPids = Object.keys(curScores);
+            for (let oIdx = 0; oIdx < outPids.length; oIdx++) {
+              plainScores[outPids[oIdx]] = curScores[outPids[oIdx]];
+            }
+            rec.set("scores", plainScores);
+          }
+
+          if (op.clearFinishedAt === true) {
+            rec.set("finishedAt", 0);
+          } else if (Object.prototype.hasOwnProperty.call(op, "nextFinishedAt")) {
+            const nf = Number(op.nextFinishedAt);
+            rec.set("finishedAt", !isNaN(nf) && nf > 0 ? nf : 0);
+          }
+
+          const nextRev = (rec.getInt("rev") || 0) + 1;
+          rec.set("rev", nextRev);
+          rec.set("updatedAt", nowMs);
+          txApp.save(rec);
+
+          updatedEntities.push({
+            entityType: "flight",
+            entityId: entityId,
+            deleted: false,
+            pbId: rec.id,
+            rev: nextRev,
+            updatedAt: nowMs,
+            entity: lib.serializeFlightRecord(rec)
+          });
+        } else {
+          // entityType === "match"
+          let rec = lib.findEntityRecord(txApp, "match", tid, entityId);
+          const isNew = !rec;
+          if (isNew) {
+            if (action !== "upsert" && !meta) {
+              throw lib.fail(404, "ENTITY_NOT_FOUND", `Không tìm thấy trận đấu: ${entityId}`);
+            }
+            const mCol = txApp.findCollectionByNameOrId("matches");
+            rec = new Record(mCol);
+            rec.set("tournament", tid);
+            rec.set("slug", slug);
+            rec.set("match_id", entityId);
+            rec.set("mirroredRev", 0);
+            rec.set("order", 1);
+            rec.set("day", 1);
+            rec.set("matchNumber", 1);
+            rec.set("format", "Fourball");
+            rec.set("teeTime", "");
+            rec.set("courseCombo", String(tournSettings.courseCombo || "AB"));
+            rec.set("startHole", 1);
+            rec.set("startHoleExplicit", false);
+            rec.set("teamAPlayers", []);
+            rec.set("teamBPlayers", []);
+            rec.set("startingUp", 0);
+            rec.set("locked", false);
+            rec.set("adminUnlockedOverride", false);
+            rec.set("finishedAt", 0);
+            rec.set("holes", {});
+          }
+
+          if (meta) {
+            if (meta.order !== undefined) rec.set("order", Number(meta.order) || 1);
+            if (meta.day !== undefined) rec.set("day", Number(meta.day) || 1);
+            if (meta.matchNumber !== undefined) rec.set("matchNumber", Number(meta.matchNumber) || 1);
+            if (meta.format !== undefined) rec.set("format", String(meta.format || "Fourball"));
+            if (meta.teeTime !== undefined) rec.set("teeTime", String(meta.teeTime || ""));
+            if (meta.courseCombo !== undefined) {
+              rec.set("courseCombo", String(meta.courseCombo || tournSettings.courseCombo || "AB"));
+            }
+            if (meta.startHole !== undefined) {
+              rec.set("startHole", lib.clampHoleNumber(meta.startHole) || 1);
+            }
+            if (meta.startHoleExplicit !== undefined) {
+              rec.set("startHoleExplicit", Boolean(meta.startHoleExplicit));
+            }
+            if (Array.isArray(meta.teamAPlayers)) {
+              rec.set(
+                "teamAPlayers",
+                meta.teamAPlayers
+                  .filter((p) => p && typeof p === "object" && !Array.isArray(p))
+                  .map((p) => Object.assign({}, lib.sanitizePlainObjectKeys(p, { skipKeys: ["pin", "pinHash"] })))
+              );
+            }
+            if (Array.isArray(meta.teamBPlayers)) {
+              rec.set(
+                "teamBPlayers",
+                meta.teamBPlayers
+                  .filter((p) => p && typeof p === "object" && !Array.isArray(p))
+                  .map((p) => Object.assign({}, lib.sanitizePlainObjectKeys(p, { skipKeys: ["pin", "pinHash"] })))
+              );
+            }
+            if (meta.startingUp !== undefined) rec.set("startingUp", Number(meta.startingUp) || 0);
+            if (meta.locked !== undefined) rec.set("locked", Boolean(meta.locked));
+            if (meta.adminUnlockedOverride !== undefined) {
+              rec.set("adminUnlockedOverride", Boolean(meta.adminUnlockedOverride));
+            }
+            if (meta.finishedAt !== undefined) {
+              rec.set("finishedAt", Number(meta.finishedAt) > 0 ? Number(meta.finishedAt) : 0);
+            }
+          }
+
+          if (op.clearFinishedAt === true) {
+            rec.set("finishedAt", 0);
+          } else if (Object.prototype.hasOwnProperty.call(op, "nextFinishedAt")) {
+            const nf = Number(op.nextFinishedAt);
+            rec.set("finishedAt", !isNaN(nf) && nf > 0 ? nf : 0);
+          }
+
+          const nextRev = (rec.getInt("rev") || 0) + 1;
+          rec.set("rev", nextRev);
+          rec.set("updatedAt", nowMs);
+          txApp.save(rec);
+
+          updatedEntities.push({
+            entityType: "match",
+            entityId: entityId,
+            deleted: false,
+            pbId: rec.id,
+            rev: nextRev,
+            updatedAt: nowMs,
+            entity: lib.serializeMatchRecord(rec)
+          });
+        }
+      }
+
+      if (touchedMetaDeleteList) {
+        tournMeta.rtdbDeletedFlights = Object.keys(deletedFlightSet);
+        tournMeta.rtdbDeletedMatches = Object.keys(deletedMatchSet);
+        tourn.set("meta", tournMeta);
+        tourn.set("updatedAt", nowMs);
+        tourn.set("rev", (tourn.getInt("rev") || 0) + 1);
+        txApp.save(tourn);
+      }
+
+      result = {
+        ok: true,
+        pbId: tid,
+        slug: slug,
+        updatedAt: nowMs,
+        entities: updatedEntities
+      };
+    });
+
+    return e.json(200, result);
+  },
+  $apis.requireAuth()
+);
+
+/**
+ * Cập nhật cục bộ mã PIN của từng Flight/Match/Admin trong transaction trên SQLite mà không cần
+ * client phải gửi lại toàn bộ bảng `pin_claims` (triệt tiêu hoàn toàn nguy cơ C-03 khi mạng chập chờn).
+ */
+routerAdd(
+  "POST",
+  "/api/dgl/admin/entity-pins",
+  (e) => {
+    const lib = require(`${__hooks}/dgl_lib.js`);
+    const body = e.requestInfo().body || {};
+    const slug = lib.sanitizeSlug(body.slug);
+
+    if (!slug) {
+      throw lib.fail(400, "INVALID_SLUG", "Thiếu slug giải đấu.");
+    }
+
+    const nowMs = Date.now();
+    let result = null;
+
+    $app.runInTransaction((txApp) => {
+      const actor = lib.resolveActor(txApp, e.auth, slug);
+      if (!actor.isAdmin) {
+        throw lib.fail(403, "PERMISSION_DENIED", "Chỉ Admin mới có quyền cập nhật mã PIN giải đấu.");
+      }
+
+      const tourn = lib.findTournamentBySlug(txApp, slug);
+      if (!tourn) {
+        throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
+      }
+      const tid = tourn.id;
+
+      let vaultRec = null;
+      try {
+        vaultRec = txApp.findFirstRecordByFilter("private_pins", "slug = {:slug}", { slug: slug });
+      } catch (_) {
+        vaultRec = null;
+      }
+      if (!vaultRec) {
+        const vCol = txApp.findCollectionByNameOrId("private_pins");
+        vaultRec = new Record(vCol);
+        vaultRec.set("tournament", tid);
+        vaultRec.set("slug", slug);
+      }
+
+      const prevData = lib.sanitizeNestedPinVault(lib.readJsonField(vaultRec, "data", {}));
+      const flightPins = Object.assign({}, prevData.flightPins || {});
+      const matchPins = Object.assign({}, prevData.matchPins || {});
+      let adminPin = lib.normalizePinValue(prevData.adminPin, true);
+
+      const pcCol = txApp.findCollectionByNameOrId("pin_claims");
+      const pendingOps = [];
+      let touchedAdminPin = false;
+
+      const queueClaimOp = (role, entityType, entityId, cleanPinVal) => {
+        const newHash = cleanPinVal ? lib.computePinHash(slug, cleanPinVal) : "";
+        pendingOps.push({
+          role: role,
+          entityType: entityType,
+          entityId: entityId,
+          newHash: newHash
+        });
+      };
+
+      if (Object.prototype.hasOwnProperty.call(body, "adminPin")) {
+        const nextAdminPin =
+          body.adminPin === null ? "" : lib.normalizePinValue(body.adminPin, true);
+        if (!nextAdminPin && adminPin && body.allowClearAdminPin !== true) {
+          throw lib.fail(409, "SAFETY_BLOCK", "Không cho phép xóa trắng mã PIN Admin khi không có cờ xác nhận.");
+        }
+        adminPin = nextAdminPin;
+        touchedAdminPin = true;
+        queueClaimOp("admin", "tournament", "admin", adminPin);
+      }
+
+      if (body.flightPins && typeof body.flightPins === "object" && !Array.isArray(body.flightPins)) {
+        const fKeys = Object.keys(body.flightPins);
+        for (let i = 0; i < fKeys.length; i++) {
+          const fid = String(fKeys[i] || "").trim();
+          if (!fid || lib.isForbiddenObjectKey(fid)) continue;
+          const rawP = body.flightPins[fid];
+          const cleanP = rawP === null ? "" : lib.normalizePinValue(rawP, false);
+          if (cleanP) flightPins[fid] = cleanP;
+          else delete flightPins[fid];
+          queueClaimOp("caddie", "flight", fid, cleanP);
+        }
+      }
+
+      if (body.matchPins && typeof body.matchPins === "object" && !Array.isArray(body.matchPins)) {
+        const mKeys = Object.keys(body.matchPins);
+        for (let i = 0; i < mKeys.length; i++) {
+          const mid = String(mKeys[i] || "").trim();
+          if (!mid || lib.isForbiddenObjectKey(mid)) continue;
+          const rawP = body.matchPins[mid];
+          const cleanP = rawP === null ? "" : lib.normalizePinValue(rawP, false);
+          if (cleanP) matchPins[mid] = cleanP;
+          else delete matchPins[mid];
+          queueClaimOp("caddie", "match", mid, cleanP);
+        }
+      }
+
+      // 1. Kiểm tra trùng mã PIN ngay bên trong cùng 1 batch trước
+      const batchSeenHashes = Object.create(null);
+      for (let i = 0; i < pendingOps.length; i++) {
+        const op = pendingOps[i];
+        if (!op.newHash) continue;
+        const targetKey = `${op.role}:${op.entityType}:${op.entityId}`;
+        if (batchSeenHashes[op.newHash] && batchSeenHashes[op.newHash] !== targetKey) {
+          throw lib.fail(409, "PIN_CONFLICT", "Mã PIN vừa nhập bị trùng giữa 2 nhóm/trận trong cùng danh sách.");
+        }
+        batchSeenHashes[op.newHash] = targetKey;
+      }
+
+      // 2. Xóa các claim cũ của các thực thể trong batch trước (cho phép đổi chéo PIN A <-> B trong cùng batch!)
+      const revokeCaddieAuthByHash = (oldHash) => {
+        if (!oldHash) return;
+        let cadRows = [];
+        try {
+          cadRows = txApp.findRecordsByFilter(
+            "caddies",
+            "slug = {:slug} && pin_hash = {:hash}",
+            "",
+            50,
+            0,
+            { slug: slug, hash: oldHash }
+          );
+        } catch (_) {
+          cadRows = [];
+        }
+        for (let i = 0; i < cadRows.length; i++) {
+          txApp.delete(cadRows[i]);
+        }
+      };
+
+      for (let i = 0; i < pendingOps.length; i++) {
+        const op = pendingOps[i];
+        let oldClaims = [];
+        try {
+          oldClaims = txApp.findRecordsByFilter(
+            "pin_claims",
+            "slug = {:slug} && role = {:role} && entityType = {:etype} && entityId = {:eid}",
+            "",
+            50,
+            0,
+            { slug: slug, role: op.role, etype: op.entityType, eid: op.entityId }
+          );
+        } catch (_) {
+          oldClaims = [];
+        }
+        op.alreadySameHash = false;
+        for (let k = 0; k < oldClaims.length; k++) {
+          const oc = oldClaims[k];
+          const oldHash = oc.getString("pin_hash");
+          if (op.newHash && oldHash === op.newHash && !op.alreadySameHash) {
+            oc.set("updatedAt", nowMs);
+            txApp.save(oc);
+            op.alreadySameHash = true;
+          } else {
+            txApp.delete(oc);
+            revokeCaddieAuthByHash(oldHash);
+          }
+        }
+      }
+
+      // 3. Đối chiếu xung đột với các thực thể còn lại trong DB rồi ghi claim mới
+      let changedCount = 0;
+      for (let i = 0; i < pendingOps.length; i++) {
+        const op = pendingOps[i];
+        if (op.newHash && !op.alreadySameHash) {
+          let conflict = null;
+          try {
+            conflict = txApp.findFirstRecordByFilter(
+              "pin_claims",
+              "slug = {:slug} && pin_hash = {:hash}",
+              { slug: slug, hash: op.newHash }
+            );
+          } catch (_) {
+            conflict = null;
+          }
+          if (
+            conflict &&
+            (conflict.getString("role") !== op.role ||
+              conflict.getString("entityType") !== op.entityType ||
+              conflict.getString("entityId") !== op.entityId)
+          ) {
+            throw lib.fail(409, "PIN_CONFLICT", "Mã PIN vừa nhập bị trùng với nhóm/trận hoặc Admin khác trong giải.");
+          }
+
+          const rec = new Record(pcCol);
+          rec.set("tournament", tid);
+          rec.set("slug", slug);
+          rec.set("pin_hash", op.newHash);
+          rec.set("role", op.role);
+          rec.set("entityType", op.entityType);
+          rec.set("entityId", op.entityId);
+          rec.set("updatedAt", nowMs);
+          txApp.save(rec);
+        }
+        changedCount++;
+      }
+
+      if (touchedAdminPin) {
+        const curSettings = lib.sanitizeSettingsForPublic(lib.readJsonField(tourn, "settings", {}));
+        curSettings.hasAdminPin = Boolean(adminPin);
+        tourn.set("settings", curSettings);
+        tourn.set("updatedAt", nowMs);
+        tourn.set("rev", (tourn.getInt("rev") || 0) + 1);
+      }
+      if (changedCount > 0) {
+        if ((tourn.getInt("rev") || 0) <= 0) {
+          tourn.set("rev", 1);
+        }
+        tourn.set("mirroredRev", 0);
+        txApp.save(tourn);
+      }
+
+      vaultRec.set("data", {
+        adminPin: adminPin,
+        flightPins: flightPins,
+        matchPins: matchPins,
+        updatedAt: nowMs
+      });
+      vaultRec.set("updatedAt", nowMs);
+      txApp.save(vaultRec);
+
+      result = {
+        ok: true,
+        pbId: tid,
+        slug: slug,
+        changedCount: changedCount,
         updatedAt: nowMs
       };
     });

@@ -135,17 +135,41 @@ export const backupMixin = {
     return out;
   },
 
-  async setFullTournament(data) {
+  async setFullTournament(data, options = {}) {
     this._requireAdmin("ghi đè toàn bộ giải đấu");
+    const overwriteScores = options.overwriteScores !== false;
     const normalized = this.normalizeTournament(data);
     normalized.storageLayout = "sharded_v2";
-    this._resetSnapshotWatermarks?.();
+    if (overwriteScores) {
+      this._resetSnapshotWatermarks?.();
+    }
     const savedLocal = this.writeLocal(normalized);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase" && this.tournamentSlug) {
-      await this._writeFullShardedTournamentRemote(this.tournamentSlug, normalized);
-      this._deliverData(this.normalizeTournament(normalized), true);
+      await this._writeFullShardedTournamentRemote(this.tournamentSlug, normalized, {
+        ...options,
+        overwriteScores
+      });
+      let postData = normalized;
+      if (!overwriteScores && this._currentData) {
+        const liveFlights = new Map((this._currentData.flights || []).map((f) => [f.id, f]));
+        const liveMatches = new Map((this._currentData.matches || []).map((m) => [m.id, m]));
+        postData = {
+          ...normalized,
+          flights: (normalized.flights || []).map((f) => {
+            const live = liveFlights.get(f.id);
+            return live?.scores ? { ...f, scores: live.scores } : f;
+          }),
+          matches: (normalized.matches || []).map((m) => {
+            const live = liveMatches.get(m.id);
+            return live?.holes ? { ...m, holes: live.holes } : m;
+          })
+        };
+      }
+      const finalNormalized = this.normalizeTournament(postData);
+      this._serverConfirmedData = finalNormalized;
+      this._deliverData(finalNormalized, true);
     }
   },
 
@@ -353,7 +377,8 @@ export const backupMixin = {
       if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
           includeEntities: true,
-          includePins: false
+          includePins: false,
+          overwriteScores: true
         });
       } else {
         if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {

@@ -564,10 +564,26 @@ export const brandingMixin = {
         } catch (e) {}
       } else if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
         try {
-          await this._writeFullTournamentToPocketBase(this.tournamentSlug, this._currentData, {
-            includeEntities: true,
-            includePins: false
+          const entities = [];
+          flightsToPatch.forEach((fl) => {
+            const curFl = (this._currentData.flights || []).find((x) => x.id === fl.id);
+            if (!curFl || !Array.isArray(curFl.players)) return;
+            const playerPatches = {};
+            curFl.players.forEach((p) => {
+              if (p?.id) playerPatches[p.id] = { club: sanitizeClubName(p.club) };
+            });
+            if (Object.keys(playerPatches).length > 0) {
+              entities.push({
+                entityType: "flight",
+                entityId: curFl.id,
+                action: "patch",
+                playerPatches
+              });
+            }
           });
+          if (entities.length > 0) {
+            await this._writePocketBaseEntityMeta(this.tournamentSlug, { entities });
+          }
         } catch (e) {}
       }
     }

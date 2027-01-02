@@ -128,6 +128,8 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     trackTournament(b, tRec.id, Number(tRec.getInt("rev")) || 0);
 
     try {
+      const tournMeta = lib.readJsonField(tRec, "meta", {});
+      const liveFlightIds = Object.create(null);
       const allFlights = $app.findRecordsByFilter(
         "flights",
         "tournament = {:tid}",
@@ -140,6 +142,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         const fl = allFlights[k];
         const fid = String(fl.getString("flight_id") || "").trim();
         if (!fid || lib.isForbiddenObjectKey(fid)) continue;
+        liveFlightIds[fid] = true;
         const payload = sanitizeFlightForMirror(fl, hidePeoria);
         b.patch[`tournaments/${slug}/flights/${fid}`] = payload;
         b.patch[`tournaments/${slug}/updatedAt`] = Math.max(
@@ -148,10 +151,19 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         );
         trackFlight(b, fl.id, Number(fl.getInt("rev")) || 0);
       }
+      if (Array.isArray(tournMeta.rtdbDeletedFlights)) {
+        for (let d = 0; d < tournMeta.rtdbDeletedFlights.length; d++) {
+          const df = String(tournMeta.rtdbDeletedFlights[d] || "").trim();
+          if (df && !lib.isForbiddenObjectKey(df) && !liveFlightIds[df]) {
+            b.patch[`tournaments/${slug}/flights/${df}`] = null;
+          }
+        }
+      }
 
       if (!hideLaterDays) {
         b.patch[`private_matches/${slug}`] = null;
       }
+      const liveMatchIds = Object.create(null);
       const allMatches = $app.findRecordsByFilter(
         "matches",
         "tournament = {:tid}",
@@ -164,6 +176,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         const m = allMatches[k];
         const mid = String(m.getString("match_id") || "").trim();
         if (!mid || lib.isForbiddenObjectKey(mid)) continue;
+        liveMatchIds[mid] = true;
         const serialized = sanitizeMatchForMirror(m);
         if (hideLaterDays && Number(serialized.day) >= 2) {
           const redacted = lib.redactMatchForPrivacy(serialized);
@@ -179,6 +192,17 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
           Number(serialized.updatedAt) || 0
         );
         trackMatch(b, m.id, Number(m.getInt("rev")) || 0);
+      }
+      if (Array.isArray(tournMeta.rtdbDeletedMatches)) {
+        for (let d = 0; d < tournMeta.rtdbDeletedMatches.length; d++) {
+          const dm = String(tournMeta.rtdbDeletedMatches[d] || "").trim();
+          if (dm && !lib.isForbiddenObjectKey(dm) && !liveMatchIds[dm]) {
+            b.patch[`tournaments/${slug}/matches/${dm}`] = null;
+            if (hideLaterDays) {
+              b.patch[`private_matches/${slug}/${dm}`] = null;
+            }
+          }
+        }
       }
 
       const claimRecords = $app.findRecordsByFilter(
@@ -279,6 +303,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const hidePeoria = Boolean(hidePeoriaBySlug[slug]);
 
     if (hasDirtyTournament) {
+      const tournMeta = lib.readJsonField(tRec, "meta", {});
       b.patch[`tournaments/${slug}/schemaVersion`] = Number(tRec.getInt("schemaVersion")) || 6;
       b.patch[`tournaments/${slug}/storageLayout`] = tRec.getString("storageLayout") || "sharded_v2";
       b.patch[`tournaments/${slug}/settings`] = hidePeoria
@@ -286,6 +311,26 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         : cleanSettings;
       b.patch[`tournaments/${slug}/updatedAt`] = Number(tRec.getFloat("updatedAt")) || 0;
       trackTournament(b, tRec.id, tRev);
+
+      if (Array.isArray(tournMeta.rtdbDeletedFlights)) {
+        for (let d = 0; d < tournMeta.rtdbDeletedFlights.length; d++) {
+          const df = String(tournMeta.rtdbDeletedFlights[d] || "").trim();
+          if (df && !lib.isForbiddenObjectKey(df) && !lib.findEntityRecord($app, "flight", tid, df)) {
+            b.patch[`tournaments/${slug}/flights/${df}`] = null;
+          }
+        }
+      }
+      if (Array.isArray(tournMeta.rtdbDeletedMatches)) {
+        for (let d = 0; d < tournMeta.rtdbDeletedMatches.length; d++) {
+          const dm = String(tournMeta.rtdbDeletedMatches[d] || "").trim();
+          if (dm && !lib.isForbiddenObjectKey(dm) && !lib.findEntityRecord($app, "match", tid, dm)) {
+            b.patch[`tournaments/${slug}/matches/${dm}`] = null;
+            if (hideLaterDays) {
+              b.patch[`private_matches/${slug}/${dm}`] = null;
+            }
+          }
+        }
+      }
 
       if (!hideLaterDays) {
         b.patch[`private_matches/${slug}`] = null;

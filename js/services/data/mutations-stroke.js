@@ -36,9 +36,19 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: true
+        if (normalizedPin) {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            flightPins: { [publicFlight.id]: normalizedPin }
+          });
+        }
+        const { scores: rawScores, ...metaWithoutScores } = publicFlight;
+        const hasInitialScores = rawScores && Object.keys(rawScores).length > 0;
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "flight",
+          entityId: publicFlight.id,
+          action: "upsert",
+          meta: metaWithoutScores,
+          ...(hasInitialScores ? { scorePlayerPatches: rawScores } : {})
         });
         return;
       }
@@ -49,7 +59,7 @@ export const mutationsStrokeMixin = {
       }
 
       if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
           this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -82,10 +92,10 @@ export const mutationsStrokeMixin = {
     const comboId = normalizeCourseComboId(metaFields.courseCombo || existing.courseCombo || current.settings.courseCombo);
     const flightNumber = Number(metaFields.flightNumber) || existing.flightNumber;
     const cleanPlayers = this.normalizeFlightPlayers(metaFields.players || existing.players);
-    const nextPin =
-      this._normalizePinValue(metaFields.pin, false) ||
-      this._normalizePinValue(existing.pin, false);
-    const pinChanged = Boolean(nextPin && nextPin !== this._normalizePinValue(existing.pin, false));
+    const hasExplicitPin = Boolean(metaFields && Object.prototype.hasOwnProperty.call(metaFields, "pin"));
+    const prevPin = this._normalizePinValue(existing.pin, false);
+    const nextPin = hasExplicitPin ? this._normalizePinValue(metaFields.pin, false) : prevPin;
+    const pinChanged = Boolean(hasExplicitPin && nextPin !== prevPin);
 
     const publicMeta = {
       order: flightNumber,
@@ -116,9 +126,17 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: Boolean(pinChanged || nextPin)
+        if (pinChanged) {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            flightPins: { [flightId]: nextPin || null }
+          });
+        }
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "flight",
+          entityId: flightId,
+          action: "patch",
+          meta: publicMeta,
+          clearFinishedAt: clearedFinishedAt
         });
         return;
       }
@@ -138,8 +156,8 @@ export const mutationsStrokeMixin = {
         rtdbUpdates[`flights/${flightId}/finishedAt`] = null;
       }
 
-      if (isSharded && (pinChanged || nextPin)) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+      if (isSharded && pinChanged) {
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
           this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -361,9 +379,21 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: removeEmptySourceFlight
+        const { executePbSwapFlights } = await import("../pocketbase-admin-sync.js");
+        await executePbSwapFlights(this, {
+          removeEmptySourceFlight,
+          flightA,
+          flightB,
+          playerA,
+          playerB,
+          isSwap,
+          nextIdA,
+          nextIdB,
+          transferredA,
+          transferredB,
+          finStateA,
+          finStateB,
+          now
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";
@@ -426,7 +456,7 @@ export const mutationsStrokeMixin = {
         }
 
         if (isSharded && removeEmptySourceFlight) {
-          await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
           await this._syncPinVaultAndClaims(
             this.tournamentSlug,
             this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -471,9 +501,13 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: true
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "flight",
+          entityId: flightId,
+          action: "delete"
+        });
+        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+          flightPins: { [flightId]: null }
         });
         return;
       }
@@ -484,7 +518,7 @@ export const mutationsStrokeMixin = {
       }
 
       if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
         await this._syncPinVaultAndClaims(
           this.tournamentSlug,
           this._extractVaultFromNormalized(current, this.tournamentSlug),
@@ -1288,10 +1322,12 @@ export const mutationsStrokeMixin = {
 
     const teamDivs = current.settings?.teamCompetition?.divisions || null;
     const touchedFlights = [];
+    const patchesByFlight = new Map();
     let changedPlayers = 0;
 
     current.flights.forEach((fl) => {
       let flightChanged = false;
+      const flPatches = {};
       const nextPlayers = (fl.players || []).map((p) => {
         if (!entries.has(p.id)) return p;
         const nextCode = normalizeTeamDivisionCode(entries.get(p.id), teamDivs);
@@ -1299,10 +1335,12 @@ export const mutationsStrokeMixin = {
         if (nextCode === curCode) return p;
         flightChanged = true;
         changedPlayers++;
+        flPatches[p.id] = { teamDivision: nextCode };
         return { ...p, teamDivision: nextCode };
       });
       if (flightChanged) {
         fl.players = this.normalizeFlightPlayers(nextPlayers);
+        patchesByFlight.set(fl.id, flPatches);
         touchedFlights.push(fl);
       }
     });
@@ -1321,9 +1359,13 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: false
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entities: touchedFlights.map((fl) => ({
+            entityType: "flight",
+            entityId: fl.id,
+            action: "patch",
+            playerPatches: patchesByFlight.get(fl.id) || {}
+          }))
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";
@@ -1371,10 +1413,12 @@ export const mutationsStrokeMixin = {
     if (renameMap.size === 0) return { changedFlights: 0, changedPlayers: 0 };
 
     const touchedFlights = [];
+    const patchesByFlight = new Map();
     let changedPlayers = 0;
 
     current.flights.forEach((fl) => {
       let flightChanged = false;
+      const flPatches = {};
       const nextPlayers = (fl.players || []).map((p) => {
         const curName = sanitizeClubName(p.club);
         const curKey = normalizeSearchKey(curName);
@@ -1383,10 +1427,12 @@ export const mutationsStrokeMixin = {
         if (curName === targetName) return p;
         flightChanged = true;
         changedPlayers++;
+        flPatches[p.id] = { club: targetName };
         return { ...p, club: targetName };
       });
       if (flightChanged) {
         fl.players = this.normalizeFlightPlayers(nextPlayers);
+        patchesByFlight.set(fl.id, flPatches);
         touchedFlights.push(fl);
       }
     });
@@ -1405,9 +1451,13 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: true,
-          includePins: false
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entities: touchedFlights.map((fl) => ({
+            entityType: "flight",
+            entityId: fl.id,
+            action: "patch",
+            playerPatches: patchesByFlight.get(fl.id) || {}
+          }))
         });
       } else {
         const isSharded = this.storageLayout === "sharded_v2";
@@ -1445,26 +1495,69 @@ export const mutationsStrokeMixin = {
     if (!existing) {
       return { changedPlayers: 0, paperVerifiedAt: 0 };
     }
-    const stamp = verified ? this.nowServer() : 0;
+    const access = canActorEditScores(current.settings?.resultStatus, "admin");
+    if (!access.allowed) {
+      throw createAppError(classifyErrorCode(access.code), {
+        legacyCode: access.code,
+        message: access.message,
+        userMessage: access.message,
+        affectsData: false
+      });
+    }
+
+    const now = this.nowServer();
+    const stamp = verified ? now : 0;
     let changedPlayers = 0;
+    const playerPatches = {};
     const nextPlayers = this.normalizeFlightPlayers(existing.players).map((p) => {
       if (!ids.has(p.id)) return p;
       const prev = Number(p.paperVerifiedAt) > 0 ? Math.round(Number(p.paperVerifiedAt)) : 0;
-      if (prev !== stamp) changedPlayers++;
+      if (prev !== stamp) {
+        changedPlayers++;
+        playerPatches[p.id] = { paperVerifiedAt: stamp };
+      }
       return { ...p, paperVerifiedAt: stamp };
     });
     if (changedPlayers === 0) {
       return { changedPlayers: 0, paperVerifiedAt: stamp };
     }
-    await this.updateFlightMeta(flightId, { players: nextPlayers });
+
+    existing.players = nextPlayers;
+    existing.updatedAt = now;
+    const savedLocal = this.writeLocal(current);
+    this._deliverData(savedLocal, true);
+
+    if (this.mode === "firebase") {
+      if (this.engine === "pocketbase") {
+        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+          entityType: "flight",
+          entityId: flightId,
+          action: "patch",
+          playerPatches
+        });
+      } else {
+        const isSharded = this.storageLayout === "sharded_v2";
+        if (isSharded && this._shardedEntitiesCache.flights[flightId]) {
+          this._shardedEntitiesCache.flights[flightId].players = nextPlayers;
+          this._shardedEntitiesCache.flights[flightId].updatedAt = now;
+        }
+        await this._writeEntityPatchRemote({
+          rtdbUpdates: {
+            [`flights/${flightId}/players`]: nextPlayers,
+            [`flights/${flightId}/updatedAt`]: now,
+            updatedAt: now
+          }
+        });
+      }
+    }
     return { changedPlayers, paperVerifiedAt: stamp };
   },
 
   async updateFlightPins(pinPairs) {
     this._requireAdmin("cập nhật mã PIN Flight");
     if (!Array.isArray(pinPairs) || pinPairs.length === 0) return;
-    if (this.mode === "firebase" && this.storageLayout === "sharded_v2") {
-      await this._ensurePrivateVaultLoaded(this.tournamentSlug);
+    if (this.mode === "firebase" && this.storageLayout === "sharded_v2" && this.engine !== "pocketbase") {
+      await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
     }
     const current = this._cloneCurrent();
     const map = new Map(pinPairs.map((p) => [p.id, this._normalizePinValue(p.pin, false)]));
@@ -1474,9 +1567,12 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: false,
-          includePins: true
+        const flightPinsPatch = {};
+        map.forEach((pinVal, id) => {
+          flightPinsPatch[id] = pinVal || null;
+        });
+        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+          flightPins: flightPinsPatch
         });
         return;
       }

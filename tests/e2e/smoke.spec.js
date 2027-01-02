@@ -416,28 +416,126 @@ async function createMockBackend() {
     if (pathname === "/api/dgl/admin/sync-tournament" && req.method === "POST") {
       const body = await readJsonBody(req);
       const now = Date.now();
+      const overwriteScores = body.overwriteScores === true;
       if (body.settings && typeof body.settings === "object") {
         state.tournament.settings = { ...state.tournament.settings, ...body.settings, updatedAt: now };
       }
       if (Array.isArray(body.flights)) {
-        state.tournament.flights = body.flights.map((f) => ({
-          ...f,
-          updatedAt: f.updatedAt || now
-        }));
+        const prevById = new Map((state.tournament.flights || []).map((f) => [f.id, f]));
+        state.tournament.flights = body.flights.map((f) => {
+          const prev = prevById.get(f.id);
+          return {
+            ...f,
+            scores: !prev || overwriteScores ? f.scores || {} : prev.scores || {},
+            updatedAt: f.updatedAt || now
+          };
+        });
       }
       if (Array.isArray(body.matches)) {
-        state.tournament.matches = body.matches;
+        const prevById = new Map((state.tournament.matches || []).map((m) => [m.id, m]));
+        state.tournament.matches = body.matches.map((m) => {
+          const prev = prevById.get(m.id);
+          return {
+            ...m,
+            holes: !prev || overwriteScores ? m.holes || {} : prev.holes || {}
+          };
+        });
       }
       state.tournament.rev += 1;
       state.tournament.revision = state.tournament.rev;
       state.tournament.updatedAt = now;
       sendJson(res, 200, {
         ok: true,
+        pbId: TOURNAMENT_PB_ID,
         tournamentPbId: TOURNAMENT_PB_ID,
         rev: state.tournament.rev,
         revision: state.tournament.rev,
         updatedAt: now
       });
+      return;
+    }
+
+    if (pathname === "/api/dgl/admin/entity-meta" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const now = Date.now();
+      const ops = Array.isArray(body.entities) ? body.entities : [body];
+      const outEntities = [];
+
+      for (const op of ops) {
+        const entityType = String(op.entityType || "flight");
+        const entityId = String(op.entityId || "");
+        const action = String(op.action || "patch");
+        const listKey = entityType === "match" ? "matches" : "flights";
+        const list = state.tournament[listKey] || [];
+        const idx = list.findIndex((item) => item.id === entityId);
+
+        if (action === "delete") {
+          if (idx >= 0) list.splice(idx, 1);
+          outEntities.push({ entityType, entityId, deleted: true, updatedAt: now });
+          continue;
+        }
+
+        let target = idx >= 0 ? list[idx] : null;
+        if (!target) {
+          target =
+            entityType === "match"
+              ? { id: entityId, pbId: `pb_m_${entityId}`, holes: {}, rev: 0 }
+              : { id: entityId, pbId: `pb_f_${entityId}`, players: [], scores: {}, rev: 0 };
+          list.push(target);
+        }
+
+        if (op.meta && typeof op.meta === "object") {
+          const safeMeta = { ...op.meta };
+          delete safeMeta.scores;
+          delete safeMeta.holes;
+          Object.assign(target, safeMeta);
+        }
+        if (entityType === "flight" && op.playerPatches && typeof op.playerPatches === "object") {
+          target.players = (target.players || []).map((p) =>
+            op.playerPatches[p.id] ? { ...p, ...op.playerPatches[p.id] } : p
+          );
+        }
+        if (entityType === "flight" && op.scorePlayerPatches && typeof op.scorePlayerPatches === "object") {
+          target.scores = { ...(target.scores || {}) };
+          for (const [pid, hMap] of Object.entries(op.scorePlayerPatches)) {
+            if (hMap === null) delete target.scores[pid];
+            else target.scores[pid] = { ...hMap };
+          }
+        }
+        if (op.clearFinishedAt === true) {
+          target.finishedAt = null;
+        } else if (Object.prototype.hasOwnProperty.call(op, "nextFinishedAt")) {
+          target.finishedAt = op.nextFinishedAt;
+        }
+        target.rev = (Number(target.rev) || 0) + 1;
+        target.updatedAt = now;
+        outEntities.push({
+          entityType,
+          entityId,
+          deleted: false,
+          pbId: target.pbId,
+          rev: target.rev,
+          updatedAt: now,
+          entity: JSON.parse(JSON.stringify(target))
+        });
+      }
+
+      state.tournament.rev += 1;
+      state.tournament.revision = state.tournament.rev;
+      state.tournament.updatedAt = now;
+      sendJson(res, 200, {
+        ok: true,
+        pbId: TOURNAMENT_PB_ID,
+        slug: SLUG,
+        updatedAt: now,
+        entities: outEntities
+      });
+      return;
+    }
+
+    if (pathname === "/api/dgl/admin/entity-pins" && req.method === "POST") {
+      const now = Date.now();
+      sendJson(res, 200, { ok: true, pbId: TOURNAMENT_PB_ID, slug: SLUG, updatedAt: now });
       return;
     }
 
