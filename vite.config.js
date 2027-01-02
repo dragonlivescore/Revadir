@@ -121,6 +121,25 @@ export default defineConfig(({ mode }) => ({
           ) {
             return "pocketbase";
           }
+          if (
+            normalized.includes("/js/ui/admin") ||
+            normalized.includes("/js/services/ops-monitor.js") ||
+            normalized.includes("/js/services/preflight-service.js") ||
+            normalized.includes("/js/utils/sequential-pin.js")
+          ) {
+            return "admin-ui";
+          }
+          if (
+            normalized.includes("/js/services/data-service.js") ||
+            normalized.includes("/js/services/data/") ||
+            normalized.includes("/js/services/domain/") ||
+            normalized.includes("/js/services/engine-telemetry.js") ||
+            normalized.includes("/js/services/lifecycle-scheduler.js") ||
+            normalized.includes("/js/services/firebase-lazy.js") ||
+            normalized.includes("/js/utils/")
+          ) {
+            return "data-core";
+          }
           if (normalized.includes("/js/services/excel")) {
             return "excel";
           }
@@ -130,16 +149,11 @@ export default defineConfig(({ mode }) => ({
           ) {
             return "official-export";
           }
-          if (normalized.includes("/js/ui/admin")) {
-            return "admin-ui";
-          }
           if (
             normalized.includes("/js/app/admin") ||
             normalized.includes("/js/app/backup-tools.js") ||
             normalized.includes("/js/app/dashboard-actions.js") ||
-            normalized.includes("/js/app/branding-helpers.js") ||
-            normalized.includes("/js/services/preflight-service.js") ||
-            normalized.includes("/js/services/ops-monitor.js")
+            normalized.includes("/js/app/branding-helpers.js")
           ) {
             return "admin-actions";
           }
@@ -152,21 +166,24 @@ export default defineConfig(({ mode }) => ({
           if (normalized.includes("/js/app/tv-mode.js")) {
             return "tv-mode";
           }
-          if (normalized.includes("/js/ui/leaderboard")) {
+          if (
+            normalized.includes("/js/ui/leaderboard") ||
+            normalized.includes("/js/ui/matchplay-templates.js")
+          ) {
             return "leaderboard";
           }
           if (
             normalized.includes("/js/engines/") ||
             normalized.includes("/js/config/courses.js") ||
-            normalized.includes("/js/services/evaluation-cache.js")
+            normalized.includes("/js/services/evaluation-cache.js") ||
+            normalized.includes("/js/services/audit-service.js")
           ) {
             return "engines";
           }
           if (
             normalized.includes("/js/main.js") ||
             normalized.includes("/js/app/") ||
-            normalized.includes("/js/services/") ||
-            normalized.includes("/js/utils/")
+            normalized.includes("/js/services/")
           ) {
             return "core-shell";
           }

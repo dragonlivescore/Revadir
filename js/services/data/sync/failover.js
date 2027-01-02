@@ -331,7 +331,6 @@ export const syncFailoverMixin = {
       norm.includes("rtdb_rest_402") ||
       norm.includes("rtdb_rest_503") ||
       norm.includes("service_unavailable") ||
-      norm.includes("permission_denied") ||
       norm.includes("rtdb_error")
     );
   },

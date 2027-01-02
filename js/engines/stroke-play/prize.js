@@ -114,6 +114,8 @@ export const strokePrizeMixin = {
 
     const prizeByGolferId = new Map();
     const awardedIds = new Set();
+    const resultStatusUpper = String(settings.resultStatus || "").trim().toUpperCase();
+    const requireFinishedForPrize = isPeoria || resultStatusUpper === "OFFICIAL" || resultStatusUpper === "ARCHIVED";
 
     if (prizeConfig.enableBestGross) {
       const manualBg = validManualByCode.get("BEST_GROSS");
@@ -121,7 +123,7 @@ export const strokePrizeMixin = {
         ? manualBg.golfer
         : grossRanked.find(
             (g) =>
-              (isPeoria ? g.isFinished : g.played > 0) &&
+              (requireFinishedForPrize ? g.isFinished : g.played > 0) &&
               !reservedManualGolferIds.has(g.id) &&
               canGolferWinPrize(g, { type: "best_gross" }, guestConfig)
           );
@@ -150,7 +152,9 @@ export const strokePrizeMixin = {
         ? manualBn.golfer
         : netRanked.find(
             (g) =>
-              (isPeoria ? g.isFinished && g.officialNet !== null && Number.isFinite(g.officialNet) : g.played > 0) &&
+              (requireFinishedForPrize
+                ? g.isFinished && (!isPeoria || (g.officialNet !== null && Number.isFinite(g.officialNet)))
+                : g.played > 0) &&
               !awardedIds.has(g.id) &&
               !reservedManualGolferIds.has(g.id) &&
               canGolferWinPrize(g, { type: "best_net" }, guestConfig)
@@ -186,8 +190,9 @@ export const strokePrizeMixin = {
           ? manualDiv.golfer
           : rankedInDiv.find(
               (candidate) =>
-                (isPeoria
-                  ? candidate.isFinished && candidate.officialNet !== null && Number.isFinite(candidate.officialNet)
+                (requireFinishedForPrize
+                  ? candidate.isFinished &&
+                    (!isPeoria || (candidate.officialNet !== null && Number.isFinite(candidate.officialNet)))
                   : candidate.played > 0) &&
                 !awardedIds.has(candidate.id) &&
                 !reservedManualGolferIds.has(candidate.id) &&

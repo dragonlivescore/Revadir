@@ -1078,10 +1078,6 @@ export const portalIndexMixin = {
       throw new Error("Không đọc được danh sách giải đấu từ máy chủ. Vui lòng kiểm tra mạng trước khi xóa!");
     }
 
-    if (this.tournamentSlug === cleanSlug) {
-      this.disconnectTournament();
-    }
-
     if (this.mode === "firebase") {
       if (this.isPocketBaseConfigured()) {
         try {
@@ -1092,30 +1088,59 @@ export const portalIndexMixin = {
             this._bumpStats();
           }
         } catch (err) {
+          const errStatus = Number(err?.status ?? err?.cause?.status ?? 0);
+          const errCode = String(err?.standardCode || err?.legacyCode || err?.code || "").toUpperCase();
+          const isNotFound = errStatus === 404 || errCode.includes("404") || errCode.includes("NOT_FOUND");
           log.warn("PocketBase deleteTournamentCompletely warning", {
-            details: { slug: cleanSlug, code: err?.standardCode || err?.code || "", message: err?.message || "" }
+            details: { slug: cleanSlug, code: errCode, message: err?.message || "" }
           });
+          if (!isNotFound) {
+            throw new Error(
+              `Không thể xóa giải đấu trên máy chủ PocketBase (${err?.message || errCode || "lỗi kết nối"}). Vui lòng thử lại để tránh sót dữ liệu mồ côi.`
+            );
+          }
         }
       }
       if (!this.rtdb && this.isRtdbConfigured?.()) {
         await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
       }
       if (this.rtdb) {
-        try {
-          await Promise.all([
-            this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/private_matches/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/control/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/private_pins/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/pin_claims/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/caddie_sessions/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/presence/${cleanSlug}`).remove(),
-            this.rtdb.ref(`${this.rtdbPath}/tournament_backups/${cleanSlug}`).remove()
-          ]);
-          this.stats.rtdbWrites++;
-          this._bumpStats();
-        } catch (err) {}
+        const rtdbTargets = [
+          { name: "tournaments", critical: true, path: `${this.rtdbPath}/tournaments/${cleanSlug}` },
+          { name: "private_matches", critical: true, path: `${this.rtdbPath}/private_matches/${cleanSlug}` },
+          { name: "control", critical: false, path: `${this.rtdbPath}/control/${cleanSlug}` },
+          { name: "private_pins", critical: true, path: `${this.rtdbPath}/private_pins/${cleanSlug}` },
+          { name: "pin_claims", critical: true, path: `${this.rtdbPath}/pin_claims/${cleanSlug}` },
+          { name: "caddie_sessions", critical: false, path: `${this.rtdbPath}/caddie_sessions/${cleanSlug}` },
+          { name: "presence", critical: false, path: `${this.rtdbPath}/presence/${cleanSlug}` },
+          { name: "tournament_backups", critical: false, path: `${this.rtdbPath}/tournament_backups/${cleanSlug}` }
+        ];
+        const settled = await Promise.allSettled(rtdbTargets.map((t) => this.rtdb.ref(t.path).remove()));
+        this.stats.rtdbWrites++;
+        this._bumpStats();
+
+        const failedCritical = [];
+        settled.forEach((res, idx) => {
+          if (res.status !== "rejected") return;
+          const target = rtdbTargets[idx];
+          const err = res.reason;
+          const errStatus = Number(err?.status ?? err?.cause?.status ?? 0);
+          const errCode = String(err?.standardCode || err?.legacyCode || err?.code || "").toUpperCase();
+          const isNotFound = errStatus === 404 || errCode.includes("404") || errCode.includes("NOT_FOUND");
+          if (target.critical && !isNotFound) {
+            failedCritical.push(target.name);
+          }
+        });
+        if (failedCritical.length > 0) {
+          throw new Error(
+            `Không thể xóa dữ liệu trên Firebase RTDB (${failedCritical.join(", ")}). Vui lòng kiểm tra quyền/mạng và thử lại.`
+          );
+        }
       }
+    }
+
+    if (this.tournamentSlug === cleanSlug) {
+      this.disconnectTournament();
     }
 
     try {

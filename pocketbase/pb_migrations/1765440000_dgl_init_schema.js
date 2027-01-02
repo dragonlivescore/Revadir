@@ -62,8 +62,8 @@ migrate(
     const tournaments = upsertCollection({
       type: "base",
       name: "tournaments",
-      listRule: `isPublicOnPortal = true || ${IS_SYSTEM_ADMIN}`,
-      viewRule: "",
+      listRule: `(isPublicOnPortal = true && hidePeoria != true) || ${IS_TOURNAMENT_ADMIN}`,
+      viewRule: `hidePeoria != true || ${IS_TOURNAMENT_ADMIN}`,
       createRule: IS_SYSTEM_ADMIN,
       updateRule: IS_SYSTEM_ADMIN,
       deleteRule: IS_SYSTEM_ADMIN,
@@ -73,6 +73,7 @@ migrate(
         { name: "storageLayout", type: "text", max: 40 },
         { name: "isPublicOnPortal", type: "bool" },
         { name: "hideLaterDays", type: "bool" },
+        { name: "hidePeoria", type: "bool" },
         { name: "settings", type: "json", maxSize: 5242880 },
         { name: "meta", type: "json", maxSize: 2097152 },
         { name: "updatedAt", type: "number" },
@@ -89,8 +90,8 @@ migrate(
     upsertCollection({
       type: "base",
       name: "flights",
-      listRule: "",
-      viewRule: "",
+      listRule: `tournament.hidePeoria != true || ${IS_TOURNAMENT_ADMIN_CHILD}`,
+      viewRule: `tournament.hidePeoria != true || ${IS_TOURNAMENT_ADMIN_CHILD}`,
       createRule: IS_SYSTEM_ADMIN,
       updateRule: IS_SYSTEM_ADMIN,
       deleteRule: IS_SYSTEM_ADMIN,
@@ -333,8 +334,8 @@ migrate(
     upsertCollection({
       type: "base",
       name: "presence",
-      listRule: IS_TOURNAMENT_ADMIN_CHILD,
-      viewRule: IS_TOURNAMENT_ADMIN_CHILD,
+      listRule: IS_TOURNAMENT_ADMIN_CHILD + ' || (@request.auth.id != "" && uid = @request.auth.id)',
+      viewRule: IS_TOURNAMENT_ADMIN_CHILD + ' || (@request.auth.id != "" && uid = @request.auth.id)',
       createRule:
         '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role && (@request.auth.role = "admin" || ((entityType = "" || entityType = @request.auth.entityType) && (entityId = "" || entityId = @request.auth.entityId)))))',
       updateRule:

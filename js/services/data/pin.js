@@ -511,6 +511,63 @@ export const pinMixin = {
     return this._privateVaultCache;
   },
 
+  _applyLocalPinVaultPatch(targetSlug, patch = {}) {
+    const cleanSlug = sanitizeTournamentSlug(targetSlug || this.tournamentSlug);
+    if (!cleanSlug || !this._privateVaultCache || this._privateVaultCache.slug !== cleanSlug) {
+      return () => {};
+    }
+    const cache = this._privateVaultCache;
+    const prevAdmin = cache.adminPin;
+    const hasAdminPatch = Object.prototype.hasOwnProperty.call(patch, "adminPin");
+    const prevFlights = {};
+    const prevMatches = {};
+
+    if (hasAdminPatch) {
+      cache.adminPin = patch.adminPin === null ? "" : this._normalizePinValue(patch.adminPin, true);
+    }
+    if (patch.flightPins && typeof patch.flightPins === "object") {
+      if (!cache.flightPins || typeof cache.flightPins !== "object") cache.flightPins = {};
+      Object.entries(patch.flightPins).forEach(([fid, rawP]) => {
+        prevFlights[fid] = {
+          existed: Object.prototype.hasOwnProperty.call(cache.flightPins, fid),
+          value: cache.flightPins[fid]
+        };
+        const cleanP = rawP === null ? "" : this._normalizePinValue(rawP, false);
+        if (cleanP) cache.flightPins[fid] = cleanP;
+        else delete cache.flightPins[fid];
+      });
+    }
+    if (patch.matchPins && typeof patch.matchPins === "object") {
+      if (!cache.matchPins || typeof cache.matchPins !== "object") cache.matchPins = {};
+      Object.entries(patch.matchPins).forEach(([mid, rawP]) => {
+        prevMatches[mid] = {
+          existed: Object.prototype.hasOwnProperty.call(cache.matchPins, mid),
+          value: cache.matchPins[mid]
+        };
+        const cleanP = rawP === null ? "" : this._normalizePinValue(rawP, false);
+        if (cleanP) cache.matchPins[mid] = cleanP;
+        else delete cache.matchPins[mid];
+      });
+    }
+
+    return () => {
+      if (!this._privateVaultCache || this._privateVaultCache.slug !== cleanSlug) return;
+      if (hasAdminPatch) {
+        this._privateVaultCache.adminPin = prevAdmin;
+      }
+      Object.entries(prevFlights).forEach(([fid, entry]) => {
+        if (!this._privateVaultCache.flightPins) this._privateVaultCache.flightPins = {};
+        if (entry.existed) this._privateVaultCache.flightPins[fid] = entry.value;
+        else delete this._privateVaultCache.flightPins[fid];
+      });
+      Object.entries(prevMatches).forEach(([mid, entry]) => {
+        if (!this._privateVaultCache.matchPins) this._privateVaultCache.matchPins = {};
+        if (entry.existed) this._privateVaultCache.matchPins[mid] = entry.value;
+        else delete this._privateVaultCache.matchPins[mid];
+      });
+    };
+  },
+
   _extractVaultFromNormalized(normalized, targetSlug = this.tournamentSlug) {
     const cleanSlug = sanitizeTournamentSlug(targetSlug || this.tournamentSlug);
     const prev =

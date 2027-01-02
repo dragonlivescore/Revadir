@@ -3,13 +3,103 @@
  * Đặt trong lazy chunk `pocketbase` để giữ `core-shell` gọn nhẹ (< 500 KB) cho khán giả & Caddie.
  */
 
-import { sanitizeTournamentSlug, formatDateRangeVN } from "./data/constants.js";
+import {
+  SYSTEM_CONFIG_COLLECTION,
+  TOURNAMENTS_INDEX_DOC_ID,
+  sanitizeTournamentSlug,
+  formatDateRangeVN
+} from "./data/constants.js";
 import { estimatePayloadBytes } from "./engine-telemetry.js";
 import { appScheduler } from "./lifecycle-scheduler.js";
 import { ERROR_CODES, createAppError } from "../utils/errors.js";
 
+const RTDB_CLIENT_PURGE_BRANCHES = [
+  "tournaments",
+  "private_matches",
+  "private_pins",
+  "pin_claims",
+  "control",
+  "tournament_backups"
+];
+const RTDB_PROTECTED_BRANCHES = ["system_admins"];
+const RTDB_SERVER_ONLY_BRANCHES = ["audit_logs", "caddie_sessions"];
+
+function isForbiddenObjectKey(key) {
+  const k = String(key || "");
+  return k === "__proto__" || k === "constructor" || k === "prototype";
+}
+
+function isMirrorEligibleResultStatus(settingsOrStatus) {
+  const raw =
+    settingsOrStatus && typeof settingsOrStatus === "object"
+      ? settingsOrStatus.resultStatus !== undefined &&
+        settingsOrStatus.resultStatus !== null &&
+        String(settingsOrStatus.resultStatus).trim() !== ""
+        ? settingsOrStatus.resultStatus
+        : settingsOrStatus.status
+      : settingsOrStatus;
+  const normalized = String(raw || "LIVE").trim().toUpperCase();
+  return normalized === "LIVE" || normalized === "PROVISIONAL" || normalized === "ACTIVE";
+}
+
 const PB_PRESENCE_HEARTBEAT_MS = 45 * 1000;
 const PB_STATS_POLL_MS = 15 * 1000;
+
+function isMissingRoute404(err) {
+  const status = Number(err?.cause?.status ?? err?.status);
+  const code = String(
+    err?.code ||
+      err?.legacyCode ||
+      err?.cause?.response?.data?.code ||
+      err?.cause?.data?.code ||
+      ""
+  )
+    .trim()
+    .toUpperCase();
+  if (code === "TOURNAMENT_NOT_FOUND" || code === "ENTITY_NOT_FOUND") {
+    return false;
+  }
+  return status === 404 || code === "HTTP_404";
+}
+
+function buildTargetedFallbackSyncOptions(reqBody = {}) {
+  const rawOps = Array.isArray(reqBody.entities) ? reqBody.entities : [reqBody];
+  const targetFlights = new Set();
+  const targetMatches = new Set();
+  const deleteFlights = new Set();
+  const deleteMatches = new Set();
+  let clearFinishedAt = false;
+
+  for (const op of rawOps) {
+    if (!op || typeof op !== "object") continue;
+    const entityType = String(op.entityType || "").trim().toLowerCase();
+    const entityId = String(op.entityId || "").trim();
+    const action = String(op.action || "patch").trim().toLowerCase();
+    if (!entityId || (entityType !== "flight" && entityType !== "match")) continue;
+    if (op.clearFinishedAt === true) clearFinishedAt = true;
+    if (action === "delete") {
+      if (entityType === "match") deleteMatches.add(entityId);
+      else deleteFlights.add(entityId);
+    } else {
+      if (entityType === "match") targetMatches.add(entityId);
+      else targetFlights.add(entityId);
+    }
+  }
+
+  const hasUpsertOrPatch = targetFlights.size > 0 || targetMatches.size > 0;
+  return {
+    includeEntities: hasUpsertOrPatch,
+    includePins: false,
+    overwriteScores: false,
+    preserveScores: true,
+    pruneMissing: false,
+    allowClearFinishedAt: clearFinishedAt,
+    targetFlightIds: targetFlights.size > 0 ? Array.from(targetFlights) : undefined,
+    targetMatchIds: targetMatches.size > 0 ? Array.from(targetMatches) : undefined,
+    deleteFlightIds: deleteFlights.size > 0 ? Array.from(deleteFlights) : undefined,
+    deleteMatchIds: deleteMatches.size > 0 ? Array.from(deleteMatches) : undefined
+  };
+}
 
 export async function executePbFullTournamentSync(ds, slug, normalizedData, options = {}) {
   const cleanSlug = sanitizeTournamentSlug(slug);
@@ -17,7 +107,8 @@ export async function executePbFullTournamentSync(ds, slug, normalizedData, opti
 
   const includeEntities = options.includeEntities !== false;
   const includePins = options.includePins !== false;
-  const overwriteScores = options.overwriteScores === true;
+  const preserveScores = options.preserveScores === true;
+  const overwriteScores = options.overwriteScores === true && !preserveScores;
   const allowClearAllPins = options.allowClearAllPins === true;
 
   if (includePins && !options.vaultOverride) {
@@ -60,14 +151,54 @@ export async function executePbFullTournamentSync(ds, slug, normalizedData, opti
   if (allowClearAllPins) {
     payload.allowClearAllPins = true;
   }
+  if (preserveScores) {
+    payload.preserveScores = true;
+  }
+  if (options.allowClearFinishedAt === true) {
+    payload.allowClearFinishedAt = true;
+  }
+  if (Array.isArray(options.deleteFlightIds) && options.deleteFlightIds.length > 0) {
+    payload.deleteFlightIds = options.deleteFlightIds.map((id) => String(id || "").trim()).filter(Boolean);
+  }
+  if (Array.isArray(options.deleteMatchIds) && options.deleteMatchIds.length > 0) {
+    payload.deleteMatchIds = options.deleteMatchIds.map((id) => String(id || "").trim()).filter(Boolean);
+  }
+
+  const targetFlightSet = options.targetFlightIds
+    ? new Set(Array.from(options.targetFlightIds).map((id) => String(id || "").trim()).filter(Boolean))
+    : null;
+  const targetMatchSet = options.targetMatchIds
+    ? new Set(Array.from(options.targetMatchIds).map((id) => String(id || "").trim()).filter(Boolean))
+    : null;
+  const hasEntityTargets = Boolean(targetFlightSet || targetMatchSet);
+  if (options.pruneMissing === false || (hasEntityTargets && options.pruneMissing !== true)) {
+    payload.pruneMissing = false;
+  }
 
   if (includeEntities) {
-    payload.flights = normalized.flights.map((fl) =>
-      ds._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
-    );
-    payload.matches = normalized.matches.map((m) =>
-      ds._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
-    );
+    if (!hasEntityTargets) {
+      payload.flights = normalized.flights.map((fl) =>
+        ds._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
+      );
+      payload.matches = normalized.matches.map((m) =>
+        ds._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
+      );
+    } else {
+      if (targetFlightSet) {
+        payload.flights = normalized.flights
+          .filter((fl) => targetFlightSet.has(fl.id))
+          .map((fl) =>
+            ds._serializeFlight(fl, normalized.settings, { includePin: false, updatedAt: now })
+          );
+      }
+      if (targetMatchSet) {
+        payload.matches = normalized.matches
+          .filter((m) => targetMatchSet.has(m.id))
+          .map((m) =>
+            ds._serializeMatch(m, normalized.settings, { includePin: false, updatedAt: now })
+          );
+      }
+    }
   }
 
   if (includePins) {
@@ -118,7 +249,7 @@ export async function executePbFullTournamentSync(ds, slug, normalizedData, opti
           serverRev: srvRev
         });
       }
-    } else if (overwriteScores) {
+    } else if (overwriteScores && !hasEntityTargets) {
       ds._serverConfirmedData = normalized;
     }
   }
@@ -140,34 +271,42 @@ export async function executePbEntityMeta(ds, slug, payload = {}) {
   const cleanSlug = sanitizeTournamentSlug(slug);
   if (!cleanSlug || !ds.isPocketBaseConfigured()) return null;
 
+  const genAtCall = Number(ds._connectionGen) || 0;
+  const engineAtCall = ds.engine;
+  const reqBody = { slug: cleanSlug, ...payload };
+
   const pbAdapter = await ds._loadPocketBaseAdapter();
   if (typeof pbAdapter.patchEntityMetaAdmin !== "function") {
-    return ds._writeFullTournamentToPocketBase(cleanSlug, ds._currentData, {
-      includeEntities: true,
-      includePins: false,
-      overwriteScores: false
-    });
+    return ds._writeFullTournamentToPocketBase(
+      cleanSlug,
+      ds._currentData,
+      buildTargetedFallbackSyncOptions(reqBody)
+    );
   }
 
-  const reqBody = { slug: cleanSlug, ...payload };
   let res = null;
   try {
     res = await pbAdapter.patchEntityMetaAdmin(reqBody);
   } catch (err) {
-    if (Number(err?.cause?.status) === 404) {
-      return ds._writeFullTournamentToPocketBase(cleanSlug, ds._currentData, {
-        includeEntities: true,
-        includePins: false,
-        overwriteScores: false
-      });
+    if (isMissingRoute404(err)) {
+      return ds._writeFullTournamentToPocketBase(
+        cleanSlug,
+        ds._currentData,
+        buildTargetedFallbackSyncOptions(reqBody)
+      );
     }
     throw err;
   }
 
-  if (res?.pbId && cleanSlug === ds.tournamentSlug) {
+  const sameSession =
+    cleanSlug === ds.tournamentSlug &&
+    (Number(ds._connectionGen) || 0) === genAtCall &&
+    ds.engine === engineAtCall;
+
+  if (res?.pbId && sameSession) {
     ds._pbTournamentId = String(res.pbId);
   }
-  if (cleanSlug === ds.tournamentSlug && Array.isArray(res?.entities) && res.entities.length > 0) {
+  if (sameSession && Array.isArray(res?.entities) && res.entities.length > 0) {
     if (!ds._pbEntityIdMap) ds._pbEntityIdMap = { flights: {}, matches: {} };
     if (!(ds._lastServerEntityRev instanceof Map)) ds._lastServerEntityRev = new Map();
 
@@ -193,6 +332,10 @@ export async function executePbEntityMeta(ds, slug, payload = {}) {
         if (item.pbId) ds._pbEntityIdMap[mapGroup][item.entityId] = String(item.pbId);
         const rev = Number(item.rev ?? item.entity.rev) || 0;
         const updatedAt = Number(item.updatedAt ?? item.entity.updatedAt) || 0;
+        const prevOrder = ds._lastServerEntityRev.get(revKey);
+        if (prevOrder && rev > 0 && Number(prevOrder.rev) > rev) {
+          continue;
+        }
         ds._lastServerEntityRev.set(revKey, { rev, updatedAt, pbId: item.pbId ? String(item.pbId) : "" });
         if (nextConfirmed && typeof ds.patchTournamentEntity === "function") {
           const curList =
@@ -283,7 +426,7 @@ export async function executePbEntityPins(ds, slug, patch = {}) {
     ds._bumpStats();
     return res;
   } catch (err) {
-    if (Number(err?.cause?.status) === 404) {
+    if (isMissingRoute404(err)) {
       await ds._ensurePrivateVaultLoaded(cleanSlug, { strict: true });
       applyPatchToVaultCache();
       return ds._writeFullTournamentToPocketBase(cleanSlug, ds._currentData, {
@@ -386,6 +529,7 @@ export async function startPbPresenceHeartbeat(ds, pbAdapter, isStaleFn = null) 
       const sid = ds._getPresenceSessionId?.() || `pb_${Date.now()}`;
       const role = ds.clientContext.adminUnlocked || ds.authStatus.isSystemAdmin ? "admin" : "caddie";
       const rec = await pbAdapter.upsertPresence({
+        recordId: ds._pbPresenceRecordId || "",
         tournamentPbId: ds._pbTournamentId,
         slug: ds.tournamentSlug,
         sessionId: sid,
@@ -469,4 +613,336 @@ export async function startPbAdminStatsPoll(ds, pbAdapter, isStaleFn = null) {
     PB_STATS_POLL_MS,
     { group: "stats", pauseWhenHidden: true }
   );
+}
+
+export async function executeInspectFirebaseRtdbData(ds) {
+  const { isFbSysAdmin, isPbSysAdmin } = ds._assertSystemAdminForFirebasePurge(
+    "quét dữ liệu Firebase RTDB"
+  );
+
+  if (ds.isPocketBaseConfigured() && isPbSysAdmin) {
+    try {
+      const pbAdapter = await ds._loadPocketBaseAdapter();
+      if (typeof pbAdapter?.inspectFirebaseStandbyAdmin === "function") {
+        const res = await pbAdapter.inspectFirebaseStandbyAdmin();
+        if (res?.configuredOnVps === true) {
+          return {
+            ok: true,
+            source: "vps",
+            configuredOnVps: true,
+            rtdbSlugs: Array.isArray(res.rtdbSlugs) ? res.rtdbSlugs : [],
+            activeLiveSlugs: Array.isArray(res.activeLiveSlugs) ? res.activeLiveSlugs : [],
+            pausedLiveSlugs: Array.isArray(res.pausedLiveSlugs) ? res.pausedLiveSlugs : [],
+            inactiveOrOrphanSlugs: Array.isArray(res.inactiveOrOrphanSlugs)
+              ? res.inactiveOrOrphanSlugs
+              : [],
+            activeBranches: Array.isArray(res.activeBranches) ? res.activeBranches : [],
+            protectedBranches: Array.isArray(res.protectedBranches)
+              ? res.protectedBranches
+              : [...RTDB_PROTECTED_BRANCHES],
+            checkedAt: Number(res.checkedAt) || ds.nowServer()
+          };
+        }
+      }
+    } catch (err) {
+      if (!isFbSysAdmin) {
+        throw err;
+      }
+    }
+  }
+
+  if (!ds.rtdb && ds.isRtdbConfigured?.()) {
+    await ds.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+  }
+  if (!ds.rtdb || typeof ds.rtdb.ref !== "function") {
+    throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+      message: "Chưa cấu hình RTDB_SECRET trên VPS và trình duyệt chưa kết nối Firebase RTDB Admin.",
+      userMessage: "Chưa thể quét Firebase RTDB. Hãy cấu hình RTDB_SECRET trên VPS hoặc đăng nhập Firebase System Admin.",
+      affectsData: false
+    });
+  }
+
+  const rtdbSlugSet = Object.create(null);
+  const activeBranches = [];
+  const tournSnap = await ds.rtdb.ref(`${ds.rtdbPath}/tournaments`).get();
+  const tournVal = tournSnap && typeof tournSnap.val === "function" ? tournSnap.val() : null;
+  if (tournVal && typeof tournVal === "object" && !Array.isArray(tournVal)) {
+    activeBranches.push("tournaments");
+    for (const rawKey of Object.keys(tournVal)) {
+      if (!rawKey || isForbiddenObjectKey(rawKey)) continue;
+      rtdbSlugSet[rawKey] = true;
+    }
+  }
+  try {
+    const idxSnap = await ds.rtdb
+      .ref(`${ds.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`)
+      .get();
+    const idxVal = idxSnap && typeof idxSnap.val === "function" ? idxSnap.val() : null;
+    if (idxVal && Array.isArray(idxVal.items) && idxVal.items.length > 0) {
+      activeBranches.push("system_config");
+      for (const it of idxVal.items) {
+        const s = sanitizeTournamentSlug(it?.slug);
+        if (s && !isForbiddenObjectKey(s)) rtdbSlugSet[s] = true;
+      }
+    }
+  } catch (_) {}
+
+  const activeLiveMap = Object.create(null);
+  if (ds.isPocketBaseConfigured() && typeof ds._readPocketBaseIndex === "function") {
+    try {
+      const pbIdx = await ds._readPocketBaseIndex();
+      if (pbIdx?.ok && Array.isArray(pbIdx.list)) {
+        for (const it of pbIdx.list) {
+          const s = sanitizeTournamentSlug(it?.slug);
+          if (!s || isForbiddenObjectKey(s)) continue;
+          if (isMirrorEligibleResultStatus(it?.status)) {
+            activeLiveMap[s] = true;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const rtdbSlugs = Object.keys(rtdbSlugSet);
+  const inactiveOrOrphanSlugs = rtdbSlugs.filter((rawKey) => {
+    const cleanKey = sanitizeTournamentSlug(rawKey);
+    return !activeLiveMap[rawKey] && (!cleanKey || !activeLiveMap[cleanKey]);
+  });
+
+  return {
+    ok: true,
+    source: "client_sdk",
+    configuredOnVps: false,
+    rtdbSlugs,
+    activeLiveSlugs: Object.keys(activeLiveMap),
+    pausedLiveSlugs: [],
+    inactiveOrOrphanSlugs,
+    activeBranches,
+    protectedBranches: [...RTDB_PROTECTED_BRANCHES],
+    skippedServerOnlyBranches: [...RTDB_SERVER_ONLY_BRANCHES],
+    note: "VPS chưa cấu hình RTDB_SECRET — chế độ quét fallback không kiểm tra/xóa được audit_logs và caddie_sessions.",
+    checkedAt: ds.nowServer()
+  };
+}
+
+export async function executePurgeFirebaseRtdbData(ds, { mode = "inactive_only", confirmToken = "" } = {}) {
+  const { isFbSysAdmin, isPbSysAdmin } = ds._assertSystemAdminForFirebasePurge(
+    "xóa dữ liệu Firebase RTDB"
+  );
+
+  if (
+    ds.engine === "rtdb" ||
+    ds.getEffectiveEngine?.() === "rtdb" ||
+    Boolean(ds.failoverState?.active) ||
+    Boolean(ds._switchingEngine)
+  ) {
+    throw createAppError(ERROR_CODES.SAFETY_BLOCK, {
+      message: "Đang vận hành trực tiếp trên Firebase RTDB hoặc đang trong trạng thái Failover — đã khóa lệnh xóa để bảo vệ giải đấu.",
+      userMessage: "Đang vận hành trực tiếp trên Firebase RTDB — Đã khóa chức năng xóa. Vui lòng chuyển hệ thống về PocketBase (VPS) trước!",
+      affectsData: false
+    });
+  }
+
+  const cleanMode = String(mode || "inactive_only").trim().toLowerCase();
+  if (cleanMode !== "inactive_only" && cleanMode !== "all") {
+    throw createAppError(ERROR_CODES.VALIDATION, {
+      message: "Chế độ xóa không hợp lệ.",
+      userMessage: "Chế độ xóa không hợp lệ.",
+      affectsData: false
+    });
+  }
+  const cleanToken = String(confirmToken || "").trim().toUpperCase();
+  if (cleanToken !== "XOA FIREBASE") {
+    throw createAppError(ERROR_CODES.VALIDATION, {
+      message: "Mã xác nhận không khớp XOA FIREBASE.",
+      userMessage: "Vui lòng nhập chính xác cụm từ xác nhận: XOA FIREBASE.",
+      affectsData: false
+    });
+  }
+
+  const pendingOffline =
+    typeof ds.getOfflineQueueCount === "function" ? Number(ds.getOfflineQueueCount()) || 0 : 0;
+  if (pendingOffline > 0) {
+    throw createAppError(ERROR_CODES.SAFETY_BLOCK, {
+      message: `Còn ${pendingOffline} thao tác điểm trong hàng đợi chưa đồng bộ lên VPS.`,
+      userMessage: `Còn ${pendingOffline} thao tác điểm chưa đồng bộ lên PocketBase (VPS). Vui lòng đợi đồng bộ xong trước khi xóa Firebase!`,
+      affectsData: false
+    });
+  }
+
+  if (!ds.isPocketBaseConfigured()) {
+    throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+      message: "Chưa cấu hình máy chủ PocketBase (VPS).",
+      userMessage: "Chưa cấu hình địa chỉ PocketBase (VPS) — đã hủy lệnh xóa để bảo toàn bản dự phòng!",
+      affectsData: false
+    });
+  }
+
+  const pbAdapter = await ds._loadPocketBaseAdapter();
+  try {
+    if (typeof pbAdapter?.healthCheck === "function") {
+      await pbAdapter.healthCheck({ timeoutMs: 6000 });
+    } else if (typeof pbAdapter?.fetchPortalIndex === "function") {
+      const ping = await pbAdapter.fetchPortalIndex({ perPage: 1 });
+      if (ping && ping.ok === false) {
+        throw new Error("VPS health ping failed");
+      }
+    } else {
+      throw new Error("No VPS health check available");
+    }
+  } catch (err) {
+    throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+      message: `PocketBase VPS không phản hồi kiểm tra sức khỏe: ${err?.message || "OFFLINE"}`,
+      userMessage: "PocketBase (VPS) không phản hồi! Đã hủy lệnh xóa để bảo toàn bản dự phòng trên Firebase.",
+      cause: err,
+      affectsData: false
+    });
+  }
+
+  const markStandbyPurgedIfAffected = (purgedSlugs = []) => {
+    const currentClean = sanitizeTournamentSlug(ds.tournamentSlug);
+    const currentAffected =
+      cleanMode === "all" ||
+      (currentClean &&
+        purgedSlugs.some((s) => s === currentClean || sanitizeTournamentSlug(s) === currentClean));
+    if (currentAffected) {
+      ds.standbyState = {
+        ...(ds.standbyState || {}),
+        targetEngine: "rtdb",
+        verified: false,
+        inSync: false,
+        targetChecksum: "",
+        lastParityCheckAt: ds.nowServer(),
+        error: "STANDBY_PURGED"
+      };
+    }
+    ds._bumpStats?.();
+  };
+
+  if (isPbSysAdmin && typeof pbAdapter?.purgeFirebaseStandbyAdmin === "function") {
+    const res = await pbAdapter.purgeFirebaseStandbyAdmin({
+      mode: cleanMode,
+      confirmToken: cleanToken
+    });
+    if (res?.configuredOnVps === true) {
+      const purgedSlugs = Array.isArray(res.purgedSlugs) ? res.purgedSlugs : [];
+      markStandbyPurgedIfAffected(purgedSlugs);
+      return {
+        ...res,
+        ok: true,
+        source: "vps",
+        configuredOnVps: true,
+        mode: cleanMode
+      };
+    }
+  }
+
+  if (!isFbSysAdmin) {
+    throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+      message: "VPS chưa cấu hình RTDB_SECRET và trình duyệt chưa đăng nhập Firebase System Admin.",
+      userMessage: "VPS chưa cấu hình RTDB_SECRET. Vui lòng cấu hình trên VPS hoặc đăng nhập Firebase System Admin để xóa fallback.",
+      affectsData: false
+    });
+  }
+  if (!ds.rtdb && ds.isRtdbConfigured?.()) {
+    await ds.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+  }
+  if (!ds.rtdb || typeof ds.rtdb.ref !== "function") {
+    throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+      message: "Firebase RTDB SDK chưa sẵn sàng để thực thi fallback.",
+      userMessage: "Firebase RTDB SDK chưa sẵn sàng. Vui lòng kiểm tra cấu hình hoặc thử lại.",
+      affectsData: false
+    });
+  }
+
+  const keepSlugsMap = Object.create(null);
+  const keepPortalItems = [];
+  if (cleanMode === "inactive_only" && typeof ds._readPocketBaseIndex === "function") {
+    if (!isPbSysAdmin) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Cần phiên System Admin PocketBase để phân loại đầy đủ các giải LIVE ẩn trước khi xóa chế độ inactive_only.",
+        userMessage: "Cần đăng nhập Admin hệ thống PocketBase (hoặc cấu hình RTDB_SECRET trên VPS) trước khi xóa chế độ giải cũ, để tránh xóa nhầm giải đang LIVE không hiển thị công khai!",
+        affectsData: false
+      });
+    }
+    const pbIdx = await ds._readPocketBaseIndex();
+    if (!pbIdx?.ok) {
+      throw createAppError(ERROR_CODES.ENGINE_UNAVAILABLE, {
+        message: "Không đọc được danh sách giải trên PocketBase để phân loại giải LIVE.",
+        userMessage: "Không đọc được danh sách giải trên PocketBase — đã hủy lệnh xóa để tránh xóa nhầm giải đang LIVE!",
+        affectsData: false
+      });
+    }
+    for (const it of pbIdx.list || []) {
+      const s = sanitizeTournamentSlug(it?.slug);
+      if (!s || isForbiddenObjectKey(s)) continue;
+      if (isMirrorEligibleResultStatus(it?.status)) {
+        keepSlugsMap[s] = true;
+        if (it?.isPublicOnPortal === true) {
+          keepPortalItems.push(it);
+        }
+      }
+    }
+  }
+
+  const candidateSlugSet = Object.create(null);
+  const tournSnap = await ds.rtdb.ref(`${ds.rtdbPath}/tournaments`).get();
+  const tournVal = tournSnap && typeof tournSnap.val === "function" ? tournSnap.val() : null;
+  if (tournVal && typeof tournVal === "object" && !Array.isArray(tournVal)) {
+    for (const rawKey of Object.keys(tournVal)) {
+      if (!rawKey || isForbiddenObjectKey(rawKey)) continue;
+      candidateSlugSet[rawKey] = true;
+    }
+  }
+
+  const purgedSlugs = [];
+  for (const rawKey of Object.keys(candidateSlugSet)) {
+    const cleanKey = sanitizeTournamentSlug(rawKey);
+    if (cleanMode === "inactive_only" && (keepSlugsMap[rawKey] || (cleanKey && keepSlugsMap[cleanKey]))) {
+      continue;
+    }
+    purgedSlugs.push(rawKey);
+    for (const br of RTDB_CLIENT_PURGE_BRANCHES) {
+      await ds.rtdb.ref(`${ds.rtdbPath}/${br}/${rawKey}`).remove().catch(() => {});
+    }
+    try {
+      const presRef = ds.rtdb.ref(`${ds.rtdbPath}/presence/${rawKey}`);
+      const presSnap = await presRef.get();
+      const presVal = presSnap && typeof presSnap.val === "function" ? presSnap.val() : null;
+      if (presVal && typeof presVal === "object" && !Array.isArray(presVal)) {
+        for (const sessionId of Object.keys(presVal)) {
+          if (!sessionId || isForbiddenObjectKey(sessionId)) continue;
+          await ds.rtdb
+            .ref(`${ds.rtdbPath}/presence/${rawKey}/${sessionId}`)
+            .remove()
+            .catch(() => {});
+        }
+      }
+    } catch (_) {}
+  }
+
+  const now = ds.nowServer();
+  const idxRef = ds.rtdb.ref(
+    `${ds.rtdbPath}/${SYSTEM_CONFIG_COLLECTION}/${TOURNAMENTS_INDEX_DOC_ID}`
+  );
+  if (cleanMode === "all" || keepPortalItems.length === 0) {
+    await idxRef.remove().catch(() => {});
+  } else {
+    await idxRef.set({ initialized: true, items: keepPortalItems, updatedAt: now }).catch(() => {});
+  }
+
+  ds.stats.rtdbWrites = (ds.stats.rtdbWrites || 0) + purgedSlugs.length + 1;
+  markStandbyPurgedIfAffected(purgedSlugs);
+
+  return {
+    ok: true,
+    source: "client_sdk",
+    configuredOnVps: false,
+    mode: cleanMode,
+    purgedSlugs,
+    keptSlugs: Object.keys(keepSlugsMap),
+    skippedServerOnlyBranches: [...RTDB_SERVER_ONLY_BRANCHES],
+    keptBranches: [...RTDB_PROTECTED_BRANCHES],
+    purgedAt: now
+  };
 }

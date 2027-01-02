@@ -31,7 +31,7 @@ export const adminTeamRosterActionsMixin = {
 
   setAdminTeamRosterSearch(val) {
     this.state.adminTeamRosterSearch = String(val || "");
-    getAdminUI()?.renderAdminTeamRosterCard?.(this);
+    getAdminUI()?.renderAdminTeamRosterCard?.(this, { rowsOnly: true });
   },
 
   setAdminTeamRosterPlayerDiv(playerId, divCode) {

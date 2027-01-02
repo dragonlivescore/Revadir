@@ -18,6 +18,7 @@ export const mutationsMatchMixin = {
   async syncOfficialDay2Roster(day2Matches) {
     this._requireAdmin("cập nhật danh sách Ngày 2");
     const current = this._cloneCurrent();
+    this._assertAdminStatusEditable(current);
     const existingById = new Map(current.matches.map((m) => [m.id, m]));
     const now = this.nowServer();
 
@@ -47,9 +48,11 @@ export const mutationsMatchMixin = {
 
   async updateMatchMeta(matchId, metaFields) {
     this._requireAdmin("cập nhật thông tin trận đấu");
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
     const existing = current.matches.find((m) => m.id === matchId);
     if (!existing) return;
+    this._assertAdminStatusEditable(current);
 
     const day = normalizeMatchDay(metaFields.day ?? existing.day);
     const comboId = MatchPlayEngine.resolveCourseCombo(day, current.settings, metaFields);
@@ -57,6 +60,19 @@ export const mutationsMatchMixin = {
     const prevPin = this._normalizePinValue(existing.pin, false);
     const nextPin = hasExplicitPin ? this._normalizePinValue(metaFields.pin, false) : prevPin;
     const pinChanged = Boolean(hasExplicitPin && nextPin !== prevPin);
+    const prevMetaSnapshot = {
+      order: existing.order,
+      day: existing.day,
+      matchNumber: existing.matchNumber,
+      format: existing.format,
+      teeTime: existing.teeTime,
+      courseCombo: existing.courseCombo,
+      startHole: existing.startHole,
+      startHoleExplicit: existing.startHoleExplicit,
+      teamAPlayers: existing.teamAPlayers,
+      teamBPlayers: existing.teamBPlayers,
+      startingUp: existing.startingUp
+    };
 
     const publicMeta = {
       order: day * 100 + Number(metaFields.matchNumber || existing.matchNumber),
@@ -73,83 +89,119 @@ export const mutationsMatchMixin = {
     };
 
     Object.assign(existing, publicMeta, { pin: nextPin });
+    const revertVault = pinChanged
+      ? this._applyLocalPinVaultPatch?.(this.tournamentSlug, { matchPins: { [matchId]: nextPin || null } })
+      : null;
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        if (pinChanged) {
-          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+      let pinCommittedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          if (pinChanged) {
+            await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+              matchPins: { [matchId]: nextPin || null }
+            });
+            pinCommittedRemote = true;
+          }
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entityType: "match",
+            entityId: matchId,
+            action: "patch",
+            meta: publicMeta
+          });
+          return;
+        }
+        const now = this.nowServer();
+        const isSharded = this.storageLayout === "sharded_v2";
+        const isHiddenDay =
+          day >= 2 && Boolean(this._shouldHideMatchPlayLaterDays?.(current.settings));
+        const fullSerialized = this._serializeMatch(existing, current.settings, {
+          includePin: isSharded ? false : true,
+          updatedAt: now
+        });
+        const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
+        const publicPatch = isHiddenDay
+          ? {
+              ...patchBase,
+              teamAPlayers: [],
+              teamBPlayers: [],
+              holes: {},
+              startingUp: 0,
+              hiddenByPrivacy: true
+            }
+          : patchBase;
+        if (isSharded && this._shardedEntitiesCache.matches[matchId]) {
+          Object.assign(this._shardedEntitiesCache.matches[matchId], publicPatch);
+        }
+
+        const rtdbUpdates = { updatedAt: now };
+        Object.entries(publicPatch).forEach(([k, v]) => {
+          rtdbUpdates[`matches/${matchId}/${k}`] = v;
+        });
+
+        if (isSharded && pinChanged) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          const revertAfterEnsure = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
             matchPins: { [matchId]: nextPin || null }
           });
-        }
-        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-          entityType: "match",
-          entityId: matchId,
-          action: "patch",
-          meta: publicMeta
-        });
-        return;
-      }
-      const now = this.nowServer();
-      const isSharded = this.storageLayout === "sharded_v2";
-      const isHiddenDay =
-        day >= 2 && Boolean(this._shouldHideMatchPlayLaterDays?.(current.settings));
-      const fullSerialized = this._serializeMatch(existing, current.settings, {
-        includePin: isSharded ? false : true,
-        updatedAt: now
-      });
-      const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
-      const publicPatch = isHiddenDay
-        ? {
-            ...patchBase,
-            teamAPlayers: [],
-            teamBPlayers: [],
-            holes: {},
-            startingUp: 0,
-            hiddenByPrivacy: true
+          try {
+            await this._syncPinVaultAndClaims(
+              this.tournamentSlug,
+              this._extractVaultFromNormalized(current, this.tournamentSlug),
+              { requiredEngine: "rtdb" }
+            );
+            pinCommittedRemote = true;
+          } catch (pinErr) {
+            revertAfterEnsure?.();
+            throw pinErr;
           }
-        : patchBase;
-      if (isSharded && this._shardedEntitiesCache.matches[matchId]) {
-        Object.assign(this._shardedEntitiesCache.matches[matchId], publicPatch);
+        }
+
+        if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+          await this.rtdb
+            .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+            .set(fullSerialized);
+        } else if (!isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+          await this.rtdb
+            .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+            .remove()
+            .catch(() => {});
+        }
+
+        await this._writeEntityPatchRemote({ rtdbUpdates });
+      } catch (err) {
+        if (!pinCommittedRemote) {
+          revertVault?.();
+        }
+        if (isSameSession()) {
+          const latest = this._cloneCurrent();
+          latest.matches = latest.matches.map((m) => {
+            if (m.id !== matchId) return m;
+            return {
+              ...m,
+              ...prevMetaSnapshot,
+              pin: pinCommittedRemote ? nextPin : prevPin
+            };
+          });
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
-
-      const rtdbUpdates = { updatedAt: now };
-      Object.entries(publicPatch).forEach(([k, v]) => {
-        rtdbUpdates[`matches/${matchId}/${k}`] = v;
-      });
-
-      if (isSharded && pinChanged) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      }
-
-      if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
-        await this.rtdb
-          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
-          .set(fullSerialized);
-      } else if (!isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
-        await this.rtdb
-          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
-          .remove()
-          .catch(() => {});
-      }
-
-      await this._writeEntityPatchRemote({ rtdbUpdates });
     }
   },
 
   async upsertMatch(matchObj) {
     this._requireAdmin("thêm/sửa trận đấu");
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
     const existing = current.matches.find((m) => m.id === matchObj.id);
     if (existing) {
       return this.updateMatchMeta(existing.id, matchObj);
     }
+    this._assertAdminStatusEditable(current);
 
     const now = this.nowServer();
     const normalizedPin = this._normalizePinValue(matchObj.pin, false);
@@ -157,99 +209,154 @@ export const mutationsMatchMixin = {
     const publicMatch = this._serializeMatch({ ...matchObj, pin: normalizedPin }, current.settings, { includePin: false, updatedAt: now });
     current.matches.push(withPin);
 
+    const revertVault = normalizedPin
+      ? this._applyLocalPinVaultPatch?.(this.tournamentSlug, { matchPins: { [publicMatch.id]: normalizedPin } })
+      : null;
+
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        if (normalizedPin) {
-          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-            matchPins: { [publicMatch.id]: normalizedPin }
+      let entityCreatedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          const { holes: _ignoredHoles, ...metaWithoutHoles } = publicMatch;
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entityType: "match",
+            entityId: publicMatch.id,
+            action: "upsert",
+            meta: metaWithoutHoles
           });
+          entityCreatedRemote = true;
+          if (normalizedPin) {
+            await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+              matchPins: { [publicMatch.id]: normalizedPin }
+            });
+          }
+          return;
         }
-        const { holes: _ignoredHoles, ...metaWithoutHoles } = publicMatch;
-        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-          entityType: "match",
-          entityId: publicMatch.id,
-          action: "upsert",
-          meta: metaWithoutHoles
+        const isSharded = this.storageLayout === "sharded_v2";
+        const entityPayload = isSharded ? publicMatch : withPin;
+        const isHiddenDay =
+          Number(entityPayload.day) >= 2 && Boolean(this._shouldHideMatchPlayLaterDays?.(current.settings));
+        const publicEntityPayload = isHiddenDay ? this._redactMatchForPublicRtdb(entityPayload) : entityPayload;
+        if (isSharded) {
+          this._shardedEntitiesCache.matches[publicMatch.id] = publicEntityPayload;
+        }
+
+        if (isSharded) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          await this._syncPinVaultAndClaims(
+            this.tournamentSlug,
+            this._extractVaultFromNormalized(current, this.tournamentSlug),
+            { requiredEngine: "rtdb" }
+          );
+        }
+
+        if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+          await this.rtdb
+            .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${entityPayload.id}`)
+            .set(entityPayload);
+        }
+
+        await this._writeEntityPatchRemote({
+          rtdbUpdates: { [`matches/${entityPayload.id}`]: publicEntityPayload, updatedAt: now }
         });
-        return;
+      } catch (err) {
+        revertVault?.();
+        if (isSameSession()) {
+          const latest = this._cloneCurrent();
+          if (entityCreatedRemote) {
+            latest.matches = latest.matches.map((m) => (m.id === publicMatch.id ? { ...m, pin: "" } : m));
+          } else {
+            latest.matches = latest.matches.filter((m) => m.id !== publicMatch.id);
+            if (this._shardedEntitiesCache?.matches) {
+              delete this._shardedEntitiesCache.matches[publicMatch.id];
+            }
+          }
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
-      const isSharded = this.storageLayout === "sharded_v2";
-      const entityPayload = isSharded ? publicMatch : withPin;
-      const isHiddenDay =
-        Number(entityPayload.day) >= 2 && Boolean(this._shouldHideMatchPlayLaterDays?.(current.settings));
-      const publicEntityPayload = isHiddenDay ? this._redactMatchForPublicRtdb(entityPayload) : entityPayload;
-      if (isSharded) {
-        this._shardedEntitiesCache.matches[publicMatch.id] = publicEntityPayload;
-      }
-
-      if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      }
-
-      if (isHiddenDay && this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
-        await this.rtdb
-          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${entityPayload.id}`)
-          .set(entityPayload);
-      }
-
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`matches/${entityPayload.id}`]: publicEntityPayload, updatedAt: now }
-      });
     }
   },
 
   async deleteMatch(matchId) {
     this._requireAdmin("xóa trận đấu");
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
+    this._assertAdminStatusEditable(current);
+    const deletedMatch = current.matches.find((m) => m.id === matchId) || null;
     current.matches = current.matches.filter((m) => m.id !== matchId);
+    const revertVault = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
+      matchPins: { [matchId]: null }
+    });
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-          entityType: "match",
-          entityId: matchId,
-          action: "delete"
+      let entityDeletedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entityType: "match",
+            entityId: matchId,
+            action: "delete"
+          });
+          entityDeletedRemote = true;
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            matchPins: { [matchId]: null }
+          });
+          return;
+        }
+        const now = this.nowServer();
+        const isSharded = this.storageLayout === "sharded_v2";
+        if (isSharded) {
+          delete this._shardedEntitiesCache.matches[matchId];
+        }
+
+        if (isSharded) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          const revertAfterEnsure = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
+            matchPins: { [matchId]: null }
+          });
+          try {
+            await this._syncPinVaultAndClaims(
+              this.tournamentSlug,
+              this._extractVaultFromNormalized(current, this.tournamentSlug),
+              { requiredEngine: "rtdb" }
+            );
+          } catch (pinErr) {
+            revertAfterEnsure?.();
+            throw pinErr;
+          }
+        }
+
+        if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+          await this.rtdb
+            .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
+            .remove()
+            .catch(() => {});
+        }
+
+        await this._writeEntityPatchRemote({
+          rtdbUpdates: { [`matches/${matchId}`]: null, updatedAt: now }
         });
-        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-          matchPins: { [matchId]: null }
-        });
-        return;
+      } catch (err) {
+        if (!entityDeletedRemote) {
+          revertVault?.();
+          if (deletedMatch && isSameSession()) {
+            const latest = this._cloneCurrent();
+            if (!latest.matches.some((m) => m.id === matchId)) {
+              latest.matches.push(deletedMatch);
+            }
+            const rolled = this.writeLocal(latest, { immediate: true });
+            this._deliverData(rolled, true);
+          }
+        }
+        throw err;
       }
-      const now = this.nowServer();
-      const isSharded = this.storageLayout === "sharded_v2";
-      if (isSharded) {
-        delete this._shardedEntitiesCache.matches[matchId];
-      }
-
-      if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      }
-
-      if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
-        await this.rtdb
-          .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${matchId}`)
-          .remove()
-          .catch(() => {});
-      }
-
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`matches/${matchId}`]: null, updatedAt: now }
-      });
     }
   },
 
@@ -259,37 +366,59 @@ export const mutationsMatchMixin = {
     if (this.mode === "firebase" && this.storageLayout === "sharded_v2" && this.engine !== "pocketbase") {
       await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
     }
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
     const map = new Map(pinPairs.map((p) => [p.id, this._normalizePinValue(p.pin, false)]));
-    current.matches = current.matches.map((m) => (map.has(m.id) ? { ...m, pin: map.get(m.id) } : m));
+    const prevPinMap = new Map();
+    const matchPinsPatch = {};
+    map.forEach((pinVal, id) => {
+      matchPinsPatch[id] = pinVal || null;
+    });
+    current.matches = current.matches.map((m) => {
+      if (!map.has(m.id)) return m;
+      prevPinMap.set(m.id, this._normalizePinValue(m.pin, false));
+      return { ...m, pin: map.get(m.id) };
+    });
+    const revertVault = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
+      matchPins: matchPinsPatch
+    });
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        const matchPinsPatch = {};
-        map.forEach((pinVal, id) => {
-          matchPinsPatch[id] = pinVal || null;
-        });
-        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-          matchPins: matchPinsPatch
-        });
-        return;
-      }
-      if (this.storageLayout === "sharded_v2") {
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      } else {
-        const now = this.nowServer();
-        const rtdbUpdates = { updatedAt: now };
-        pinPairs.forEach(({ id, pin }) => {
-          const clean = this._normalizePinValue(pin, false);
-          rtdbUpdates[`matches/${id}/pin`] = clean;
-        });
-        await this._writeEntityPatchRemote({ rtdbUpdates });
+      try {
+        if (this.engine === "pocketbase") {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            matchPins: matchPinsPatch
+          });
+          return;
+        }
+        if (this.storageLayout === "sharded_v2") {
+          await this._syncPinVaultAndClaims(
+            this.tournamentSlug,
+            this._extractVaultFromNormalized(current, this.tournamentSlug),
+            { requiredEngine: "rtdb" }
+          );
+        } else {
+          const now = this.nowServer();
+          const rtdbUpdates = { updatedAt: now };
+          pinPairs.forEach(({ id, pin }) => {
+            const clean = this._normalizePinValue(pin, false);
+            rtdbUpdates[`matches/${id}/pin`] = clean;
+          });
+          await this._writeEntityPatchRemote({ rtdbUpdates });
+        }
+      } catch (err) {
+        revertVault?.();
+        if (isSameSession()) {
+          const latest = this._cloneCurrent();
+          latest.matches = latest.matches.map((m) =>
+            prevPinMap.has(m.id) ? { ...m, pin: prevPinMap.get(m.id) } : m
+          );
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
     }
   },

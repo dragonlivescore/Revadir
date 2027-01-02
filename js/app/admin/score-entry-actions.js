@@ -946,6 +946,8 @@ export const adminScoreEntryActionsMixin = {
       this.state.opsDashboardOpen ||
       this.state.officialExportModalOpen ||
       this.state.htmlExportModalOpen ||
+      this.state.scorecardScan?.open ||
+      !document.getElementById("modal-scorecard-scan")?.classList.contains("hidden") ||
       !document.getElementById("modal-pin")?.classList.contains("hidden")
     ) {
       return false;

@@ -24,8 +24,20 @@ const MAX_WRITTEN_AUDIT_IDS = 300;
 
 function isAlreadyExistsError(err) {
   const code = String(err?.code || "").toLowerCase();
+  const legacyCode = String(err?.legacyCode || "").toLowerCase();
   const msg = String(err?.message || "").toLowerCase();
-  return code.includes("already-exists") || msg.includes("already exists");
+  let dataStr = "";
+  try {
+    dataStr = JSON.stringify(err?.data || err?.cause?.data || "").toLowerCase();
+  } catch (_) {}
+  return (
+    code.includes("already-exists") ||
+    legacyCode.includes("already-exists") ||
+    msg.includes("already exists") ||
+    dataStr.includes("validation_not_unique") ||
+    msg.includes("validation_not_unique") ||
+    legacyCode.includes("validation_not_unique")
+  );
 }
 
 export const auditMixin = {
@@ -504,6 +516,25 @@ export const auditMixin = {
       nextScoringLocked = true;
     }
 
+    const slugAtCall = this.tournamentSlug;
+    const genAtCall = this._connectionGen || 0;
+    const engineAtCall = this.engine;
+    const prevSettings = current.settings && typeof current.settings === "object" ? current.settings : {};
+    const statusFieldKeys = [
+      "resultStatus",
+      "resultStatusUpdatedAt",
+      "resultStatusUpdatedBy",
+      "resultStatusReason",
+      "scoringLocked"
+    ];
+    const prevFields = {};
+    statusFieldKeys.forEach((k) => {
+      prevFields[k] = {
+        existed: Object.prototype.hasOwnProperty.call(prevSettings, k),
+        value: prevSettings[k]
+      };
+    });
+
     current.settings = {
       ...current.settings,
       resultStatus: toStatus,
@@ -528,12 +559,15 @@ export const auditMixin = {
     };
 
     const clearedEntities = [];
+    const clearedFlightIds = [];
+    const clearedMatchIds = [];
     if (toStatus === "OFFICIAL" || toStatus === "ARCHIVED") {
-      const clearOverrides = (list, subCol, lockMapKey) => {
+      const clearOverrides = (list, subCol, lockMapKey, idBucket) => {
         const entityType = subCol === "matches" ? "match" : "flight";
         list.forEach((item) => {
           if (item.adminUnlockedOverride) {
             item.adminUnlockedOverride = false;
+            idBucket.push(item.id);
             clearedEntities.push({
               entityType,
               entityId: item.id,
@@ -545,38 +579,95 @@ export const auditMixin = {
           }
         });
       };
-      clearOverrides(current.matches, "matches", "matchLocks");
-      clearOverrides(current.flights, "flights", "flightLocks");
+      clearOverrides(current.matches, "matches", "matchLocks", clearedMatchIds);
+      clearOverrides(current.flights, "flights", "flightLocks", clearedFlightIds);
     }
 
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: false,
-          includePins: false
-        });
-        if (clearedEntities.length > 0) {
-          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-            entities: clearedEntities,
-            allowInArchived: true
+      let settingsCommittedRemote = false;
+      try {
+        if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+            includeEntities: false,
+            includePins: false
           });
+          settingsCommittedRemote = true;
+          if (clearedEntities.length > 0) {
+            await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+              entities: clearedEntities,
+              allowInArchived: true
+            });
+          }
+        } else {
+          if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+            await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
+          }
+          if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+          if (this.rtdbRef) {
+            await this.rtdbRef.update(rtdbUpdates);
+            this.stats.rtdbWrites++;
+            this._bumpStats();
+          }
+          if (this.rtdbControlRef) {
+            this.rtdbControlRef.update(controlUpdates).catch(() => {});
+          }
         }
-      } else {
-        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
-          await this.ensureFirebaseRuntimeLoaded?.({ skipTransportRefresh: true }).catch(() => false);
+      } catch (err) {
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const latest = this._cloneCurrent();
+          if (!latest.settings || typeof latest.settings !== "object") {
+            latest.settings = {};
+          }
+          if (!settingsCommittedRemote) {
+            Object.entries(prevFields).forEach(([k, entry]) => {
+              if (entry.existed) {
+                latest.settings[k] = entry.value;
+              } else {
+                delete latest.settings[k];
+              }
+            });
+          }
+          if (clearedFlightIds.length > 0 && Array.isArray(latest.flights)) {
+            const fSet = new Set(clearedFlightIds);
+            latest.flights.forEach((f) => {
+              if (f && fSet.has(f.id)) f.adminUnlockedOverride = true;
+            });
+          }
+          if (clearedMatchIds.length > 0 && Array.isArray(latest.matches)) {
+            const mSet = new Set(clearedMatchIds);
+            latest.matches.forEach((m) => {
+              if (m && mSet.has(m.id)) m.adminUnlockedOverride = true;
+            });
+          }
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
         }
-        if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
-        if (this.rtdbRef) {
-          await this.rtdbRef.update(rtdbUpdates);
-          this.stats.rtdbWrites++;
-          this._bumpStats();
+        if (settingsCommittedRemote) {
+          // Bước 1 đã chuyển trạng thái trên Server -> vẫn phải ghi nhận Audit Log trước khi báo lỗi bước 2
+          await this.recordAuditEvent({
+            entityType: "tournament",
+            entityId: "_tournament",
+            scope: "result_status",
+            holeNumber: null,
+            players: [],
+            oldValue: prevStatus,
+            newValue: toStatus,
+            actorUid: actor.actorUid,
+            actorLabel: actor.actorLabel,
+            role: "admin",
+            clientTimestamp: now,
+            source: "admin_correction",
+            reason: cleanReason
+          }).catch(() => {});
         }
-        if (this.rtdbControlRef) {
-          this.rtdbControlRef.update(controlUpdates).catch(() => {});
-        }
+        throw err;
       }
     }
 
@@ -638,8 +729,9 @@ export const auditMixin = {
 
     const actor = this._resolveAuditActor();
     const now = this.nowServer();
-    const prevCurrentSnapshot = this._currentData;
-    const prevServerSnapshot = this._serverConfirmedData;
+    const slugAtCall = this.tournamentSlug;
+    const genAtCall = this._connectionGen || 0;
+    const engineAtCall = this.engine;
     const current = this._cloneCurrent();
     const status = normalizeResultStatus(current.settings?.resultStatus, "LIVE");
     if (status === "ARCHIVED" || status === "OFFICIAL") {
@@ -700,13 +792,40 @@ export const auditMixin = {
             this._bumpStats();
           }
         }
-        this._serverConfirmedData = savedLocal;
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const baseConfirmed = this._serverConfirmedData || savedLocal;
+          if (typeof this.patchTournamentSettings === "function") {
+            this._serverConfirmedData = this.patchTournamentSettings(baseConfirmed, {
+              ...baseConfirmed.settings,
+              manualPrizes: nextMap
+            });
+          } else {
+            this._serverConfirmedData = {
+              ...baseConfirmed,
+              settings: { ...baseConfirmed.settings, manualPrizes: nextMap }
+            };
+          }
+        }
       } catch (err) {
-        this._currentData = prevCurrentSnapshot;
-        this._serverConfirmedData = prevServerSnapshot;
-        if (prevCurrentSnapshot) {
-          this.writeLocal(prevCurrentSnapshot);
-          this._deliverData(prevCurrentSnapshot, true);
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const latest = this._cloneCurrent();
+          const curMap = { ...normalizeManualPrizes(latest.settings?.manualPrizes) };
+          if (prevEntry) {
+            curMap[cleanCode] = prevEntry;
+          } else {
+            delete curMap[cleanCode];
+          }
+          latest.settings = { ...latest.settings, manualPrizes: curMap };
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
         }
         throw err;
       }

@@ -347,7 +347,9 @@ routerAdd(
           lib.isForbiddenObjectKey(k) ||
           k === "rtdbPurgedAt" ||
           k === "rtdbDeletedFlights" ||
-          k === "rtdbDeletedMatches"
+          k === "rtdbDeletedMatches" ||
+          k === "rtdbFinalFlushedAt" ||
+          k === "rtdbEverMirrored"
         ) {
           continue;
         }
@@ -411,13 +413,16 @@ routerAdd(
       }
       tourn.set("settings", cleanSettings);
       tourn.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(cleanSettings));
+      tourn.set("hidePeoria", lib.shouldHidePeoriaResults(cleanSettings));
       tourn.set("meta", mergedMeta);
       tourn.set("updatedAt", nowMs);
       tourn.set("rev", nextTournRev);
       txApp.save(tourn);
 
       const tid = tourn.id;
-      const overwriteScores = body.overwriteScores === true;
+      const overwriteScores = body.overwriteScores === true && body.preserveScores !== true;
+      const preserveScores = !overwriteScores;
+      const allowClearFinishedAt = body.allowClearFinishedAt === true;
       let flightCount = 0;
       let matchCount = 0;
 
@@ -444,7 +449,7 @@ routerAdd(
           keepIds[fid] = true;
 
           let rec = existingMap[fid];
-          const hadExistingFlight = Boolean(rec);
+          const isExisting = Boolean(rec);
           if (!rec) {
             rec = new Record(flCol);
             rec.set("tournament", tid);
@@ -462,9 +467,14 @@ routerAdd(
           rec.set("startHoleExplicit", Boolean(item.startHoleExplicit));
           rec.set("locked", Boolean(item.locked));
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
-          rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
+          const incomingFin = Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0;
+          if (isExisting && preserveScores && !allowClearFinishedAt) {
+            rec.set("finishedAt", Math.max(Number(rec.getFloat("finishedAt")) || 0, incomingFin));
+          } else {
+            rec.set("finishedAt", incomingFin);
+          }
           rec.set("players", Array.isArray(item.players) ? item.players : []);
-          if (!hadExistingFlight || overwriteScores) {
+          if (!isExisting || !preserveScores) {
             rec.set("scores", lib.sanitizeNestedScoreMap(item.scores));
           }
           rec.set("updatedAt", nowMs);
@@ -503,6 +513,39 @@ routerAdd(
         }
       }
 
+      // Xóa đích danh flights theo `deleteFlightIds` (không cần gửi cả mảng `flights`)
+      if (Array.isArray(body.deleteFlightIds) && body.deleteFlightIds.length > 0) {
+        const delFlSet = Object.create(null);
+        for (let i = 0; i < body.deleteFlightIds.length; i++) {
+          const dfid = String(body.deleteFlightIds[i] || "").trim();
+          if (dfid && !lib.isForbiddenObjectKey(dfid)) delFlSet[dfid] = true;
+        }
+        const deletedFlightSet = Object.create(null);
+        if (Array.isArray(mergedMeta.rtdbDeletedFlights)) {
+          for (let d = 0; d < mergedMeta.rtdbDeletedFlights.length; d++) {
+            const dfid = String(mergedMeta.rtdbDeletedFlights[d] || "").trim();
+            if (dfid && !lib.isForbiddenObjectKey(dfid)) deletedFlightSet[dfid] = true;
+          }
+        }
+        const flRows = txApp.findRecordsByFilter("flights", "tournament = {:tid}", "", 500, 0, {
+          tid: tid
+        });
+        let anyDeletedFl = false;
+        for (let i = 0; i < flRows.length; i++) {
+          const efid = flRows[i].getString("flight_id");
+          if (efid && delFlSet[efid]) {
+            txApp.delete(flRows[i]);
+            deletedFlightSet[efid] = true;
+            anyDeletedFl = true;
+          }
+        }
+        if (anyDeletedFl) {
+          mergedMeta.rtdbDeletedFlights = Object.keys(deletedFlightSet);
+          tourn.set("meta", mergedMeta);
+          txApp.save(tourn);
+        }
+      }
+
       // Đồng bộ danh sách matches (nếu caller truyền `matches`)
       if (body.matches && typeof body.matches === "object") {
         const mCol = txApp.findCollectionByNameOrId("matches");
@@ -526,7 +569,7 @@ routerAdd(
           keepIds[mid] = true;
 
           let rec = existingMap[mid];
-          const hadExistingMatch = Boolean(rec);
+          const isExisting = Boolean(rec);
           if (!rec) {
             rec = new Record(mCol);
             rec.set("tournament", tid);
@@ -547,8 +590,13 @@ routerAdd(
           rec.set("startingUp", Number(item.startingUp) || 0);
           rec.set("locked", Boolean(item.locked));
           rec.set("adminUnlockedOverride", Boolean(item.adminUnlockedOverride));
-          rec.set("finishedAt", Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0);
-          if (!hadExistingMatch || overwriteScores) {
+          const incomingFin = Number(item.finishedAt) > 0 ? Number(item.finishedAt) : 0;
+          if (isExisting && preserveScores && !allowClearFinishedAt) {
+            rec.set("finishedAt", Math.max(Number(rec.getFloat("finishedAt")) || 0, incomingFin));
+          } else {
+            rec.set("finishedAt", incomingFin);
+          }
+          if (!isExisting || !preserveScores) {
             rec.set("holes", lib.sanitizePlainObjectKeys(item.holes));
           }
           rec.set("updatedAt", nowMs);
@@ -644,6 +692,40 @@ routerAdd(
         }
       }
 
+      // Xóa đích danh matches theo `deleteMatchIds` (không cần gửi cả mảng `matches`)
+      if (Array.isArray(body.deleteMatchIds) && body.deleteMatchIds.length > 0) {
+        const delMSet = Object.create(null);
+        for (let i = 0; i < body.deleteMatchIds.length; i++) {
+          const dmid = String(body.deleteMatchIds[i] || "").trim();
+          if (dmid && !lib.isForbiddenObjectKey(dmid)) delMSet[dmid] = true;
+        }
+        const deletedMatchSet = Object.create(null);
+        if (Array.isArray(mergedMeta.rtdbDeletedMatches)) {
+          for (let d = 0; d < mergedMeta.rtdbDeletedMatches.length; d++) {
+            const dmid = String(mergedMeta.rtdbDeletedMatches[d] || "").trim();
+            if (dmid && !lib.isForbiddenObjectKey(dmid)) deletedMatchSet[dmid] = true;
+          }
+        }
+        const mRows = txApp.findRecordsByFilter("matches", "tournament = {:tid}", "", 500, 0, {
+          tid: tid
+        });
+        let anyDeletedM = false;
+        for (let i = 0; i < mRows.length; i++) {
+          const emid = mRows[i].getString("match_id");
+          if (emid && delMSet[emid]) {
+            txApp.delete(mRows[i]);
+            deletedMatchSet[emid] = true;
+            anyDeletedM = true;
+          }
+        }
+        if (anyDeletedM) {
+          mergedMeta.rtdbDeletedMatches = Object.keys(deletedMatchSet);
+          tourn.set("meta", mergedMeta);
+          txApp.save(tourn);
+        }
+      }
+
+      // Đồng bộ private_pins (nếu có)
       if (body.privatePins && typeof body.privatePins === "object") {
         let vaultRec = null;
         try {
@@ -730,10 +812,13 @@ routerAdd(
         Array.isArray(mergedMeta.rtdbDeletedFlights) ||
         Array.isArray(mergedMeta.rtdbDeletedMatches)
       ) {
-        tourn.set("meta", mergedMeta);
         if (parsedPinClaims !== null || (body.privatePins && typeof body.privatePins === "object")) {
+          if ((Number(tourn.getInt("mirroredRev")) || 0) > 0) {
+            mergedMeta.rtdbEverMirrored = true;
+          }
           tourn.set("mirroredRev", 0);
         }
+        tourn.set("meta", mergedMeta);
         txApp.save(tourn);
       }
 
@@ -825,8 +910,32 @@ routerAdd(
 
       const tournSettings = lib.readJsonField(tourn, "settings", {});
       const resultStatus = String(tournSettings.resultStatus || "LIVE").trim().toUpperCase();
-      if (resultStatus === "ARCHIVED" && body.allowInArchived !== true) {
+      const isLockCleanupOnlyOp = (op) => {
+        if (!op || typeof op !== "object") return false;
+        const act = String(op.action || "patch").trim().toLowerCase();
+        if (act !== "patch") return false;
+        if (op.playerPatches || op.scorePlayerPatches || op.clearFinishedAt || op.nextFinishedAt) {
+          return false;
+        }
+        const metaObj = op.meta;
+        if (!metaObj || typeof metaObj !== "object" || Array.isArray(metaObj)) return false;
+        const mKeys = Object.keys(metaObj);
+        if (mKeys.length === 0) return false;
+        for (let k = 0; k < mKeys.length; k++) {
+          if (mKeys[k] !== "adminUnlockedOverride" && mKeys[k] !== "locked") return false;
+        }
+        return true;
+      };
+      const isAllLockCleanupOnly = rawOps.every(isLockCleanupOnlyOp);
+      if (resultStatus === "ARCHIVED" && !(body.allowInArchived === true && isAllLockCleanupOnly)) {
         throw lib.fail(403, "TOURNAMENT_ARCHIVED", "Giải đấu đã đóng và lưu trữ (ARCHIVED) — chỉ đọc.");
+      }
+      if (resultStatus === "OFFICIAL" && !isAllLockCleanupOnly) {
+        throw lib.fail(
+          403,
+          "RESULT_OFFICIAL_LOCKED",
+          "Kết quả đã chốt CHÍNH THỨC (OFFICIAL) — chỉ Admin có quyền mở khóa trạng thái trước khi chỉnh sửa."
+        );
       }
 
       const tid = tourn.id;
@@ -1213,6 +1322,11 @@ routerAdd(
       if (!tourn) {
         throw lib.fail(404, "TOURNAMENT_NOT_FOUND", "Không tìm thấy giải đấu.");
       }
+      const pinTournSettings = lib.readJsonField(tourn, "settings", {});
+      const pinResultStatus = String(pinTournSettings.resultStatus || "LIVE").trim().toUpperCase();
+      if (pinResultStatus === "ARCHIVED") {
+        throw lib.fail(403, "TOURNAMENT_ARCHIVED", "Giải đấu đã đóng và lưu trữ (ARCHIVED) — chỉ đọc.");
+      }
       const tid = tourn.id;
 
       let vaultRec = null;
@@ -1394,6 +1508,11 @@ routerAdd(
       if (changedCount > 0) {
         if ((tourn.getInt("rev") || 0) <= 0) {
           tourn.set("rev", 1);
+        }
+        if ((Number(tourn.getInt("mirroredRev")) || 0) > 0) {
+          const pinTournMeta = lib.sanitizePlainObjectKeys(lib.readJsonField(tourn, "meta", {}));
+          pinTournMeta.rtdbEverMirrored = true;
+          tourn.set("meta", pinTournMeta);
         }
         tourn.set("mirroredRev", 0);
         txApp.save(tourn);
@@ -1616,9 +1735,17 @@ routerAdd(
             for (let i = 0; i < allTourns.length; i++) {
               const tRec = allTourns[i];
               const settings = lib.readJsonField(tRec, "settings", {});
-              if (!lib.isMirrorEligibleStatus(settings)) continue;
               const existingMeta = lib.readJsonField(tRec, "meta", {});
               const nextMeta = lib.sanitizePlainObjectKeys(existingMeta);
+              delete nextMeta.rtdbEverMirrored;
+              delete nextMeta.rtdbFinalFlushedAt;
+              if (!lib.isMirrorEligibleStatus(settings)) {
+                if (existingMeta && (existingMeta.rtdbEverMirrored || existingMeta.rtdbFinalFlushedAt)) {
+                  tRec.set("meta", nextMeta);
+                  txApp.save(tRec);
+                }
+                continue;
+              }
               nextMeta.rtdbPurgedAt = nowMs;
               tRec.set("meta", nextMeta);
               tRec.set("mirroredRev", 0);
@@ -2326,6 +2453,7 @@ const syncTournamentHideLaterDaysHook = (e) => {
   if (rec) {
     const rawSettings = lib.readJsonField(rec, "settings", {});
     rec.set("hideLaterDays", lib.shouldHideMatchPlayLaterDays(rawSettings));
+    rec.set("hidePeoria", lib.shouldHidePeoriaResults(rawSettings));
   }
   return e.next();
 };

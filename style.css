@@ -441,7 +441,7 @@ body.tv-mode .tv-header-right {
   flex-shrink: 0;
 }
 
-body.tv-mode .tv-header-logos {
+body.tv-mode .tv-header-logos:not(.hidden) {
   display: flex;
   align-items: center;
   gap: calc(8px * var(--tv-scale));
@@ -1085,7 +1085,7 @@ body.tv-mode #tv-pause-badge {
   font-weight: 800;
 }
 
-body.tv-mode .tv-page-wrap {
+body.tv-mode .tv-page-wrap:not(.hidden) {
   display: flex;
   align-items: center;
   gap: calc(12px * var(--tv-scale));

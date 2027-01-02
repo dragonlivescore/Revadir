@@ -20,6 +20,8 @@ export const syncEdgeMixin = {
       return { handled: false, ok: false };
     }
     const slugAtFetch = this.tournamentSlug;
+    const genAtFetch = this._connectionGen || 0;
+    const engineAtFetch = this.engine;
     const t0 = _perfNow();
     const scheduler = this._scheduler || appScheduler;
     const abortCtrl = scheduler.createAbortController("edge:fetch", { group: "sync" });
@@ -70,7 +72,9 @@ export const syncEdgeMixin = {
       if (resp.status === 304) {
         this._edgeApiSupported = true;
         this._updateServerOffsetFromHttpDate(resp.headers);
-        if (this.tournamentSlug !== slugAtFetch) return { handled: true, ok: false };
+        if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== engineAtFetch) {
+          return { handled: true, ok: false };
+        }
 
         if (respEtag && this._etagCache instanceof Map) {
           this._etagCache.set(etagKey, respEtag);
@@ -106,7 +110,9 @@ export const syncEdgeMixin = {
 
       this._edgeApiSupported = true;
       this._updateServerOffsetFromHttpDate(resp.headers);
-      if (this.tournamentSlug !== slugAtFetch) return { handled: true, ok: false };
+      if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== engineAtFetch) {
+        return { handled: true, ok: false };
+      }
 
       if (resp.status === 404) {
         this.recordFetchTelemetry?.({
@@ -136,6 +142,9 @@ export const syncEdgeMixin = {
       }
 
       const json = await resp.json();
+      if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== engineAtFetch) {
+        return { handled: true, ok: false };
+      }
       if (!json?.ok || !hasValidTournamentPayload(json.tournament)) {
         this.stats.edgeFallbackCount = (this.stats.edgeFallbackCount || 0) + 1;
         this.recordFetchTelemetry?.({

@@ -450,8 +450,14 @@ export const MatchPlayEngine = {
 
     const runningByHole = {};
     let runningDiff = startingUp;
+    let hasGapBefore = false;
+    let earlyDecided = false;
 
     for (const h of order) {
+      if (earlyDecided) {
+        runningByHole[h] = null;
+        continue;
+      }
       const val = holes[String(h)];
       if (val === "TIGER") {
         winsA++;
@@ -465,7 +471,14 @@ export const MatchPlayEngine = {
         halved++;
         runningByHole[h] = runningDiff;
       } else {
+        hasGapBefore = true;
         runningByHole[h] = null;
+        continue;
+      }
+      const playedSoFar = winsA + winsB + halved;
+      const remSoFar = 18 - playedSoFar;
+      if (!hasGapBefore && remSoFar > 0 && Math.abs(runningDiff) > remSoFar) {
+        earlyDecided = true;
       }
     }
 

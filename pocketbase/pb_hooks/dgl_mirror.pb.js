@@ -51,6 +51,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
   // Chỉ mirror các giải đang LIVE / PROVISIONAL và chưa bị tạm dừng sau lệnh xóa trắng 100%
   const allTournaments = lib.findAllTournaments($app);
   const eligibleBySlug = Object.create(null);
+  const isFinalFlushBySlug = Object.create(null);
   const settingsBySlug = Object.create(null);
   const hideLaterDaysBySlug = Object.create(null);
   const hidePeoriaBySlug = Object.create(null);
@@ -61,15 +62,25 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const slug = lib.sanitizeSlug(tRec.getString("slug"));
     if (!slug || lib.isForbiddenObjectKey(slug)) continue;
     const cleanSettings = lib.sanitizeSettingsForPublic(lib.readJsonField(tRec, "settings", {}));
-    if (!lib.isMirrorEligibleStatus(cleanSettings) || lib.isTournamentMirrorPaused(tRec, cleanSettings)) {
+    if (lib.isTournamentMirrorPaused(tRec, cleanSettings)) {
       continue;
+    }
+    const isActiveEligible = lib.isMirrorEligibleStatus(cleanSettings);
+    const prevMirroredRev = Number(tRec.getInt("mirroredRev")) || 0;
+    const rawMeta = lib.readJsonField(tRec, "meta", {});
+    const finalFlushedAt = Number(rawMeta && rawMeta.rtdbFinalFlushedAt) || 0;
+    const wasEverMirrored = prevMirroredRev > 0 || Boolean(rawMeta && rawMeta.rtdbEverMirrored);
+    if (!isActiveEligible) {
+      // Cho phép ĐÚNG 1 nhịp mirror cuối cùng khi giải đã từng mirror chuyển sang OFFICIAL/ARCHIVED
+      if (!wasEverMirrored || finalFlushedAt > 0) continue;
+      isFinalFlushBySlug[slug] = true;
     }
     eligibleBySlug[slug] = tRec;
     settingsBySlug[slug] = cleanSettings;
     hideLaterDaysBySlug[slug] = lib.shouldHideMatchPlayLaterDays(cleanSettings);
     hidePeoriaBySlug[slug] = lib.shouldHidePeoriaResults(cleanSettings);
-    // Chỉ xuất hiện trên `system_config/tournaments_index` công khai nếu `isPublicOnPortal = true`
-    if (tRec.getBool("isPublicOnPortal")) {
+    // Chỉ xuất hiện trên `system_config/tournaments_index` công khai nếu đang LIVE/PROVISIONAL và `isPublicOnPortal = true`
+    if (isActiveEligible && tRec.getBool("isPublicOnPortal")) {
       eligiblePortalItems.push(lib.projectPortalIndexRecord(tRec));
     }
   }
@@ -109,6 +120,126 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     if (!id || b.matchIds[id]) return;
     b.matchIds[id] = true;
     b.matches.push({ id: id, rev: rev });
+  };
+
+  const populatePinPatchForSlug = (b, slug) => {
+    const pinStage = Object.create(null);
+    const claimRecords = $app.findRecordsByFilter(
+      "pin_claims",
+      "slug = {:slug}",
+      "",
+      1000,
+      0,
+      { slug: slug }
+    );
+    const pinClaimsMap = Object.create(null);
+    let claimCount = 0;
+    for (let k = 0; k < claimRecords.length; k++) {
+      const cr = claimRecords[k];
+      const hash = String(cr.getString("pin_hash") || "").trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(hash) || lib.isForbiddenObjectKey(hash)) continue;
+      pinClaimsMap[hash] = {
+        role: cr.getString("role") === "admin" ? "admin" : "caddie",
+        entityType:
+          cr.getString("entityType") === "match"
+            ? "match"
+            : cr.getString("entityType") === "tournament"
+              ? "tournament"
+              : "flight",
+        entityId: String(cr.getString("entityId") || "admin"),
+        updatedAt: Number(cr.getFloat("updatedAt")) || 0
+      };
+      claimCount++;
+    }
+    pinStage[`pin_claims/${slug}`] = claimCount > 0 ? pinClaimsMap : null;
+
+    const vaultRows = $app.findRecordsByFilter(
+      "private_pins",
+      "slug = {:slug}",
+      "",
+      1,
+      0,
+      { slug: slug }
+    );
+    if (vaultRows && vaultRows.length > 0) {
+      const vaultData = lib.readJsonField(vaultRows[0], "data", null);
+      if (vaultData && typeof vaultData === "object" && !Array.isArray(vaultData)) {
+        pinStage[`private_pins/${slug}`] = lib.sanitizeNestedPinVault(vaultData);
+      }
+    }
+
+    const stageKeys = Object.keys(pinStage);
+    for (let k = 0; k < stageKeys.length; k++) {
+      const sk = stageKeys[k];
+      b.patch[sk] = pinStage[sk];
+    }
+  };
+
+  const findAllEntitiesForTournament = (colName, tid) => {
+    const out = [];
+    const PAGE_SIZE = 250;
+    let offset = 0;
+    while (offset < 10000) {
+      const page = $app.findRecordsByFilter(colName, "tournament = {:tid}", "", PAGE_SIZE, offset, { tid: tid });
+      if (!page || page.length === 0) break;
+      for (let i = 0; i < page.length; i++) {
+        out.push(page[i]);
+      }
+      if (page.length < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
+    }
+    return out;
+  };
+
+  const queueStaleRtdbEntityRemovals = (b, slug, tid) => {
+    try {
+      const flShallowUrl = `${rtdbUrl}/${rtdbPath}/tournaments/${slug}/flights.json?shallow=true&auth=${encodeURIComponent(rtdbSecret)}`;
+      const flRes = $http.send({ url: flShallowUrl, method: "GET", timeout: 10 });
+      if (flRes && flRes.statusCode >= 200 && flRes.statusCode < 300) {
+        const remoteFl = lib.parseHttpJsonBody(flRes);
+        if (remoteFl && typeof remoteFl === "object" && !Array.isArray(remoteFl)) {
+          const allFl = findAllEntitiesForTournament("flights", tid);
+          const liveFlIds = Object.create(null);
+          for (let k = 0; k < allFl.length; k++) {
+            const fid = String(allFl[k].getString("flight_id") || "").trim();
+            if (fid && !lib.isForbiddenObjectKey(fid)) liveFlIds[fid] = true;
+          }
+          const remoteIds = Object.keys(remoteFl);
+          for (let k = 0; k < remoteIds.length; k++) {
+            const rid = remoteIds[k];
+            if (!rid || lib.isForbiddenObjectKey(rid)) continue;
+            if (!liveFlIds[rid]) {
+              b.patch[`tournaments/${slug}/flights/${rid}`] = null;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const mShallowUrl = `${rtdbUrl}/${rtdbPath}/tournaments/${slug}/matches.json?shallow=true&auth=${encodeURIComponent(rtdbSecret)}`;
+      const mRes = $http.send({ url: mShallowUrl, method: "GET", timeout: 10 });
+      if (mRes && mRes.statusCode >= 200 && mRes.statusCode < 300) {
+        const remoteM = lib.parseHttpJsonBody(mRes);
+        if (remoteM && typeof remoteM === "object" && !Array.isArray(remoteM)) {
+          const allM = findAllEntitiesForTournament("matches", tid);
+          const liveMIds = Object.create(null);
+          for (let k = 0; k < allM.length; k++) {
+            const mid = String(allM[k].getString("match_id") || "").trim();
+            if (mid && !lib.isForbiddenObjectKey(mid)) liveMIds[mid] = true;
+          }
+          const remoteIds = Object.keys(remoteM);
+          for (let k = 0; k < remoteIds.length; k++) {
+            const rid = remoteIds[k];
+            if (!rid || lib.isForbiddenObjectKey(rid)) continue;
+            if (!liveMIds[rid]) {
+              b.patch[`tournaments/${slug}/matches/${rid}`] = null;
+              b.patch[`private_matches/${slug}/${rid}`] = null;
+            }
+          }
+        }
+      }
+    } catch (_) {}
   };
 
   const runFullBootstrapForSlug = (slug, tRec) => {
@@ -205,49 +336,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         }
       }
 
-      const claimRecords = $app.findRecordsByFilter(
-        "pin_claims",
-        "slug = {:slug}",
-        "",
-        1000,
-        0,
-        { slug: slug }
-      );
-      const pinClaimsMap = Object.create(null);
-      let claimCount = 0;
-      for (let k = 0; k < claimRecords.length; k++) {
-        const cr = claimRecords[k];
-        const hash = String(cr.getString("pin_hash") || "").trim().toLowerCase();
-        if (!/^[a-f0-9]{64}$/.test(hash) || lib.isForbiddenObjectKey(hash)) continue;
-        pinClaimsMap[hash] = {
-          role: cr.getString("role") === "admin" ? "admin" : "caddie",
-          entityType:
-            cr.getString("entityType") === "match"
-              ? "match"
-              : cr.getString("entityType") === "tournament"
-                ? "tournament"
-                : "flight",
-          entityId: String(cr.getString("entityId") || "admin"),
-          updatedAt: Number(cr.getFloat("updatedAt")) || 0
-        };
-        claimCount++;
-      }
-      b.patch[`pin_claims/${slug}`] = claimCount > 0 ? pinClaimsMap : null;
-
-      const vaultRows = $app.findRecordsByFilter(
-        "private_pins",
-        "slug = {:slug}",
-        "",
-        1,
-        0,
-        { slug: slug }
-      );
-      if (vaultRows && vaultRows.length > 0) {
-        const vaultData = lib.readJsonField(vaultRows[0], "data", null);
-        if (vaultData && typeof vaultData === "object" && !Array.isArray(vaultData)) {
-          b.patch[`private_pins/${slug}`] = lib.sanitizeNestedPinVault(vaultData);
-        }
-      }
+      populatePinPatchForSlug(b, slug);
     } catch (err) {
       // Không được advance mirroredRev nếu Full Bootstrap thiếu dữ liệu/PIN claims
       $app.logger().error("dgl_mirror_rtdb bootstrap aborted", "slug", slug, "error", String(err));
@@ -310,7 +399,18 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
         ? lib.redactPeoriaSettingsForPublic(cleanSettings)
         : cleanSettings;
       b.patch[`tournaments/${slug}/updatedAt`] = Number(tRec.getFloat("updatedAt")) || 0;
-      trackTournament(b, tRec.id, tRev);
+
+      let pinSyncOk = true;
+      try {
+        populatePinPatchForSlug(b, slug);
+      } catch (pinErr) {
+        pinSyncOk = false;
+        $app.logger().error("dgl_mirror_rtdb pin sync failed", "slug", slug, "error", String(pinErr));
+      }
+      if (pinSyncOk) {
+        trackTournament(b, tRec.id, tRev);
+      }
+      queueStaleRtdbEntityRemovals(b, slug, tid);
 
       if (Array.isArray(tournMeta.rtdbDeletedFlights)) {
         for (let d = 0; d < tournMeta.rtdbDeletedFlights.length; d++) {
@@ -450,10 +550,16 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
     const freshSettings = freshTourn
       ? lib.sanitizeSettingsForPublic(lib.readJsonField(freshTourn, "settings", {}))
       : null;
+    const freshMeta = freshTourn ? lib.readJsonField(freshTourn, "meta", {}) : {};
+    const freshFinalFlushedAt = Number(freshMeta && freshMeta.rtdbFinalFlushedAt) || 0;
+    const freshEverMirrored =
+      (Number(freshTourn && freshTourn.getInt("mirroredRev")) || 0) > 0 ||
+      Boolean(freshMeta && freshMeta.rtdbEverMirrored);
     if (
       !freshTourn ||
-      !lib.isMirrorEligibleStatus(freshSettings) ||
-      lib.isTournamentMirrorPaused(freshTourn, freshSettings)
+      lib.isTournamentMirrorPaused(freshTourn, freshSettings) ||
+      (!lib.isMirrorEligibleStatus(freshSettings) &&
+        !(isFinalFlushBySlug[slug] && freshEverMirrored && freshFinalFlushedAt <= 0))
     ) {
       continue;
     }
@@ -474,6 +580,7 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
 
       succeededCount++;
       // Cập nhật đúng cột `mirroredRev` bằng SQL để KHÔNG ghi đè bản ghi cũ trong RAM lên điểm mới vừa lưu
+      const nowFlushMs = Date.now();
       $app.runInTransaction((txApp) => {
         for (let j = 0; j < bucket.tournaments.length; j++) {
           const item = bucket.tournaments[j];
@@ -482,6 +589,37 @@ cronAdd("dgl_mirror_rtdb", "*/5 * * * *", () => {
             .newQuery("UPDATE tournaments SET mirroredRev = {:rev} WHERE id = {:id} AND mirroredRev < {:rev}")
             .bind({ id: item.id, rev: item.rev })
             .execute();
+        }
+        if (isFinalFlushBySlug[slug]) {
+          try {
+            txApp
+              .db()
+              .newQuery(
+                "UPDATE tournaments SET meta = json_set(COALESCE(NULLIF(meta, ''), '{}'), '$.rtdbFinalFlushedAt', {:ts}, '$.rtdbEverMirrored', json('true')) WHERE id = {:id}"
+              )
+              .bind({ id: freshTourn.id, ts: nowFlushMs })
+              .execute();
+          } catch (_) {}
+        } else {
+          try {
+            if (freshFinalFlushedAt > 0) {
+              txApp
+                .db()
+                .newQuery(
+                  "UPDATE tournaments SET meta = json_set(json_remove(COALESCE(NULLIF(meta, ''), '{}'), '$.rtdbFinalFlushedAt'), '$.rtdbEverMirrored', json('true')) WHERE id = {:id}"
+                )
+                .bind({ id: freshTourn.id })
+                .execute();
+            } else if (!freshMeta || !freshMeta.rtdbEverMirrored) {
+              txApp
+                .db()
+                .newQuery(
+                  "UPDATE tournaments SET meta = json_set(COALESCE(NULLIF(meta, ''), '{}'), '$.rtdbEverMirrored', json('true')) WHERE id = {:id}"
+                )
+                .bind({ id: freshTourn.id })
+                .execute();
+            }
+          } catch (_) {}
         }
         for (let j = 0; j < bucket.flights.length; j++) {
           const item = bucket.flights[j];

@@ -2,7 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT_DIR = process.cwd();
-const SCAN_DIRS = ["js", "public", "scripts", "tests", ".github", "pocketbase/scripts"];
+const SCAN_DIRS = [
+  "js",
+  "public",
+  "scripts",
+  "tests",
+  ".github",
+  "pocketbase/scripts",
+  "pocketbase/pb_hooks",
+  "pocketbase/pb_migrations"
+];
 const ROOT_FILES = [
   "package.json",
   "vite.config.js",

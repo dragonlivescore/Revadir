@@ -21,7 +21,7 @@ import {
   isNoLiveScoreFormat
 } from "../../engines/stroke-play-engine.js";
 import { DataService } from "../../services/data-service.js";
-import { suggestNextSequentialPin } from "../../services/excel/schema.js";
+import { suggestNextSequentialPin } from "../../utils/sequential-pin.js";
 import { escapeHtml, escapeJsStr } from "../../utils/dom.js";
 import { getTeamShort, formatDivShortLabel } from "./helpers.js";
 

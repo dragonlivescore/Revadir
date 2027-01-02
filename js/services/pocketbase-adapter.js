@@ -124,7 +124,7 @@ export function mapPocketBaseError(err, fallbackMessage = "Lỗi kết nối má
       cause: err
     });
   }
-  if (hookCode === "RESULT_OFFICIAL_LOCKED") {
+  if (hookCode === "RESULT_OFFICIAL_LOCKED" || hookCode === "TOURNAMENT_OFFICIAL") {
     return createAppError(ERROR_CODES.RESULT_OFFICIAL_LOCKED, {
       legacyCode: "RESULT_OFFICIAL_LOCKED",
       message: rawMessage,
@@ -688,6 +688,20 @@ export async function writeFlightHole(payload, options = {}) {
   );
 }
 
+export async function writeFlightBulkHoles(payload, options = {}) {
+  const pb = options.client || getPocketBaseClient(options.baseUrl);
+  return _withTimeout(
+    (signal) =>
+      pb.send("/api/dgl/flight-bulk-holes", {
+        method: "POST",
+        body: payload,
+        signal,
+        requestKey: null
+      }),
+    options.timeoutMs || 12000
+  );
+}
+
 export async function writeMatchHole(payload, options = {}) {
   const pb = options.client || getPocketBaseClient(options.baseUrl);
   return _withTimeout(
@@ -920,6 +934,25 @@ export async function upsertPresence(payload, options = {}) {
     const sessionId = String(payload?.sessionId || "");
     if (!slug || !sessionId) return null;
 
+    const patchBody = {
+      role: payload.role || "caddie",
+      entityType: payload.entityType || "",
+      entityId: payload.entityId || "",
+      lastSeen: Date.now()
+    };
+
+    const cachedRecordId = String(payload?.recordId || "").trim();
+    if (cachedRecordId) {
+      try {
+        return await pb.collection("presence").update(cachedRecordId, patchBody, {
+          signal,
+          requestKey: null
+        });
+      } catch (err) {
+        if (err?.status !== 404) throw err;
+      }
+    }
+
     let existing = null;
     try {
       existing = await pb.collection("presence").getFirstListItem(
@@ -931,16 +964,10 @@ export async function upsertPresence(payload, options = {}) {
     }
 
     if (existing) {
-      return pb.collection("presence").update(
-        existing.id,
-        {
-          role: payload.role,
-          entityType: payload.entityType || "",
-          entityId: payload.entityId || "",
-          lastSeen: Date.now()
-        },
-        { signal, requestKey: null }
-      );
+      return pb.collection("presence").update(existing.id, patchBody, {
+        signal,
+        requestKey: null
+      });
     }
 
     return pb.collection("presence").create(
@@ -1250,6 +1277,7 @@ export const PocketBaseAdapter = Object.freeze({
   fetchPortalIndex,
   fetchServerStats,
   writeFlightHole,
+  writeFlightBulkHoles,
   writeMatchHole,
   writeStartHole,
   writeEntityLock,

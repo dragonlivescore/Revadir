@@ -28,11 +28,34 @@ import {
   enrichPlayersWithClub
 } from "./branding.js";
 import { DEFAULT_TOURNAMENT_SETTINGS, createBlankTournament } from "./constants.js";
-import { normalizeResultStatus } from "../audit-service.js";
+import { canActorEditScores, normalizeResultStatus } from "../audit-service.js";
 import { estimatePayloadBytes } from "../engine-telemetry.js";
 import { appScheduler } from "../lifecycle-scheduler.js";
+import { classifyErrorCode, createAppError } from "../../utils/errors.js";
 
 export const mutationsCommonMixin = {
+  _assertAdminStatusEditable(tournament) {
+    const access = canActorEditScores(tournament?.settings?.resultStatus, "admin");
+    if (!access.allowed) {
+      throw createAppError(classifyErrorCode(access.code), {
+        legacyCode: access.code,
+        message: access.message,
+        userMessage: access.message,
+        affectsData: false
+      });
+    }
+  },
+
+  _captureSessionGuard() {
+    const slug = this.tournamentSlug;
+    const gen = this._connectionGen || 0;
+    const engine = this.engine;
+    return () =>
+      this.tournamentSlug === slug &&
+      (this._connectionGen || 0) === gen &&
+      this.engine === engine;
+  },
+
   _shouldHideMatchPlayLaterDays(settings) {
     if (!settings || typeof settings !== "object") return false;
     const fmt = String(settings.formatType || "").trim().toLowerCase();
@@ -146,10 +169,23 @@ export const mutationsCommonMixin = {
   },
 
   normalizeTournament(raw) {
-    const safeRaw = raw && typeof raw === "object" ? raw : {};
-    const rawSettings = safeRaw.settings || {};
+    const isPlainObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
+    const isForbiddenKey = (k) => k === "__proto__" || k === "constructor" || k === "prototype";
+    const stripForbidden = (obj) => {
+      if (!isPlainObj(obj)) return {};
+      const out = {};
+      Object.keys(obj).forEach((k) => {
+        if (!isForbiddenKey(k)) out[k] = obj[k];
+      });
+      return out;
+    };
+
+    const safeRaw = isPlainObj(raw) ? raw : {};
+    const rawSettings = stripForbidden(safeRaw.settings);
     const isVaultAuthorized = Boolean(
-      this._isAdminVaultAuthorized ? this._isAdminVaultAuthorized() : this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin
+      this._isAdminVaultAuthorized
+        ? this._isAdminVaultAuthorized()
+        : this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin
     );
     const activeVault =
       isVaultAuthorized &&
@@ -247,9 +283,10 @@ export const mutationsCommonMixin = {
     let matchesArr = [];
     if (Array.isArray(safeRaw.matches)) {
       matchesArr = safeRaw.matches.filter(Boolean);
-    } else if (safeRaw.matches && typeof safeRaw.matches === "object") {
+    } else if (isPlainObj(safeRaw.matches)) {
       matchesArr = Object.keys(safeRaw.matches)
-        .map((key) => (safeRaw.matches[key] ? { id: key, ...safeRaw.matches[key] } : null))
+        .filter((key) => !isForbiddenKey(key))
+        .map((key) => (safeRaw.matches[key] && typeof safeRaw.matches[key] === "object" ? { id: key, ...safeRaw.matches[key] } : null))
         .filter(Boolean);
     }
 
@@ -316,9 +353,10 @@ export const mutationsCommonMixin = {
     let flightsArr = [];
     if (Array.isArray(safeRaw.flights)) {
       flightsArr = safeRaw.flights.filter(Boolean);
-    } else if (safeRaw.flights && typeof safeRaw.flights === "object") {
+    } else if (isPlainObj(safeRaw.flights)) {
       flightsArr = Object.keys(safeRaw.flights)
-        .map((key) => (safeRaw.flights[key] ? { id: key, ...safeRaw.flights[key] } : null))
+        .filter((key) => !isForbiddenKey(key))
+        .map((key) => (safeRaw.flights[key] && typeof safeRaw.flights[key] === "object" ? { id: key, ...safeRaw.flights[key] } : null))
         .filter(Boolean);
     }
 
@@ -916,6 +954,14 @@ export const mutationsCommonMixin = {
     const list = current[subCollection] || [];
     const target = list.find((item) => item.id === entityId);
     if (!target) return;
+    const slugAtCall = this.tournamentSlug;
+    const genAtCall = this._connectionGen || 0;
+    const engineAtCall = this.engine;
+    const prevEntityFields = {
+      locked: target.locked,
+      adminUnlockedOverride: target.adminUnlockedOverride,
+      finishedAt: target.finishedAt
+    };
 
     const now = this.nowServer();
     const isAdminActor = Boolean(this.clientContext.adminUnlocked || this.authStatus.isSystemAdmin);
@@ -944,68 +990,93 @@ export const mutationsCommonMixin = {
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        const pbAdapter = await this._loadPocketBaseAdapter();
-        const pbLockPayload = {
-          slug: this.tournamentSlug,
-          entityType: subCollection === "matches" ? "match" : "flight",
-          entityId
-        };
-        if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
-          pbLockPayload.locked = Boolean(lockPatch.locked);
+      try {
+        if (this.engine === "pocketbase") {
+          const pbAdapter = await this._loadPocketBaseAdapter();
+          const pbLockPayload = {
+            slug: this.tournamentSlug,
+            entityType: subCollection === "matches" ? "match" : "flight",
+            entityId
+          };
+          if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
+            pbLockPayload.locked = Boolean(lockPatch.locked);
+          }
+          if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride")) {
+            pbLockPayload.adminUnlockedOverride = Boolean(lockPatch.adminUnlockedOverride);
+          }
+          if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
+            pbLockPayload.finishedAt = Number(lockPatch.finishedAt) > 0 ? Number(lockPatch.finishedAt) : null;
+          }
+          await pbAdapter.writeEntityLock(pbLockPayload);
+          this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+          if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+            this.standbyState.inSync = false;
+            this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
+          }
+          this._bumpStats();
+          return;
         }
-        if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride")) {
-          pbLockPayload.adminUnlockedOverride = Boolean(lockPatch.adminUnlockedOverride);
-        }
-        if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
-          pbLockPayload.finishedAt = Number(lockPatch.finishedAt) > 0 ? Number(lockPatch.finishedAt) : null;
-        }
-        await pbAdapter.writeEntityLock(pbLockPayload);
-        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
-        if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
-          this.standbyState.inSync = false;
-          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + 1;
-        }
-        this._bumpStats();
-        return;
-      }
 
-      if (subCollection === "matches" && this._isHiddenDayMatchInCurrent(entityId) && this.engine === "rtdb") {
-        const privPatch = {};
-        if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
-          privPatch.locked = Boolean(lockPatch.locked);
+        if (subCollection === "matches" && this._isHiddenDayMatchInCurrent(entityId) && this.engine === "rtdb") {
+          const privPatch = {};
+          if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
+            privPatch.locked = Boolean(lockPatch.locked);
+          }
+          if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride") && isAdminActor) {
+            privPatch.adminUnlockedOverride = Boolean(lockPatch.adminUnlockedOverride);
+          }
+          if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
+            privPatch.finishedAt = target.finishedAt || null;
+          }
+          privPatch.updatedAt = now;
+          if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
+            await this.rtdb
+              .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${entityId}`)
+              .update(privPatch)
+              .catch(() => {});
+          }
         }
-        if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride") && isAdminActor) {
-          privPatch.adminUnlockedOverride = Boolean(lockPatch.adminUnlockedOverride);
-        }
-        if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
-          privPatch.finishedAt = target.finishedAt || null;
-        }
-        privPatch.updatedAt = now;
-        if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
-          await this.rtdb
-            .ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}/${entityId}`)
-            .update(privPatch)
+
+        await this._writeEntityPatchRemote({
+          rtdbUpdates,
+          useOfflineGuard: false
+        });
+
+        if (isAdminActor && this.rtdbControlRef) {
+          this.rtdbControlRef
+            .update({
+              [`${controlMapKey}/${entityId}`]: {
+                locked: Boolean(target.locked),
+                adminUnlockedOverride: Boolean(target.adminUnlockedOverride),
+                finishedAt: target.finishedAt || null
+              },
+              lockUpdatedAt: now
+            })
             .catch(() => {});
         }
-      }
-
-      await this._writeEntityPatchRemote({
-        rtdbUpdates,
-        useOfflineGuard: false
-      });
-
-      if (isAdminActor && this.rtdbControlRef) {
-        this.rtdbControlRef
-          .update({
-            [`${controlMapKey}/${entityId}`]: {
-              locked: Boolean(target.locked),
-              adminUnlockedOverride: Boolean(target.adminUnlockedOverride),
-              finishedAt: target.finishedAt || null
-            },
-            lockUpdatedAt: now
-          })
-          .catch(() => {});
+      } catch (err) {
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const latest = this._cloneCurrent();
+          const latestTarget = (latest[subCollection] || []).find((item) => item.id === entityId);
+          if (latestTarget) {
+            if (Object.prototype.hasOwnProperty.call(lockPatch, "locked")) {
+              latestTarget.locked = prevEntityFields.locked;
+            }
+            if (Object.prototype.hasOwnProperty.call(lockPatch, "adminUnlockedOverride")) {
+              latestTarget.adminUnlockedOverride = prevEntityFields.adminUnlockedOverride;
+            }
+            if (Object.prototype.hasOwnProperty.call(lockPatch, "finishedAt")) {
+              latestTarget.finishedAt = prevEntityFields.finishedAt;
+            }
+            this.writeLocal(latest, { alreadyNormalized: true, immediate: true });
+            this._deliverData(latest, true);
+          }
+        }
+        throw err;
       }
     }
   },
@@ -1015,99 +1086,179 @@ export const mutationsCommonMixin = {
    */
   async updateSettings(newSettings) {
     this._requireAdmin("cập nhật cấu hình giải đấu");
+    const slugAtCall = this.tournamentSlug;
+    const genAtCall = this._connectionGen || 0;
+    const engineAtCall = this.engine;
     const current = this._cloneCurrent();
     const incomingPin = newSettings?.adminPin !== undefined ? String(newSettings.adminPin || "").trim() : undefined;
-    current.settings = { ...current.settings, ...newSettings };
+    const prevSettings = current.settings && typeof current.settings === "object" ? current.settings : {};
+    const keysToTrack = new Set(Object.keys(newSettings || {}));
     if (incomingPin !== undefined && incomingPin) {
+      keysToTrack.add("adminPin");
+      keysToTrack.add("hasAdminPin");
+    }
+    const prevSettingsEntries = {};
+    keysToTrack.forEach((k) => {
+      prevSettingsEntries[k] = {
+        existed: Object.prototype.hasOwnProperty.call(prevSettings, k),
+        value: prevSettings[k]
+      };
+    });
+    current.settings = { ...current.settings, ...newSettings };
+    const hasIncomingAdminPin = incomingPin !== undefined && Boolean(incomingPin);
+    if (hasIncomingAdminPin) {
       current.settings.adminPin = incomingPin;
       current.settings.hasAdminPin = true;
     }
+
+    const revertVault = hasIncomingAdminPin
+      ? this._applyLocalPinVaultPatch?.(this.tournamentSlug, { adminPin: incomingPin })
+      : null;
 
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: false,
-          includePins: false
-        });
-        if (incomingPin !== undefined && Boolean(incomingPin)) {
-          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-            adminPin: incomingPin
+      let pinCommittedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          if (hasIncomingAdminPin) {
+            // Đổi adminPin TRƯỚC để fail-fast nếu 409 PIN_CONFLICT, tránh ghi hasAdminPin=true mồ côi
+            await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+              adminPin: incomingPin
+            });
+            pinCommittedRemote = true;
+          }
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+            includeEntities: false,
+            includePins: false
           });
+          return;
         }
-        return;
-      }
-      const now = this.nowServer();
-      const publicPatch = this._sanitizeSettingsForPublic(newSettings);
-      const rtdbUpdates = { updatedAt: now };
+        const now = this.nowServer();
+        const publicPatch = this._sanitizeSettingsForPublic(newSettings);
+        const shouldHidePeoria =
+          isPeoriaFormat(current.settings?.formatType) &&
+          !current.settings?.peoriaConfig?.revealPublic &&
+          !["OFFICIAL", "ARCHIVED"].includes(String(current.settings?.resultStatus || "").trim().toUpperCase());
+        const rtdbUpdates = { updatedAt: now };
 
-      Object.entries(publicPatch).forEach(([k, v]) => {
-        if (v !== undefined) {
-          if (k === "manualPrizes" && v && typeof v === "object" && Object.keys(v).length === 0) {
-            rtdbUpdates[`settings/${k}`] = null;
+        if (shouldHidePeoria) {
+          if (publicPatch.peoriaConfig && typeof publicPatch.peoriaConfig === "object") {
+            publicPatch.peoriaConfig = { ...publicPatch.peoriaConfig, hiddenHolesByCombo: {} };
           } else {
-            rtdbUpdates[`settings/${k}`] = v;
+            rtdbUpdates["settings/peoriaConfig/hiddenHolesByCombo"] = {};
+          }
+          rtdbUpdates["settings/peoriaHiddenByPrivacy"] = true;
+        } else if (isPeoriaFormat(current.settings?.formatType)) {
+          rtdbUpdates["settings/peoriaHiddenByPrivacy"] = false;
+        }
+
+        Object.entries(publicPatch).forEach(([k, v]) => {
+          if (v !== undefined) {
+            if (k === "manualPrizes" && v && typeof v === "object" && Object.keys(v).length === 0) {
+              rtdbUpdates[`settings/${k}`] = null;
+            } else {
+              rtdbUpdates[`settings/${k}`] = v;
+            }
+          }
+        });
+
+        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
+        if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
+
+        const affectsPrivacy =
+          newSettings?.showDay2Public !== undefined ||
+          newSettings?.multiDayMatchPlay !== undefined ||
+          newSettings?.formatType !== undefined;
+        let privateMatchesPayload = null;
+        let clearPrivateMatches = false;
+        if (affectsPrivacy && Array.isArray(current.matches)) {
+          const hideLaterDays = this._shouldHideMatchPlayLaterDays(current.settings);
+          if (hideLaterDays) {
+            privateMatchesPayload = {};
+            current.matches.forEach((m) => {
+              if (Number(m.day) >= 2) {
+                const fullMatch = this._serializeMatch(m, current.settings, { includePin: false, updatedAt: now });
+                rtdbUpdates[`matches/${m.id}`] = this._redactMatchForPublicRtdb(fullMatch);
+                privateMatchesPayload[m.id] = fullMatch;
+              }
+            });
+          } else {
+            clearPrivateMatches = true;
+            current.matches.forEach((m) => {
+              if (Number(m.day) >= 2) {
+                rtdbUpdates[`matches/${m.id}`] = this._serializeMatch(m, current.settings, {
+                  includePin: false,
+                  updatedAt: now
+                });
+              }
+            });
           }
         }
-      });
 
-      if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-      }
-      if (!this.rtdbRef && this.rtdb) this._ensureRtdbRefs?.();
-
-      const affectsPrivacy =
-        newSettings?.showDay2Public !== undefined ||
-        newSettings?.multiDayMatchPlay !== undefined ||
-        newSettings?.formatType !== undefined;
-      let privateMatchesPayload = null;
-      let clearPrivateMatches = false;
-      if (affectsPrivacy && Array.isArray(current.matches)) {
-        const hideLaterDays = this._shouldHideMatchPlayLaterDays(current.settings);
-        if (hideLaterDays) {
-          privateMatchesPayload = {};
-          current.matches.forEach((m) => {
-            if (Number(m.day) >= 2) {
-              const fullMatch = this._serializeMatch(m, current.settings, { includePin: false, updatedAt: now });
-              rtdbUpdates[`matches/${m.id}`] = this._redactMatchForPublicRtdb(fullMatch);
-              privateMatchesPayload[m.id] = fullMatch;
-            }
-          });
-        } else {
-          clearPrivateMatches = true;
-          current.matches.forEach((m) => {
-            if (Number(m.day) >= 2) {
-              rtdbUpdates[`matches/${m.id}`] = this._serializeMatch(m, current.settings, {
-                includePin: false,
-                updatedAt: now
-              });
-            }
-          });
+        if (incomingPin && this.tournamentSlug) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          const vault = this._extractVaultFromNormalized(current, this.tournamentSlug);
+          vault.adminPin = incomingPin;
+          await this._syncPinVaultAndClaims(this.tournamentSlug, vault, { requiredEngine: "rtdb" });
         }
-      }
 
-      if (incomingPin && this.tournamentSlug) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        const vault = this._extractVaultFromNormalized(current, this.tournamentSlug);
-        vault.adminPin = incomingPin;
-        await this._syncPinVaultAndClaims(this.tournamentSlug, vault, { requiredEngine: "rtdb" });
-      }
+        const privRef =
+          this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug
+            ? this.rtdb.ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}`)
+            : null;
+        const hasPrivateBackupToWrite = Boolean(
+          privRef && privateMatchesPayload && Object.keys(privateMatchesPayload).length > 0
+        );
 
-      if (this.rtdbRef) {
-        await this.rtdbRef.update(rtdbUpdates);
-        this.stats.rtdbWrites++;
-        this._bumpStats();
-      }
-
-      if (this.rtdb && typeof this.rtdb.ref === "function" && this.tournamentSlug) {
-        const privRef = this.rtdb.ref(`${this.rtdbPath}/private_matches/${this.tournamentSlug}`);
-        if (privateMatchesPayload && Object.keys(privateMatchesPayload).length > 0) {
+        // Ghi bản sao riêng tư trước khi ẩn cặp đấu Ngày 2/3 trên node công khai để tránh mất dữ liệu nếu bước ghi lỗi
+        if (hasPrivateBackupToWrite) {
           await privRef.set(privateMatchesPayload);
-        } else if (clearPrivateMatches || (privateMatchesPayload && Object.keys(privateMatchesPayload).length === 0)) {
+        }
+
+        if (this.rtdbRef) {
+          await this.rtdbRef.update(rtdbUpdates);
+          this.stats.rtdbWrites++;
+          this._bumpStats();
+        }
+
+        if (
+          privRef &&
+          !hasPrivateBackupToWrite &&
+          (clearPrivateMatches || (privateMatchesPayload && Object.keys(privateMatchesPayload).length === 0))
+        ) {
           await privRef.remove();
         }
+      } catch (err) {
+        if (!pinCommittedRemote) {
+          revertVault?.();
+        }
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const latest = this._cloneCurrent();
+          if (!latest.settings || typeof latest.settings !== "object") {
+            latest.settings = {};
+          }
+          Object.entries(prevSettingsEntries).forEach(([k, entry]) => {
+            if (pinCommittedRemote && (k === "adminPin" || k === "hasAdminPin")) {
+              return;
+            }
+            if (entry.existed) {
+              latest.settings[k] = entry.value;
+            } else {
+              delete latest.settings[k];
+            }
+          });
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
     }
   },
@@ -1115,7 +1266,11 @@ export const mutationsCommonMixin = {
   async setGlobalScoringLock(isLocked) {
     this._requireAdmin("khóa/mở khóa toàn giải");
     const lockedBool = Boolean(isLocked);
+    const slugAtCall = this.tournamentSlug;
+    const genAtCall = this._connectionGen || 0;
+    const engineAtCall = this.engine;
     const current = this._cloneCurrent();
+    const prevScoringLocked = Boolean(current.settings?.scoringLocked);
     current.settings = { ...current.settings, scoringLocked: lockedBool };
 
     const now = this.nowServer();
@@ -1129,12 +1284,15 @@ export const mutationsCommonMixin = {
     };
 
     const clearedEntities = [];
+    const clearedFlightIds = [];
+    const clearedMatchIds = [];
     if (lockedBool) {
-      const clearOverrideForList = (list, subCol, lockMapKey) => {
+      const clearOverrideForList = (list, subCol, lockMapKey, idBucket) => {
         const entityType = subCol === "matches" ? "match" : "flight";
         list.forEach((item) => {
           if (item.adminUnlockedOverride) {
             item.adminUnlockedOverride = false;
+            idBucket.push(item.id);
             clearedEntities.push({
               entityType,
               entityId: item.id,
@@ -1146,41 +1304,74 @@ export const mutationsCommonMixin = {
           }
         });
       };
-      clearOverrideForList(current.matches, "matches", "matchLocks");
-      clearOverrideForList(current.flights, "flights", "flightLocks");
+      clearOverrideForList(current.matches, "matches", "matchLocks", clearedMatchIds);
+      clearOverrideForList(current.flights, "flights", "flightLocks", clearedFlightIds);
     }
 
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
-        await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
-          includeEntities: false,
-          includePins: false
-        });
-        if (clearedEntities.length > 0) {
-          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-            entities: clearedEntities
+      let settingsCommittedRemote = false;
+      try {
+        if (this.engine === "pocketbase" && this.isPocketBaseConfigured()) {
+          await this._writeFullTournamentToPocketBase(this.tournamentSlug, current, {
+            includeEntities: false,
+            includePins: false
           });
+          settingsCommittedRemote = true;
+          if (clearedEntities.length > 0) {
+            await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+              entities: clearedEntities
+            });
+          }
+          return;
         }
-        return;
-      }
 
-      if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-      }
-      if (!this.rtdbRef && this.rtdb) {
-        this._ensureRtdbRefs?.();
-      }
-      if (this.rtdbRef) {
-        await this.rtdbRef.update(rtdbUpdates);
-        this.stats.rtdbWrites++;
-        this._bumpStats();
-      }
+        if (!this.rtdb && !this.rtdbRef && this.isRtdbConfigured?.()) {
+          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+        }
+        if (!this.rtdbRef && this.rtdb) {
+          this._ensureRtdbRefs?.();
+        }
+        if (this.rtdbRef) {
+          await this.rtdbRef.update(rtdbUpdates);
+          this.stats.rtdbWrites++;
+          this._bumpStats();
+        }
 
-      if (this.rtdbControlRef) {
-        this.rtdbControlRef.update(controlUpdates).catch(() => {});
+        if (this.rtdbControlRef) {
+          this.rtdbControlRef.update(controlUpdates).catch(() => {});
+        }
+      } catch (err) {
+        if (
+          this.tournamentSlug === slugAtCall &&
+          (this._connectionGen || 0) === genAtCall &&
+          this.engine === engineAtCall
+        ) {
+          const latest = this._cloneCurrent();
+          if (!latest.settings || typeof latest.settings !== "object") {
+            latest.settings = {};
+          }
+          if (!settingsCommittedRemote) {
+            latest.settings.scoringLocked = prevScoringLocked;
+          }
+          if (clearedFlightIds.length > 0 && Array.isArray(latest.flights)) {
+            const fSet = new Set(clearedFlightIds);
+            latest.flights.forEach((f) => {
+              if (f && fSet.has(f.id)) f.adminUnlockedOverride = true;
+            });
+          }
+          if (clearedMatchIds.length > 0 && Array.isArray(latest.matches)) {
+            const mSet = new Set(clearedMatchIds);
+            latest.matches.forEach((m) => {
+              if (m && mSet.has(m.id)) m.adminUnlockedOverride = true;
+            });
+          }
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
     }
   },
@@ -1188,6 +1379,7 @@ export const mutationsCommonMixin = {
   async resetAllScores() {
     this._requireAdmin("reset toàn bộ điểm về 0");
     const current = this._cloneCurrent();
+    this._assertAdminStatusEditable(current);
     const matchIds = current.matches.map((m) => m.id);
     const flightIds = current.flights.map((f) => f.id);
 

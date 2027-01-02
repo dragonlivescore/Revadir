@@ -104,7 +104,10 @@ function _readPocketBaseJwtExpSeconds(token) {
 export const syncPocketbaseMixin = {
   async _loadPocketBaseAdapter() {
     if (!_pbAdapterPromise) {
-      _pbAdapterPromise = import("../pocketbase-adapter.js");
+      _pbAdapterPromise = import("../pocketbase-adapter.js").catch((err) => {
+        _pbAdapterPromise = null;
+        throw err;
+      });
     }
     return _pbAdapterPromise;
   },
@@ -371,8 +374,9 @@ export const syncPocketbaseMixin = {
     if (this._fetchingPbPromise) return this._fetchingPbPromise;
 
     const slugAtFetch = this.tournamentSlug;
+    const genAtFetch = this._connectionGen || 0;
     const skipEdge = Boolean(options?.skipEdge);
-    this._fetchingPbPromise = (async () => {
+    const activePromise = (async () => {
       const t0 = _perfNow();
       try {
         // 1. Khán giả công khai: ưu tiên Cloudflare Edge Cache (/api/leaderboard?engine=pocketbase)
@@ -383,6 +387,9 @@ export const syncPocketbaseMixin = {
           this._edgeApiSupported !== false
         ) {
           const edgeRes = await this.fetchEdgeLeaderboardOnce(isManual);
+          if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== "pocketbase") {
+            return false;
+          }
           if (edgeRes.handled) {
             this._lastPbFetchAt = Date.now();
             return edgeRes.ok;
@@ -391,6 +398,9 @@ export const syncPocketbaseMixin = {
 
         // 2. Fallback / Caddie / Admin: gọi thẳng GET /api/dgl/public/{slug}
         const pbAdapter = await this._loadPocketBaseAdapter();
+        if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== "pocketbase") {
+          return false;
+        }
         const etagKey = `pb:${slugAtFetch}`;
         const cachedEtag = !isManual && this._etagCache instanceof Map ? this._etagCache.get(etagKey) || "" : "";
         let res = null;
@@ -409,7 +419,9 @@ export const syncPocketbaseMixin = {
         }
 
         const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
-        if (this.tournamentSlug !== slugAtFetch) return false;
+        if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== "pocketbase") {
+          return false;
+        }
 
         if (res?.notModified === true) {
           const now = Date.now();
@@ -499,6 +511,9 @@ export const syncPocketbaseMixin = {
         this._emitConnection({ connected: true, error: "" });
         return true;
       } catch (err) {
+        if (this.tournamentSlug !== slugAtFetch || (this._connectionGen || 0) !== genAtFetch || this.engine !== "pocketbase") {
+          return false;
+        }
         const latencyMs = Math.max(0, Math.round((_perfNow() - t0) * 10) / 10);
         const code = err?.standardCode || err?.legacyCode || err?.code || err?.message || "PB_ERROR";
         this.lastPocketBaseError = String(code);
@@ -511,18 +526,26 @@ export const syncPocketbaseMixin = {
         log.warn("PocketBase fetch error", { details: { slug: slugAtFetch, code } });
         if (this._isPocketBaseFailoverError?.(err || code)) {
           const failRes = await this._reportEngineFailure?.("pocketbase", err, String(code));
-          if (failRes?.failedOver) {
+          if (
+            this.tournamentSlug !== slugAtFetch ||
+            (this._connectionGen || 0) !== genAtFetch ||
+            this.engine !== "pocketbase" ||
+            failRes?.failedOver
+          ) {
             return false;
           }
         }
         this._emitConnection({ connected: false, error: this.lastPocketBaseError });
         return false;
       } finally {
-        this._fetchingPbPromise = null;
+        if (this._fetchingPbPromise === activePromise) {
+          this._fetchingPbPromise = null;
+        }
       }
     })();
 
-    return this._fetchingPbPromise;
+    this._fetchingPbPromise = activePromise;
+    return activePromise;
   },
 
   _applyPocketBaseRealtimeEvent(kind, ev) {
@@ -595,6 +618,7 @@ export const syncPocketbaseMixin = {
     }
 
     let patched = base;
+    const prevIsStroke = isStrokePlayFormat(base.settings?.formatType);
     if (kind === "tournament") {
       patched = this.patchTournamentSettings(base, rec.settings, { serverRev: incomingRev });
     } else if (kind === "flight") {
@@ -659,21 +683,32 @@ export const syncPocketbaseMixin = {
     this._recordEngineSuccess?.("pocketbase");
     this._emitConnection({ connected: true, error: "" });
 
-    if (
-      kind === "tournament" &&
-      this._pbTransportMode === "tv_sse" &&
-      !this._canAttachPocketBaseTvSse(normalized)
-    ) {
-      (this._scheduler || appScheduler).scheduleTimeout(
-        "pb:tv-sse-recheck",
-        () => {
-          if (this.engine === "pocketbase" && this._pbTransportMode === "tv_sse") {
-            this._refreshPocketBaseTransport?.();
-          }
-        },
-        0,
-        { group: "sync" }
-      );
+    if (kind === "tournament") {
+      const formatFamilyChanged = isStrokePlayFormat(normalized.settings?.formatType) !== prevIsStroke;
+      const shouldRecheckTv =
+        this._pbTransportMode === "tv_sse" && !this._canAttachPocketBaseTvSse(normalized);
+      const shouldRecheckFormat =
+        formatFamilyChanged &&
+        (this._pbTransportMode === "tv_sse" ||
+          this._pbTransportMode === "caddie_sse" ||
+          this._pbTransportMode === "admin_sse");
+      if (shouldRecheckTv || shouldRecheckFormat) {
+        (this._scheduler || appScheduler).scheduleTimeout(
+          "pb:tv-sse-recheck",
+          () => {
+            if (
+              this.engine === "pocketbase" &&
+              (this._pbTransportMode === "tv_sse" ||
+                this._pbTransportMode === "caddie_sse" ||
+                this._pbTransportMode === "admin_sse")
+            ) {
+              this._refreshPocketBaseTransport?.();
+            }
+          },
+          0,
+          { group: "sync" }
+        );
+      }
     }
   },
 

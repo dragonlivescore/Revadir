@@ -35,6 +35,15 @@ jobs:
       - name: Run Format & Hygiene check
         run: npm run format:check
 
+      - name: Syntax check Edge Worker & PocketBase hooks/migrations
+        run: |
+          node --check public/_worker.js
+          for f in pocketbase/pb_hooks/*.js pocketbase/pb_migrations/*.js; do
+            if [ -f "$f" ]; then
+              node --check "$f"
+            fi
+          done
+
       - name: Run Unit Tests & Coverage Report
         run: npm run test:coverage
 

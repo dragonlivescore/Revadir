@@ -86,9 +86,44 @@ jobs:
             echo "pages=false" >> "$GITHUB_OUTPUT"
           fi
 
+  quality-gate:
+    name: Pre-Deploy Quality & Unit Test Gate
+    needs: changes
+    if: needs.changes.outputs.pages == 'true' || needs.changes.outputs.pocketbase == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: Lint, Format & Syntax checks
+        run: |
+          npm run lint
+          npm run format:check
+          node --check public/_worker.js
+          for f in pocketbase/pb_hooks/*.js pocketbase/pb_migrations/*.js; do
+            if [ -f "$f" ]; then
+              node --check "$f"
+            fi
+          done
+
+      - name: Run Unit Test Suite
+        run: npm test
+
   deploy-pages:
     name: Deploy Cloudflare Pages
-    needs: changes
+    needs: [changes, quality-gate]
     if: needs.changes.outputs.pages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -145,7 +180,7 @@ jobs:
 
   deploy-pocketbase:
     name: Deploy PocketBase VPS
-    needs: changes
+    needs: [changes, quality-gate]
     if: needs.changes.outputs.pocketbase == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -32,9 +32,9 @@ migrate(
         const t = allTournaments[i];
         let rawSettings = {};
         try {
-          const val = t.get("settings");
+          const val = typeof t.getString === "function" ? t.getString("settings") : t.get("settings");
           if (typeof val === "string") {
-            rawSettings = JSON.parse(val);
+            rawSettings = val ? JSON.parse(val) : {};
           } else if (val && typeof val === "object") {
             rawSettings = JSON.parse(JSON.stringify(val));
           }
@@ -110,8 +110,8 @@ migrate(
     });
 
     patchRules("presence", {
-      listRule: IS_TOURNAMENT_ADMIN_CHILD,
-      viewRule: IS_TOURNAMENT_ADMIN_CHILD,
+      listRule: IS_TOURNAMENT_ADMIN_CHILD + ' || (@request.auth.id != "" && uid = @request.auth.id)',
+      viewRule: IS_TOURNAMENT_ADMIN_CHILD + ' || (@request.auth.id != "" && uid = @request.auth.id)',
       createRule:
         '@request.auth.id != "" && uid = @request.auth.id && tournament.slug = slug && (@request.auth.collectionName = "admins" || (@request.auth.collectionName = "caddies" && @request.auth.slug = slug && role = @request.auth.role))',
       updateRule:

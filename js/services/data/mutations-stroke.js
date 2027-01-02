@@ -18,12 +18,14 @@ import { ERROR_CODES, classifyErrorCode, createAppError } from "../../utils/erro
 export const mutationsStrokeMixin = {
   async upsertFlight(flightObj) {
     this._requireAdmin("thêm/sửa Flight");
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
     const existing = current.flights.find((f) => f.id === flightObj.id);
     if (existing) {
       // Nếu Flight đã tồn tại -> bắt buộc đi qua updateFlightMeta để TUYỆT ĐỐI KHÔNG ghi đè `scores`!
       return this.updateFlightMeta(existing.id, flightObj);
     }
+    this._assertAdminStatusEditable(current);
 
     const now = this.nowServer();
     const normalizedPin = this._normalizePinValue(flightObj.pin, false);
@@ -31,63 +33,79 @@ export const mutationsStrokeMixin = {
     const publicFlight = this._serializeFlight({ ...flightObj, pin: normalizedPin }, current.settings, { includePin: false, updatedAt: now });
     current.flights.push(withPin);
 
+    const revertVault = normalizedPin
+      ? this._applyLocalPinVaultPatch?.(this.tournamentSlug, { flightPins: { [publicFlight.id]: normalizedPin } })
+      : null;
+
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        if (normalizedPin) {
-          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-            flightPins: { [publicFlight.id]: normalizedPin }
+      let entityCreatedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          const { scores: rawScores, ...metaWithoutScores } = publicFlight;
+          const hasInitialScores = rawScores && Object.keys(rawScores).length > 0;
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entityType: "flight",
+            entityId: publicFlight.id,
+            action: "upsert",
+            meta: metaWithoutScores,
+            ...(hasInitialScores ? { scorePlayerPatches: rawScores } : {})
           });
+          entityCreatedRemote = true;
+          if (normalizedPin) {
+            await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+              flightPins: { [publicFlight.id]: normalizedPin }
+            });
+          }
+          return;
         }
-        const { scores: rawScores, ...metaWithoutScores } = publicFlight;
-        const hasInitialScores = rawScores && Object.keys(rawScores).length > 0;
-        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-          entityType: "flight",
-          entityId: publicFlight.id,
-          action: "upsert",
-          meta: metaWithoutScores,
-          ...(hasInitialScores ? { scorePlayerPatches: rawScores } : {})
+        const isSharded = this.storageLayout === "sharded_v2";
+        const entityPayload = isSharded ? publicFlight : withPin;
+        if (isSharded) {
+          this._shardedEntitiesCache.flights[publicFlight.id] = publicFlight;
+        }
+
+        if (isSharded) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          await this._syncPinVaultAndClaims(
+            this.tournamentSlug,
+            this._extractVaultFromNormalized(current, this.tournamentSlug),
+            { requiredEngine: "rtdb" }
+          );
+        }
+
+        await this._writeEntityPatchRemote({
+          rtdbUpdates: { [`flights/${entityPayload.id}`]: entityPayload, updatedAt: now }
         });
-        return;
+      } catch (err) {
+        revertVault?.();
+        if (isSameSession()) {
+          const latest = this._cloneCurrent();
+          if (entityCreatedRemote) {
+            latest.flights = latest.flights.map((f) => (f.id === publicFlight.id ? { ...f, pin: "" } : f));
+          } else {
+            latest.flights = latest.flights.filter((f) => f.id !== publicFlight.id);
+            if (this._shardedEntitiesCache?.flights) {
+              delete this._shardedEntitiesCache.flights[publicFlight.id];
+            }
+          }
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
-      const isSharded = this.storageLayout === "sharded_v2";
-      const entityPayload = isSharded ? publicFlight : withPin;
-      if (isSharded) {
-        this._shardedEntitiesCache.flights[publicFlight.id] = publicFlight;
-      }
-
-      if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      }
-
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`flights/${entityPayload.id}`]: entityPayload, updatedAt: now }
-      });
     }
   },
 
   async updateFlightMeta(flightId, metaFields) {
     this._requireAdmin("cập nhật thông tin Flight");
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
     const existing = current.flights.find((f) => f.id === flightId);
     if (!existing) return;
-
-    const access = canActorEditScores(current.settings?.resultStatus, "admin");
-    if (!access.allowed) {
-      throw createAppError(classifyErrorCode(access.code), {
-        legacyCode: access.code,
-        message: access.message,
-        userMessage: access.message,
-        affectsData: false
-      });
-    }
+    this._assertAdminStatusEditable(current);
 
     const comboId = normalizeCourseComboId(metaFields.courseCombo || existing.courseCombo || current.settings.courseCombo);
     const flightNumber = Number(metaFields.flightNumber) || existing.flightNumber;
@@ -96,6 +114,18 @@ export const mutationsStrokeMixin = {
     const prevPin = this._normalizePinValue(existing.pin, false);
     const nextPin = hasExplicitPin ? this._normalizePinValue(metaFields.pin, false) : prevPin;
     const pinChanged = Boolean(hasExplicitPin && nextPin !== prevPin);
+    const prevMetaSnapshot = {
+      order: existing.order,
+      day: existing.day,
+      flightNumber: existing.flightNumber,
+      flightName: existing.flightName,
+      teeTime: existing.teeTime,
+      courseCombo: existing.courseCombo,
+      startHole: existing.startHole,
+      startHoleExplicit: existing.startHoleExplicit,
+      players: existing.players,
+      finishedAt: existing.finishedAt
+    };
 
     const publicMeta = {
       order: flightNumber,
@@ -121,59 +151,94 @@ export const mutationsStrokeMixin = {
       }
     }
 
+    const revertVault = pinChanged
+      ? this._applyLocalPinVaultPatch?.(this.tournamentSlug, { flightPins: { [flightId]: nextPin || null } })
+      : null;
+
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        if (pinChanged) {
-          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+      let pinCommittedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          if (pinChanged) {
+            await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+              flightPins: { [flightId]: nextPin || null }
+            });
+            pinCommittedRemote = true;
+          }
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entityType: "flight",
+            entityId: flightId,
+            action: "patch",
+            meta: publicMeta,
+            clearFinishedAt: clearedFinishedAt
+          });
+          return;
+        }
+        const now = this.nowServer();
+        const isSharded = this.storageLayout === "sharded_v2";
+        const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
+        if (isSharded && this._shardedEntitiesCache.flights[flightId]) {
+          Object.assign(this._shardedEntitiesCache.flights[flightId], publicMeta, { updatedAt: now });
+          if (clearedFinishedAt) this._shardedEntitiesCache.flights[flightId].finishedAt = null;
+        }
+
+        const rtdbUpdates = { updatedAt: now };
+        Object.entries(patchBase).forEach(([k, v]) => {
+          rtdbUpdates[`flights/${flightId}/${k}`] = v;
+        });
+        if (clearedFinishedAt) {
+          rtdbUpdates[`flights/${flightId}/finishedAt`] = null;
+        }
+
+        if (isSharded && pinChanged) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          const revertAfterEnsure = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
             flightPins: { [flightId]: nextPin || null }
           });
+          try {
+            await this._syncPinVaultAndClaims(
+              this.tournamentSlug,
+              this._extractVaultFromNormalized(current, this.tournamentSlug),
+              { requiredEngine: "rtdb" }
+            );
+            pinCommittedRemote = true;
+          } catch (pinErr) {
+            revertAfterEnsure?.();
+            throw pinErr;
+          }
         }
-        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-          entityType: "flight",
-          entityId: flightId,
-          action: "patch",
-          meta: publicMeta,
-          clearFinishedAt: clearedFinishedAt
-        });
-        return;
-      }
-      const now = this.nowServer();
-      const isSharded = this.storageLayout === "sharded_v2";
-      const patchBase = isSharded ? { ...publicMeta, updatedAt: now } : { ...publicMeta, pin: nextPin };
-      if (isSharded && this._shardedEntitiesCache.flights[flightId]) {
-        Object.assign(this._shardedEntitiesCache.flights[flightId], publicMeta, { updatedAt: now });
-        if (clearedFinishedAt) this._shardedEntitiesCache.flights[flightId].finishedAt = null;
-      }
 
-      const rtdbUpdates = { updatedAt: now };
-      Object.entries(patchBase).forEach(([k, v]) => {
-        rtdbUpdates[`flights/${flightId}/${k}`] = v;
-      });
-      if (clearedFinishedAt) {
-        rtdbUpdates[`flights/${flightId}/finishedAt`] = null;
-      }
+        await this._writeEntityPatchRemote({ rtdbUpdates });
 
-      if (isSharded && pinChanged) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      }
-
-      await this._writeEntityPatchRemote({ rtdbUpdates });
-
-      if (clearedFinishedAt && this.rtdbControlRef) {
-        this.rtdbControlRef
-          .update({
-            [`flightLocks/${flightId}/finishedAt`]: null,
-            lockUpdatedAt: now
-          })
-          .catch(() => {});
+        if (clearedFinishedAt && this.rtdbControlRef) {
+          this.rtdbControlRef
+            .update({
+              [`flightLocks/${flightId}/finishedAt`]: null,
+              lockUpdatedAt: now
+            })
+            .catch(() => {});
+        }
+      } catch (err) {
+        if (!pinCommittedRemote) {
+          revertVault?.();
+        }
+        if (isSameSession()) {
+          const latest = this._cloneCurrent();
+          latest.flights = latest.flights.map((f) => {
+            if (f.id !== flightId) return f;
+            return {
+              ...f,
+              ...prevMetaSnapshot,
+              pin: pinCommittedRemote ? nextPin : prevPin
+            };
+          });
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
     }
   },
@@ -494,41 +559,72 @@ export const mutationsStrokeMixin = {
 
   async deleteFlight(flightId) {
     this._requireAdmin("xóa Flight");
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
+    this._assertAdminStatusEditable(current);
+    const deletedFlight = current.flights.find((f) => f.id === flightId) || null;
     current.flights = current.flights.filter((f) => f.id !== flightId);
+    const revertVault = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
+      flightPins: { [flightId]: null }
+    });
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        await this._writePocketBaseEntityMeta(this.tournamentSlug, {
-          entityType: "flight",
-          entityId: flightId,
-          action: "delete"
-        });
-        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-          flightPins: { [flightId]: null }
-        });
-        return;
-      }
-      const now = this.nowServer();
-      const isSharded = this.storageLayout === "sharded_v2";
-      if (isSharded) {
-        delete this._shardedEntitiesCache.flights[flightId];
-      }
+      let entityDeletedRemote = false;
+      try {
+        if (this.engine === "pocketbase") {
+          await this._writePocketBaseEntityMeta(this.tournamentSlug, {
+            entityType: "flight",
+            entityId: flightId,
+            action: "delete"
+          });
+          entityDeletedRemote = true;
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            flightPins: { [flightId]: null }
+          });
+          return;
+        }
+        const now = this.nowServer();
+        const isSharded = this.storageLayout === "sharded_v2";
+        if (isSharded) {
+          delete this._shardedEntitiesCache.flights[flightId];
+        }
 
-      if (isSharded) {
-        await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      }
+        if (isSharded) {
+          await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
+          const revertAfterEnsure = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
+            flightPins: { [flightId]: null }
+          });
+          try {
+            await this._syncPinVaultAndClaims(
+              this.tournamentSlug,
+              this._extractVaultFromNormalized(current, this.tournamentSlug),
+              { requiredEngine: "rtdb" }
+            );
+          } catch (pinErr) {
+            revertAfterEnsure?.();
+            throw pinErr;
+          }
+        }
 
-      await this._writeEntityPatchRemote({
-        rtdbUpdates: { [`flights/${flightId}`]: null, updatedAt: now }
-      });
+        await this._writeEntityPatchRemote({
+          rtdbUpdates: { [`flights/${flightId}`]: null, updatedAt: now }
+        });
+      } catch (err) {
+        if (!entityDeletedRemote) {
+          revertVault?.();
+          if (deletedFlight && isSameSession()) {
+            const latest = this._cloneCurrent();
+            if (!latest.flights.some((f) => f.id === flightId)) {
+              latest.flights.push(deletedFlight);
+            }
+            const rolled = this.writeLocal(latest, { immediate: true });
+            this._deliverData(rolled, true);
+          }
+        }
+        throw err;
+      }
     }
   },
 
@@ -932,31 +1028,81 @@ export const mutationsStrokeMixin = {
     };
   },
 
-  async _writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now) {
+  async _writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, opId = "") {
     if (this.engine === "pocketbase") {
       const pbAdapter = await this._loadPocketBaseAdapter();
       const holeKeys = Object.keys(cleanHoles || {}).sort((a, b) => Number(a) - Number(b));
-      for (let idx = 0; idx < holeKeys.length; idx++) {
-        const hk = holeKeys[idx];
-        const body = {
+      let useLegacyLoop = typeof pbAdapter.writeFlightBulkHoles !== "function";
+
+      if (!useLegacyLoop) {
+        const bulkBody = {
           slug: this.tournamentSlug,
           flightId,
-          holeKey: String(hk),
-          playerStrokeMap: cleanHoles[hk]
+          holePatches: cleanHoles
         };
-        if (idx === holeKeys.length - 1 && nextFinishedAt !== undefined) {
-          body.nextFinishedAt = nextFinishedAt;
+        if (nextFinishedAt !== undefined) {
+          bulkBody.nextFinishedAt = nextFinishedAt;
         }
-        await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
-        this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
-        this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(body);
+        if (opId) {
+          bulkBody.opId = String(opId);
+        }
+        try {
+          await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightBulkHoles(bulkBody));
+          this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+          this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(bulkBody);
+          if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+            this.standbyState.inSync = false;
+            this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+          }
+          this._bumpStats();
+          return;
+        } catch (bulkErr) {
+          // Chỉ fallback vòng lặp từng hố khi VPS cũ chưa có route `/api/dgl/flight-bulk-holes` (HTTP 404)
+          const isRouteMissing =
+            (bulkErr?.cause?.status === 404 || bulkErr?.status === 404 || bulkErr?.legacyCode === "HTTP_404") &&
+            String(bulkErr?.legacyCode || "").toUpperCase() !== "TOURNAMENT_NOT_FOUND" &&
+            String(bulkErr?.legacyCode || "").toUpperCase() !== "ENTITY_NOT_FOUND";
+          if (!isRouteMissing) throw bulkErr;
+          useLegacyLoop = true;
+        }
       }
-      if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
-        this.standbyState.inSync = false;
-        this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+
+      if (useLegacyLoop) {
+        const succeededHoleKeys = new Set();
+        let finishedAtCommitted = false;
+        try {
+          for (let idx = 0; idx < holeKeys.length; idx++) {
+            const hk = holeKeys[idx];
+            const body = {
+              slug: this.tournamentSlug,
+              flightId,
+              holeKey: String(hk),
+              playerStrokeMap: cleanHoles[hk]
+            };
+            const sendsFinishedAt = idx === holeKeys.length - 1 && nextFinishedAt !== undefined;
+            if (sendsFinishedAt) {
+              body.nextFinishedAt = nextFinishedAt;
+            }
+            await this._runRemoteWriteWithOfflineGuard(() => pbAdapter.writeFlightHole(body));
+            succeededHoleKeys.add(hk);
+            if (sendsFinishedAt) finishedAtCommitted = true;
+            this.stats.pbWrites = (this.stats.pbWrites || 0) + 1;
+            this.stats.pbBytesWritten = (this.stats.pbBytesWritten || 0) + estimatePayloadBytes(body);
+          }
+        } catch (loopErr) {
+          if (loopErr && typeof loopErr === "object" && succeededHoleKeys.size > 0) {
+            loopErr._partialSucceededHoleKeys = succeededHoleKeys;
+            loopErr._finishedAtCommitted = finishedAtCommitted;
+          }
+          throw loopErr;
+        }
+        if (this.standbyState && this.standbyState.targetEngine === "rtdb") {
+          this.standbyState.inSync = false;
+          this.standbyState.scoreLag = (Number(this.standbyState.scoreLag) || 0) + holeKeys.length;
+        }
+        this._bumpStats();
+        return;
       }
-      this._bumpStats();
-      return;
     }
 
     const rtdbUpdates = { [`flights/${flightId}/updatedAt`]: now };
@@ -1138,7 +1284,7 @@ export const mutationsStrokeMixin = {
 
     if (this.mode === "firebase") {
       try {
-        await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+        await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, auditEventId);
         clearQueueForAllHoles();
       } catch (err) {
         let activeErr = err;
@@ -1150,7 +1296,7 @@ export const mutationsStrokeMixin = {
           );
           if (failRes?.failedOver) {
             try {
-              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, auditEventId);
               clearQueueForAllHoles();
               const auditRes = await this.recordAuditEvent(auditPayload);
               return {
@@ -1170,7 +1316,7 @@ export const mutationsStrokeMixin = {
           const failRes = await this._reportEngineFailure?.("rtdb", err, err?.code || "RTDB_ERROR");
           if (failRes?.failedOver) {
             try {
-              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now);
+              await this._writeFlightBulkScoresRemote(flightId, cleanHoles, nextFinishedAt, now, auditEventId);
               clearQueueForAllHoles();
               const auditRes = await this.recordAuditEvent(auditPayload);
               return {
@@ -1188,8 +1334,19 @@ export const mutationsStrokeMixin = {
           }
         }
 
+        const partialSucceeded =
+          activeErr?._partialSucceededHoleKeys instanceof Set
+            ? activeErr._partialSucceededHoleKeys
+            : err?._partialSucceededHoleKeys instanceof Set
+              ? err._partialSucceededHoleKeys
+              : null;
+        const finishedAtCommitted = Boolean(activeErr?._finishedAtCommitted || err?._finishedAtCommitted);
+        const failedHoleKeys = partialSucceeded
+          ? holeKeys.filter((hk) => !partialSucceeded.has(hk))
+          : holeKeys;
+
         if (isTransientNetworkError(activeErr)) {
-          holeKeys.forEach((hk, idx) => {
+          failedHoleKeys.forEach((hk, idx) => {
             const pMap = cleanHoles[hk];
             const prevMap = prevByHole[hk];
             const holeModifies = Object.entries(pMap).some(([pid, v]) => prevMap[pid] !== null && prevMap[pid] !== v);
@@ -1201,7 +1358,7 @@ export const mutationsStrokeMixin = {
               holeNumber: Number(hk),
               playerStrokeMap: pMap,
               autoStartHole: null,
-              nextFinishedAt: idx === holeKeys.length - 1 ? nextFinishedAt : undefined,
+              nextFinishedAt: idx === failedHoleKeys.length - 1 ? nextFinishedAt : undefined,
               updatedAt: now,
               options: holeModifies ? { auditSource: "admin_correction", auditReason: cleanReason } : {},
               auditMeta: {
@@ -1234,23 +1391,23 @@ export const mutationsStrokeMixin = {
           };
         }
 
-        // Từ chối cứng từ Server -> hoàn tác đúng các ô đã chạm trong lần lưu gộp này
+        // Từ chối cứng từ Server -> hoàn tác đúng các ô CHƯA ghi lên DB
         this._clearEntityWriteWatermark?.("flight", flightId, now);
         const latestNow = this._cloneCurrent();
         const curFl = latestNow.flights.find((f) => f.id === flightId);
         if (curFl) {
           if (!curFl.scores) curFl.scores = {};
-          holeKeys.forEach((hk) => {
+          failedHoleKeys.forEach((hk) => {
             Object.entries(prevByHole[hk]).forEach(([pid, oldV]) => {
               if (!curFl.scores[pid]) curFl.scores[pid] = {};
               if (oldV !== null) curFl.scores[pid][hk] = oldV;
               else delete curFl.scores[pid][hk];
             });
           });
-          if (nextFinishedAt !== undefined && (curFl.finishedAt || null) === nextFinishedAt) {
+          if (!finishedAtCommitted && nextFinishedAt !== undefined && (curFl.finishedAt || null) === nextFinishedAt) {
             curFl.finishedAt = prevFinishedAt;
           }
-          if ((Number(curFl.updatedAt) || 0) <= now) {
+          if (!partialSucceeded && (Number(curFl.updatedAt) || 0) <= now) {
             if (prevUpdatedAt) curFl.updatedAt = prevUpdatedAt;
             else delete curFl.updatedAt;
           }
@@ -1391,6 +1548,7 @@ export const mutationsStrokeMixin = {
   async batchRenamePlayerClubs(renamePairs = []) {
     this._requireAdmin("đổi tên CLB đồng loạt cho Golfer");
     const current = this._cloneCurrent();
+    this._assertAdminStatusEditable(current);
     const renameMap = new Map(); // normOldKey -> newCleanName
 
     const addPair = (fromName, toName) => {
@@ -1559,37 +1717,59 @@ export const mutationsStrokeMixin = {
     if (this.mode === "firebase" && this.storageLayout === "sharded_v2" && this.engine !== "pocketbase") {
       await this._ensurePrivateVaultLoaded(this.tournamentSlug, { strict: true });
     }
+    const isSameSession = this._captureSessionGuard();
     const current = this._cloneCurrent();
     const map = new Map(pinPairs.map((p) => [p.id, this._normalizePinValue(p.pin, false)]));
-    current.flights = current.flights.map((f) => (map.has(f.id) ? { ...f, pin: map.get(f.id) } : f));
+    const prevPinMap = new Map();
+    const flightPinsPatch = {};
+    map.forEach((pinVal, id) => {
+      flightPinsPatch[id] = pinVal || null;
+    });
+    current.flights = current.flights.map((f) => {
+      if (!map.has(f.id)) return f;
+      prevPinMap.set(f.id, this._normalizePinValue(f.pin, false));
+      return { ...f, pin: map.get(f.id) };
+    });
+    const revertVault = this._applyLocalPinVaultPatch?.(this.tournamentSlug, {
+      flightPins: flightPinsPatch
+    });
     const savedLocal = this.writeLocal(current);
     this._deliverData(savedLocal, true);
 
     if (this.mode === "firebase") {
-      if (this.engine === "pocketbase") {
-        const flightPinsPatch = {};
-        map.forEach((pinVal, id) => {
-          flightPinsPatch[id] = pinVal || null;
-        });
-        await this._patchPocketBaseEntityPins(this.tournamentSlug, {
-          flightPins: flightPinsPatch
-        });
-        return;
-      }
-      if (this.storageLayout === "sharded_v2") {
-        await this._syncPinVaultAndClaims(
-          this.tournamentSlug,
-          this._extractVaultFromNormalized(current, this.tournamentSlug),
-          { requiredEngine: "rtdb" }
-        );
-      } else {
-        const now = this.nowServer();
-        const rtdbUpdates = { updatedAt: now };
-        pinPairs.forEach(({ id, pin }) => {
-          const cleanPin = this._normalizePinValue(pin, false);
-          rtdbUpdates[`flights/${id}/pin`] = cleanPin;
-        });
-        await this._writeEntityPatchRemote({ rtdbUpdates });
+      try {
+        if (this.engine === "pocketbase") {
+          await this._patchPocketBaseEntityPins(this.tournamentSlug, {
+            flightPins: flightPinsPatch
+          });
+          return;
+        }
+        if (this.storageLayout === "sharded_v2") {
+          await this._syncPinVaultAndClaims(
+            this.tournamentSlug,
+            this._extractVaultFromNormalized(current, this.tournamentSlug),
+            { requiredEngine: "rtdb" }
+          );
+        } else {
+          const now = this.nowServer();
+          const rtdbUpdates = { updatedAt: now };
+          pinPairs.forEach(({ id, pin }) => {
+            const cleanPin = this._normalizePinValue(pin, false);
+            rtdbUpdates[`flights/${id}/pin`] = cleanPin;
+          });
+          await this._writeEntityPatchRemote({ rtdbUpdates });
+        }
+      } catch (err) {
+        revertVault?.();
+        if (isSameSession()) {
+          const latest = this._cloneCurrent();
+          latest.flights = latest.flights.map((f) =>
+            prevPinMap.has(f.id) ? { ...f, pin: prevPinMap.get(f.id) } : f
+          );
+          const rolled = this.writeLocal(latest, { immediate: true });
+          this._deliverData(rolled, true);
+        }
+        throw err;
       }
     }
   }

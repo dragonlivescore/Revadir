@@ -738,6 +738,7 @@ function buildStrokeMainPrizes(ev, settings, formatType, lang = "vi") {
     const divList = ev.divisionLeaderboards?.[div.id] || [];
     const cutText =
       formatType !== "stroke_stableford" &&
+      formatType !== "stroke_sys36" &&
       div.negCutLimit !== null &&
       div.negCutLimit !== undefined &&
       Number.isFinite(Number(div.negCutLimit))
@@ -1055,10 +1056,20 @@ function buildStrokeScorecards(ev, formatType, settings = null, lang = "vi") {
   return cardEntries.map((entry) => entry.card);
 }
 
-function buildMatchPlayExportSection(ev, settings, lang = "vi") {
+function isMatchPlayLaterDaysHidden(settings, options = {}) {
+  if (options?.includeHiddenLaterDays === true) return false;
+  const status = String(settings?.resultStatus || "").trim().toUpperCase();
+  if (status === "OFFICIAL" || status === "ARCHIVED") return false;
+  return Boolean(settings?.multiDayMatchPlay && !settings?.showDay2Public);
+}
+
+function buildMatchPlayExportSection(ev, settings, lang = "vi", options = {}) {
   const teamAName = String(settings.teamAName || (lang === "en" ? "TEAM A" : "ĐỘI A")).trim();
   const teamBName = String(settings.teamBName || (lang === "en" ? "TEAM B" : "ĐỘI B")).trim();
-  const matches = [...(ev.evaluatedMatches || [])].sort(compareMatchesDeterministic);
+  const hideLaterDays = isMatchPlayLaterDaysHidden(settings, options);
+  const matches = [...(ev.evaluatedMatches || [])]
+    .filter((m) => !hideLaterDays || normalizeMatchDay(m.day) < 2)
+    .sort(compareMatchesDeterministic);
   const daysPresent = Array.from(
     new Set(matches.map((m) => normalizeMatchDay(m.day)))
   ).sort((a, b) => a - b);
@@ -1108,34 +1119,54 @@ function buildMatchPlayExportSection(ev, settings, lang = "vi") {
     };
   });
 
+  const visibleConfirmedA = hideLaterDays
+    ? matches.reduce((sum, m) => sum + (Number(m.stats?.confirmedA) || 0), 0)
+    : ev.confirmedA ?? 0;
+  const visibleConfirmedB = hideLaterDays
+    ? matches.reduce((sum, m) => sum + (Number(m.stats?.confirmedB) || 0), 0)
+    : ev.confirmedB ?? 0;
+  const visibleProjectedA = hideLaterDays
+    ? matches.reduce((sum, m) => sum + (Number(m.stats?.projectedA) || 0), 0)
+    : ev.projectedA ?? 0;
+  const visibleProjectedB = hideLaterDays
+    ? matches.reduce((sum, m) => sum + (Number(m.stats?.projectedB) || 0), 0)
+    : ev.projectedB ?? 0;
+  const visibleCountFinished = hideLaterDays
+    ? matches.filter((m) => m.stats?.isFinished).length
+    : ev.countFinished ?? 0;
+  const visibleChampion = hideLaterDays ? null : ev.champion || null;
+
   let championLabel = lang === "en" ? "In Progress" : "Đang thi đấu";
-  if (ev.champion === "A") championLabel = lang === "en" ? `${teamAName} CHAMPION` : `${teamAName} VÔ ĐỊCH`;
-  else if (ev.champion === "B") championLabel = lang === "en" ? `${teamBName} CHAMPION` : `${teamBName} VÔ ĐỊCH`;
-  else if (ev.champion === "TIE") championLabel = lang === "en" ? "MATCH TIED" : "HÒA TOÀN GIẢI (TIED)";
+  if (visibleChampion === "A") championLabel = lang === "en" ? `${teamAName} CHAMPION` : `${teamAName} VÔ ĐỊCH`;
+  else if (visibleChampion === "B") championLabel = lang === "en" ? `${teamBName} CHAMPION` : `${teamBName} VÔ ĐỊCH`;
+  else if (visibleChampion === "TIE") championLabel = lang === "en" ? "MATCH TIED" : "HÒA TOÀN GIẢI (TIED)";
 
   return {
     teamAName,
     teamBName,
-    confirmedA: ev.confirmedA ?? 0,
-    confirmedB: ev.confirmedB ?? 0,
-    projectedA: ev.projectedA ?? 0,
-    projectedB: ev.projectedB ?? 0,
-    totalMatches: ev.totalMatches ?? 0,
-    countFinished: ev.countFinished ?? 0,
-    targetToWin: ev.targetToWin ?? 0,
-    champion: ev.champion || null,
+    confirmedA: visibleConfirmedA,
+    confirmedB: visibleConfirmedB,
+    projectedA: visibleProjectedA,
+    projectedB: visibleProjectedB,
+    totalMatches: hideLaterDays ? matches.length : ev.totalMatches ?? 0,
+    countFinished: visibleCountFinished,
+    targetToWin: hideLaterDays ? 0 : ev.targetToWin ?? 0,
+    champion: visibleChampion,
     championLabel,
     days: daySections
   };
 }
 
-function buildMatchPlayScorecards(ev, settings, lang = "vi") {
+function buildMatchPlayScorecards(ev, settings, lang = "vi", options = {}) {
   const teamAName = String(settings.teamAName || (lang === "en" ? "TEAM A" : "ĐỘI A")).trim();
   const teamBName = String(settings.teamBName || (lang === "en" ? "TEAM B" : "ĐỘI B")).trim();
   const shortA = String(settings.teamAShort || teamAName).trim();
   const shortB = String(settings.teamBShort || teamBName).trim();
 
-  const sortedMatches = [...(ev.evaluatedMatches || [])].sort(compareMatchesDeterministic);
+  const hideLaterDays = isMatchPlayLaterDaysHidden(settings, options);
+  const sortedMatches = [...(ev.evaluatedMatches || [])]
+    .filter((m) => !hideLaterDays || normalizeMatchDay(m.day) < 2)
+    .sort(compareMatchesDeterministic);
   return sortedMatches.map((m) => {
     const s = m.stats || {};
     const course = s.courseData || MatchPlayEngine.getCourseForDay(normalizeMatchDay(m.day), settings, m);
@@ -1259,11 +1290,27 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
         : resultStatus === "DRAFT"
           ? "Draft"
           : "In Progress";
-  const usedCombos = Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
-    ? ev.usedCourseCombos
-    : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
+  const hideLaterDays = !isStroke && isMatchPlayLaterDaysHidden(settings, options);
+  const visibleMatchEvalList = hideLaterDays
+    ? (ev.evaluatedMatches || []).filter((m) => normalizeMatchDay(m.day) < 2)
+    : ev.evaluatedMatches || [];
+  const usedCombos = hideLaterDays
+    ? Array.from(
+        new Set(
+          visibleMatchEvalList
+            .map((m) => m.stats?.courseCombo || MatchPlayEngine.getCourseForDay(normalizeMatchDay(m.day), settings, m).id)
+            .filter(Boolean)
+        )
+      )
+    : Array.isArray(ev.usedCourseCombos) && ev.usedCourseCombos.length > 0
+      ? ev.usedCourseCombos
+      : normalizeActiveCourseCombos(settings.activeCourseCombos, settings.courseCombo || "AB");
+  const finalUsedCombos =
+    usedCombos.length > 0
+      ? usedCombos
+      : [MatchPlayEngine.getCourseForDay(1, settings).id];
 
-  const coursesText = usedCombos.map((cid) => formatCourseLabel(cid, lang)).join(" • ");
+  const coursesText = finalUsedCombos.map((cid) => formatCourseLabel(cid, lang)).join(" • ");
   const officialLockedTs =
     Number(settings.resultStatusUpdatedAt) > 0 ? Number(settings.resultStatusUpdatedAt) : exportedAt;
 
@@ -1274,7 +1321,7 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     dateLine: formatFormalDateLine(settings, exportedAt, lang),
     venueName: VENUE_INFO.name,
     coursesText,
-    usedCourseCombos: usedCombos,
+    usedCourseCombos: finalUsedCombos,
     formatType,
     formatLabel: getFormatLabel(formatType, lang),
     resultStatus,
@@ -1285,10 +1332,10 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     venueLogoUrl: "/logo-dragon.jpg",
     logoUrl: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl)[0] || "/logo-dragon.jpg",
     logoUrls: normalizeTournamentLogoUrls(settings.tournamentLogoUrls, settings.tournamentLogoUrl),
-    peoriaSummaryText: buildPeoriaSummaryText(settings, usedCombos, lang)
+    peoriaSummaryText: buildPeoriaSummaryText(settings, finalUsedCombos, lang)
   };
 
-  const technicalPrizes = buildTechnicalPrizePlaceholders(usedCombos, lang);
+  const technicalPrizes = buildTechnicalPrizePlaceholders(finalUsedCombos, lang);
 
   const resolvedSlug = String(effectiveRawOptions?.slug || safeTournament.slug || settings.slug || "").trim();
   const fileName = buildOfficialExportFilename(safeTournament, exportedAt, effectiveRawOptions?.slug || "");
@@ -1352,8 +1399,8 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     };
   }
 
-  const matchPlay = buildMatchPlayExportSection(ev, settings, lang);
-  const scorecards = options.includeScorecards ? buildMatchPlayScorecards(ev, settings, lang) : [];
+  const matchPlay = buildMatchPlayExportSection(ev, settings, lang, options);
+  const scorecards = options.includeScorecards ? buildMatchPlayScorecards(ev, settings, lang, options) : [];
 
   return {
     mode: "matchplay",
@@ -1364,8 +1411,8 @@ export function buildOfficialExportModel(tournament, evaluation = null, rawOptio
     options,
     header,
     summary: {
-      totalMatches: ev.totalMatches || 0,
-      countFinished: ev.countFinished || 0
+      totalMatches: matchPlay.totalMatches,
+      countFinished: matchPlay.countFinished
     },
     technicalPrizes,
     mainPrizes: null,

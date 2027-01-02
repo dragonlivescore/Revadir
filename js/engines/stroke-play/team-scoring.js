@@ -13,6 +13,10 @@ import {
   normalizeTeamCompetitionConfig,
   normalizeTeamDivisionCode
 } from "./config.js";
+import { isPeoriaFormat, normalizePeoriaConfig } from "./peoria.js";
+
+const round1 = (v) =>
+  v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 10) / 10;
 
 function inferTeamDivisionByHdc(hdcValue, divisions) {
   const divs = Array.isArray(divisions) && divisions.length > 0 ? divisions : [];
@@ -155,27 +159,51 @@ export const strokeTeamScoringMixin = {
     const comboId = golferEval.courseCombo || settings.courseCombo || "AB";
     const course = getCourseData(comboId);
     const formatType = settings.formatType || "stroke_net";
+    const isPeoria = isPeoriaFormat(formatType);
+    const peoriaCfg = isPeoria ? normalizePeoriaConfig(settings.peoriaConfig, formatType) : null;
     const maxScoreCap = settings.maxScoreCap || "none";
-    const effectiveCapMode = formatType === "stroke_stableford" ? "none" : maxScoreCap;
+    const effectiveCapMode =
+      formatType === "stroke_stableford" || (isPeoria && peoriaCfg?.holeCapScope === "hidden_only")
+        ? "none"
+        : maxScoreCap;
     const scores = golferEval.scores || {};
 
     // Xác định HDC sân gốc của VĐV trước khi áp trần bảng đồng đội
+    const peoriaReady = Boolean(
+      isPeoria &&
+        golferEval.peoriaReady &&
+        golferEval.peoriaHdc !== null &&
+        golferEval.peoriaHdc !== undefined &&
+        Number.isFinite(Number(golferEval.peoriaHdc))
+    );
     let originalHdc;
-    if (golferEval.useSystem36) {
+    if (isPeoria) {
+      originalHdc = peoriaReady ? Math.round(Number(golferEval.peoriaHdc) * 10) / 10 : null;
+    } else if (formatType === "stroke_sys36" || golferEval.useSystem36) {
       originalHdc =
         golferEval.played > 0 && Number.isFinite(Number(golferEval.sys36Hdc))
           ? Math.round(Number(golferEval.sys36Hdc))
           : Math.max(0, Number(settings.sys36MaxHdc) || 36);
     } else {
-      originalHdc = Number.isFinite(Number(golferEval.rawHdc))
-        ? Math.round(Number(golferEval.rawHdc))
-        : Math.round(Number(golferEval.numericHdc) || 0);
+      originalHdc =
+        golferEval.rawHdc !== null &&
+        golferEval.rawHdc !== undefined &&
+        golferEval.rawHdc !== "" &&
+        Number.isFinite(Number(golferEval.rawHdc))
+          ? Math.round(Number(golferEval.rawHdc))
+          : Math.round(Number(golferEval.numericHdc) || 0);
     }
 
     // Điều lệ II.1.3: Golfer có HDC cao thi đấu ở bảng có HDC thấp hơn -> áp dụng mức HDC tối đa của bảng đó
     const capHdc = teamConfig.capHdcToDivisionMax !== false;
-    const isHdcCapped = Boolean(capHdc && Number.isFinite(teamDiv?.maxHdc) && originalHdc > teamDiv.maxHdc);
-    const teamHdc = isHdcCapped ? teamDiv.maxHdc : originalHdc;
+    const isHdcCapped = Boolean(
+      originalHdc !== null &&
+        capHdc &&
+        Number.isFinite(teamDiv?.maxHdc) &&
+        originalHdc > teamDiv.maxHdc
+    );
+    const teamHdc = originalHdc === null ? null : isHdcCapped ? teamDiv.maxHdc : originalHdc;
+    const strokesHdcInt = teamHdc === null ? 0 : Math.round(teamHdc);
 
     let played = 0;
     let parPlayed = 0;
@@ -187,7 +215,10 @@ export const strokeTeamScoringMixin = {
     for (const hInfo of course.holes) {
       const hNum = hInfo.holeNumber;
       const rawStroke = scores[String(hNum)] || null;
-      const strokesReceived = this.getHandicapStrokesOnHole(teamHdc, hInfo.strokeIndex);
+      const strokesReceived =
+        isPeoria || formatType === "stroke_sys36"
+          ? 0
+          : this.getHandicapStrokesOnHole(strokesHdcInt, hInfo.strokeIndex);
       if (!rawStroke) {
         teamHoleDetails[hNum] = {
           holeNumber: hNum,
@@ -224,7 +255,13 @@ export const strokeTeamScoringMixin = {
     let projectedTeamNet = null;
 
     if (played > 0) {
-      if (isFinished) {
+      if (isPeoria) {
+        if (isFinished && peoriaReady && teamHdc !== null) {
+          teamNet = Math.round((adjustedGrossTotal - teamHdc) * 10) / 10;
+          teamNetToPar = Math.round((teamNet - course.totalPar) * 10) / 10;
+          projectedTeamNet = teamNet;
+        }
+      } else if (isFinished) {
         // Mặc định KHÔNG cắt âm cho Giải Đồng Đội (`applyNegativeNetCut === false`)
         teamNet = adjustedGrossTotal - teamHdc;
         teamNetToPar = teamNet - course.totalPar;
@@ -359,17 +396,19 @@ export const strokeTeamScoringMixin = {
         const excluded = rawMembers.filter((m) => m.excluded);
 
         competing.sort((a, b) => {
-          const aHas = a.played > 0 ? 1 : 0;
-          const bHas = b.played > 0 ? 1 : 0;
+          const aHas = a.played > 0 && a.teamNetToPar !== null && a.teamHdc !== null ? 1 : 0;
+          const bHas = b.played > 0 && b.teamNetToPar !== null && b.teamHdc !== null ? 1 : 0;
           if (aHas !== bHas) return bHas - aHas;
           if (!aHas && !bHas) {
-            if (a.teamHdc !== b.teamHdc) return a.teamHdc - b.teamHdc;
+            const aHdc = a.teamHdc === null ? Infinity : a.teamHdc;
+            const bHdc = b.teamHdc === null ? Infinity : b.teamHdc;
+            if (aHdc !== bHdc) return aHdc - bHdc;
             return String(a.name).localeCompare(String(b.name), "vi");
           }
 
-          if (a.teamNetToPar !== b.teamNetToPar) return a.teamNetToPar - b.teamNetToPar;
+          if (Math.abs(a.teamNetToPar - b.teamNetToPar) > 1e-6) return a.teamNetToPar - b.teamNetToPar;
           // Cùng Net To Par -> ưu tiên HDC đồng đội thấp hơn (có lợi cho Tổng HDC của đội theo Điều lệ II.1.4)
-          if (a.teamHdc !== b.teamHdc) return a.teamHdc - b.teamHdc;
+          if (Math.abs(a.teamHdc - b.teamHdc) > 1e-6) return a.teamHdc - b.teamHdc;
           if (a.isFinished !== b.isFinished) return a.isFinished ? -1 : 1;
           if (a.played !== b.played) return b.played - a.played;
           const cb = this.compareByCountback(a, b, "net", {
@@ -390,22 +429,23 @@ export const strokeTeamScoringMixin = {
 
         const finalizedCompeting = competing.map((m, idx) => {
           if (m.isFinished) divFinishedCount++;
-          const qualifies = m.played > 0 && countedInDiv < countBestPerDiv;
+          const hasValidTeamScore = m.played > 0 && m.teamNetToPar !== null && m.teamHdc !== null;
+          const qualifies = hasValidTeamScore && countedInDiv < countBestPerDiv;
           if (qualifies) {
             countedInDiv++;
-            divNetToPar += m.teamNetToPar;
-            divProjectedNet += m.projectedTeamNet;
-            if (m.isFinished) {
-              divOfficialNet += m.teamNet;
+            divNetToPar = round1(divNetToPar + m.teamNetToPar);
+            divProjectedNet = round1(divProjectedNet + (m.projectedTeamNet ?? 0));
+            if (m.isFinished && m.teamNet !== null) {
+              divOfficialNet = round1(divOfficialNet + m.teamNet);
               divCountedFinished++;
             }
-            divTeamHdc += m.teamHdc;
+            divTeamHdc = round1(divTeamHdc + m.teamHdc);
           }
           const copy = {
             ...m,
             isCounted: qualifies,
-            role: qualifies ? "counted" : m.played > 0 ? "dropped" : "upcoming",
-            divisionRank: m.played > 0 ? idx + 1 : null
+            role: qualifies ? "counted" : hasValidTeamScore ? "dropped" : "upcoming",
+            divisionRank: hasValidTeamScore ? idx + 1 : null
           };
           if (qualifies) countedMembersAll.push(copy);
           return copy;
@@ -462,14 +502,14 @@ export const strokeTeamScoringMixin = {
       const isFullRosterFinished = rosterCount > 0 && finishedMembersCount === rosterCount;
 
       const totalNetToPar =
-        countedTotal > 0 ? countedMembersAll.reduce((sum, m) => sum + m.teamNetToPar, 0) : null;
+        countedTotal > 0 ? round1(countedMembersAll.reduce((sum, m) => sum + m.teamNetToPar, 0)) : null;
       const totalProjectedNet =
-        countedTotal > 0 ? countedMembersAll.reduce((sum, m) => sum + m.projectedTeamNet, 0) : null;
+        countedTotal > 0 ? round1(countedMembersAll.reduce((sum, m) => sum + m.projectedTeamNet, 0)) : null;
       const totalOfficialNet = isAllCountedFinished
-        ? countedMembersAll.reduce((sum, m) => sum + m.teamNet, 0)
+        ? round1(countedMembersAll.reduce((sum, m) => sum + m.teamNet, 0))
         : null;
       const totalTeamHdc =
-        countedTotal > 0 ? countedMembersAll.reduce((sum, m) => sum + m.teamHdc, 0) : null;
+        countedTotal > 0 ? round1(countedMembersAll.reduce((sum, m) => sum + m.teamHdc, 0)) : null;
 
       const state =
         countedTotal === 0
@@ -532,17 +572,21 @@ export const strokeTeamScoringMixin = {
       if (a.countedTotal !== b.countedTotal) return b.countedTotal - a.countedTotal;
 
       // Khi cả hai đội đều hoàn thành đủ 9/9 VĐV -> so trực tiếp Tổng Net chính thức (trên sân Par 72 trùng tuyệt đối Net To Par)
-      if (a.isAllCountedFinished && b.isAllCountedFinished && a.totalOfficialNet !== b.totalOfficialNet) {
+      if (
+        a.isAllCountedFinished &&
+        b.isAllCountedFinished &&
+        Math.abs(a.totalOfficialNet - b.totalOfficialNet) > 1e-6
+      ) {
         return a.totalOfficialNet - b.totalOfficialNet;
       }
 
       // Trong lúc đang Live (hoặc khi chưa xong 18 hố) -> so Tổng Net so với Par (+/- Par) của Top 9
-      if (a.totalNetToPar !== b.totalNetToPar) {
+      if (Math.abs(a.totalNetToPar - b.totalNetToPar) > 1e-6) {
         return a.totalNetToPar - b.totalNetToPar;
       }
 
       // Điều lệ II.1.4: Nếu bằng điểm Net -> đội có tổng HDC sân của 09 VĐV tính điểm thấp hơn thắng
-      if (a.totalTeamHdc !== b.totalTeamHdc) {
+      if (Math.abs(a.totalTeamHdc - b.totalTeamHdc) > 1e-6) {
         return a.totalTeamHdc - b.totalTeamHdc;
       }
 
@@ -558,17 +602,17 @@ export const strokeTeamScoringMixin = {
       if (a.countedTotal !== b.countedTotal) return false;
       const sameScore =
         a.isAllCountedFinished && b.isAllCountedFinished
-          ? a.totalOfficialNet === b.totalOfficialNet
-          : a.totalNetToPar === b.totalNetToPar;
-      return sameScore && a.totalTeamHdc === b.totalTeamHdc;
+          ? Math.abs(a.totalOfficialNet - b.totalOfficialNet) <= 1e-6
+          : Math.abs(a.totalNetToPar - b.totalNetToPar) <= 1e-6;
+      return sameScore && Math.abs(a.totalTeamHdc - b.totalTeamHdc) <= 1e-6;
     };
 
     const samePrimaryScore = (a, b) => {
       if (!a || !b || a.countedTotal <= 0 || b.countedTotal <= 0) return false;
       if (a.countedTotal !== b.countedTotal) return false;
       return a.isAllCountedFinished && b.isAllCountedFinished
-        ? a.totalOfficialNet === b.totalOfficialNet
-        : a.totalNetToPar === b.totalNetToPar;
+        ? Math.abs(a.totalOfficialNet - b.totalOfficialNet) <= 1e-6
+        : Math.abs(a.totalNetToPar - b.totalNetToPar) <= 1e-6;
     };
 
     let prevTeam = null;

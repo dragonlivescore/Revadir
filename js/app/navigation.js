@@ -175,7 +175,18 @@ export const navigationMixin = {
     this.closeSwapGolfersModal?.();
     this.closeBannerDesignerModal?.();
     this.scoreScanCleanup?.();
+    this.closeScorecardScanModal?.();
+    this.closeCreateTournamentModal?.();
     this.closeSmartRosterUploadModal?.({ force: true });
+    if (typeof document !== "undefined") {
+      const ctModal = document.getElementById("modal-create-tournament");
+      if (ctModal && !ctModal.classList.contains("hidden")) {
+        ctModal.classList.add("hidden");
+        if (!this.state.openScorecardId && !this.state.engineModalOpen) {
+          document.body.style.overflow = "";
+        }
+      }
+    }
 
     if (this.state.scoreEntry) {
       this.state.scoreEntry.open = false;
@@ -195,9 +206,11 @@ export const navigationMixin = {
     this.state.evaluation = null;
     this.state.prevItemSignatures = {};
     this.state.tvRankDeltaMap = {};
+    this._pendingMatchHoleRescore = {};
     this.state.activeCaddieMatchId = null;
     this.state.activeCaddieFlightId = null;
     this.state.caddieSoftUnlockedHoles = {};
+    this.state._spPickerDraftIds = null;
     this.state.serverBackups = [];
     this.state.serverBackupsLoadedOnce = false;
     this.state.pendingExcelImport = null;
@@ -1182,6 +1195,18 @@ export const navigationMixin = {
     if (this.state.view === "score-entry" && viewName !== "score-entry" && this.state.scoreEntry) {
       this.state.scoreEntry.open = false;
     }
+    if (viewName !== "dashboard") {
+      this.closeCreateTournamentModal?.();
+      if (typeof document !== "undefined") {
+        const ctModal = document.getElementById("modal-create-tournament");
+        if (ctModal && !ctModal.classList.contains("hidden")) {
+          ctModal.classList.add("hidden");
+          if (!this.state.openScorecardId && !this.state.engineModalOpen) {
+            document.body.style.overflow = "";
+          }
+        }
+      }
+    }
     if (viewName !== "admin" && this.state.opsDashboardOpen) {
       this.closeOpsDashboard?.();
     }
@@ -1313,9 +1338,9 @@ export const navigationMixin = {
       if (caddieUI && this._caddieActionsLoaded) {
         caddieUI.render(this);
       } else {
-        const caddieEl = document.getElementById("view-caddie");
-        if (caddieEl && !caddieUI) {
-          caddieEl.innerHTML = `<div class="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-6 text-sm font-bold text-slate-600"><span class="w-8 h-8 rounded-full border-4 border-orange-200 border-t-orange-600 animate-spin"></span><span>Đang tải giao diện Caddie…</span></div>`;
+        const holesEl = document.getElementById("caddie-holes-list");
+        if (holesEl && !caddieUI) {
+          holesEl.innerHTML = `<div class="min-h-[45vh] flex flex-col items-center justify-center gap-3 p-6 text-sm font-bold text-slate-600"><span class="w-8 h-8 rounded-full border-4 border-orange-200 border-t-orange-600 animate-spin"></span><span>Đang tải giao diện Caddie…</span></div>`;
         }
         loadCaddieModule(this)
           .then((ui) => {
@@ -1385,9 +1410,17 @@ export const navigationMixin = {
     }
 
     this.showToast(`⚠️ Không tải được giao diện ${viewLabel}. Vui lòng tải lại trang!`);
+    const errorHtml = `<div class="min-h-[45vh] flex flex-col items-center justify-center gap-4 p-6 text-center"><div class="text-sm font-bold text-slate-700">Không tải được giao diện ${viewLabel} (phiên bản mới vừa được cập nhật hoặc mạng chập chờn).</div><button type="button" onclick="window.location.reload()" class="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold shadow-sm transition-colors">🔄 Tải lại trang</button></div>`;
+    if (containerId === "view-caddie") {
+      const holesEl = document.getElementById("caddie-holes-list");
+      if (holesEl) {
+        holesEl.innerHTML = errorHtml;
+        return;
+      }
+    }
     const container = document.getElementById(containerId);
     if (container && container.dataset.mounted !== "1") {
-      container.innerHTML = `<div class="min-h-[60vh] flex flex-col items-center justify-center gap-4 p-6 text-center"><div class="text-sm font-bold text-slate-700">Không tải được giao diện ${viewLabel} (phiên bản mới vừa được cập nhật hoặc mạng chập chờn).</div><button type="button" onclick="window.location.reload()" class="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold shadow-sm transition-colors">🔄 Tải lại trang</button></div>`;
+      container.innerHTML = errorHtml;
     }
   },
 

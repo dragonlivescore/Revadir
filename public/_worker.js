@@ -1794,7 +1794,7 @@ function decodeJwtPayloadUid(token) {
   }
 }
 
-async function verifyScanAdminRequest(request, env, slug, requestOrigin = "") {
+async function verifyScanAdminRequest(request, env, slug, requestOrigin = "", options = {}) {
   const nowMs = Date.now();
   if (_scanAdminVerifyCache.size > SCAN_CACHE_MAX_ENTRIES) {
     pruneExpiredMapEntries(_scanAdminVerifyCache, nowMs, (entry, t) => !entry || entry.expiresAt <= t);
@@ -1818,7 +1818,7 @@ async function verifyScanAdminRequest(request, env, slug, requestOrigin = "") {
 
   let pbUnavailable = false;
   let pbUpstreamStatus = 0;
-  if (pbToken) {
+  if (pbToken && !options?.skipPbVerify) {
     const pbCacheKey = `pb:${slug}:${await sha256Hex(pbToken)}`;
     const cachedPb = _scanAdminVerifyCache.get(pbCacheKey);
     if (cachedPb && cachedPb.expiresAt > nowMs) {
@@ -1972,7 +1972,7 @@ async function verifyScanAdminRequest(request, env, slug, requestOrigin = "") {
     const rtdbUrl = String(env?.FIREBASE_RTDB_URL || DEFAULT_RTDB_URL)
       .trim()
       .replace(/\/+$/, "");
-    const rtdbPath = String(env?.FIREBASE_RTDB_PATH || DEFAULT_RTDB_PATH)
+    const rtdbPath = String(env?.FIREBASE_TOURNAMENT_PATH || env?.FIREBASE_RTDB_PATH || DEFAULT_RTDB_PATH)
       .trim()
       .replace(/^\/+|\/+$/g, "");
     const rtdbTimeout = createTimeoutSignal(8000);
@@ -2280,11 +2280,22 @@ export async function handleScanScorecardRequest(request, env, _ctx) {
     const authHeader = String(request.headers.get("Authorization") || "").trim();
     const hasBearerToken = /^Bearer\s+\S+/i.test(authHeader);
     const forceEdgeGemini = String(env?.SCAN_FORCE_EDGE_GEMINI || "").trim() === "1";
+    let fellBackFromPbProxy = false;
     if (hasBearerToken && !forceEdgeGemini) {
-      return await proxyScanScorecardToPocketBase(request, env, rawText, requestOrigin, authHeader);
+      const proxyRes = await proxyScanScorecardToPocketBase(request, env, rawText, requestOrigin, authHeader);
+      const canFallbackToEdge =
+        proxyRes.status >= 500 &&
+        Boolean(String(env?.GEMINI_API_KEY || "").trim()) &&
+        Boolean(String(request.headers.get("X-Firebase-Id-Token") || "").trim());
+      if (!canFallbackToEdge) {
+        return proxyRes;
+      }
+      fellBackFromPbProxy = true;
     }
 
-    const authRes = await verifyScanAdminRequest(request, env, slug, requestOrigin);
+    const authRes = await verifyScanAdminRequest(request, env, slug, requestOrigin, {
+      skipPbVerify: fellBackFromPbProxy
+    });
     if (!authRes.ok) {
       return scanJsonResponse(
         {

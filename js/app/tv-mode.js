@@ -14,7 +14,7 @@ import {
 import { computeFreshnessStatus, FRESHNESS_THRESHOLDS } from "../services/engine-telemetry.js";
 import { appScheduler } from "../services/lifecycle-scheduler.js";
 import { ECO_TV_POLL_MS, PB_ECO_TV_POLL_MS } from "../services/data/constants.js";
-import { isStrokePlayFormat } from "../engines/stroke-play-engine.js";
+import { isStrokePlayFormat, isPeoriaFormat } from "../engines/stroke-play-engine.js";
 import { LeaderboardUI } from "../ui/leaderboard-ui.js";
 import { renderTournamentLogosStripHTML } from "../ui/leaderboard/helpers.js";
 import { escapeHtml } from "../utils/dom.js";
@@ -986,8 +986,11 @@ export const tvModeMixin = {
       "modal-ops-dashboard",
       "modal-audit-log",
       "modal-official-export",
+      "modal-html-export",
       "modal-preflight",
-      "modal-swap-golfers"
+      "modal-swap-golfers",
+      "modal-scorecard-scan",
+      "modal-smart-roster-upload"
     ];
     for (const id of modalIds) {
       const el = document.getElementById(id);
@@ -1162,12 +1165,20 @@ export const tvModeMixin = {
 
   _recalcTvPaging({ resetPage = false } = {}) {
     if (!this.state.tvMode) return;
+    const prevTotalPages = Math.max(1, Number(this.state.tvTotalPages) || 1);
+    const maybeRescheduleCycle = () => {
+      const nextTotalPages = Math.max(1, Number(this.state.tvTotalPages) || 1);
+      if (resetPage || (prevTotalPages === 1) !== (nextTotalPages === 1)) {
+        this._scheduleNextTvCycleStep();
+      }
+    };
     const ctx = this._getTvScrollContext();
     if (!ctx || !ctx.viewport || ctx.items.length === 0) {
       this._tvPageOffsets = [0];
       this.state.tvTotalPages = 1;
       this.state.tvCurrentPage = 0;
       this._updateTvPageIndicator();
+      maybeRescheduleCycle();
       return;
     }
 
@@ -1181,6 +1192,7 @@ export const tvModeMixin = {
       this.state.tvCurrentPage = 0;
       vp.scrollTop = 0;
       this._updateTvPageIndicator();
+      maybeRescheduleCycle();
       return;
     }
 
@@ -1232,6 +1244,7 @@ export const tvModeMixin = {
 
     this._scrollTvToPage(this.state.tvCurrentPage, { instant: resetPage });
     this._updateTvPageIndicator();
+    maybeRescheduleCycle();
   },
 
   _scrollTvToPage(pageIndex, { instant = false } = {}) {
@@ -1469,6 +1482,33 @@ export const tvModeMixin = {
 
   _onTvDataUpdated(tournament, evaluation) {
     this.state.tvLastDataUpdatedAt = Date.now();
+    const settings = tournament?.settings || {};
+    const resultStatus = String(settings.resultStatus || "").trim().toUpperCase();
+    const isAdminViewer = Boolean(this.state.adminUnlocked || this.state.systemAdminLoggedIn);
+    const peoriaHiddenForViewer =
+      isPeoriaFormat(settings.formatType) &&
+      !isAdminViewer &&
+      !settings.peoriaConfig?.revealPublic &&
+      resultStatus !== "OFFICIAL" &&
+      resultStatus !== "ARCHIVED";
+
+    if (peoriaHiddenForViewer) {
+      this.state.tvRankDeltaMap = {};
+      this._tvTickerQueue = [];
+      this._tvActiveTickerEvent = null;
+      appScheduler.cancel("tv:ticker");
+      setElText("tv-ticker-icon", "");
+      setElText("tv-ticker-tag", "");
+      setElText("tv-ticker-text", "");
+      toggleElHidden("tv-ticker", true);
+      if (this.state.tvMode) {
+        this._renderTvChrome();
+        this._scheduleTvPagingRecalc(false);
+      }
+      this._tvScoreSnapshot = null;
+      return;
+    }
+
     const nextSnap = captureTvScoreSnapshot(tournament, evaluation);
     const prevSnap = this._tvScoreSnapshot || null;
 
