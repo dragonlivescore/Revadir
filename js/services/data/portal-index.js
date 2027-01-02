@@ -4,7 +4,6 @@
  */
 
 import { normalizeCourseComboId, normalizeActiveCourseCombos } from "../../config/courses.js";
-import { isStrokePlayFormat } from "../../engines/stroke-play-engine.js";
 import { createLogger } from "../../utils/logger.js";
 import { sanitizeBannerThumbUrl } from "./branding.js";
 import {
@@ -47,7 +46,7 @@ export function projectPortalIndexEntry(entry) {
   const endDate = String(entry.endDate || "").trim();
   const formattedRange = formatDateRangeVN(startDate, endDate);
   const dateRangeText = String(formattedRange || entry.dateRangeText || "").trim();
-  const projectFields = {
+  const projected = {
     slug,
     name: String(entry.name || slug).trim(),
     subtitle: String(entry.subtitle || "Dragon Golf Links").trim(),
@@ -63,11 +62,16 @@ export function projectPortalIndexEntry(entry) {
     createdAt: Number(entry.createdAt) || 0,
     updatedAt: Number(entry.updatedAt) || 0
   };
-  const projected = projectFields;
   if (entry.pbId) {
     projected.pbId = String(entry.pbId).trim();
   }
   return projected;
+}
+
+function isNotFoundRemoteError(err) {
+  const st = Number(err?.status ?? err?.cause?.status ?? 0);
+  const code = String(err?.standardCode || err?.legacyCode || err?.code || "").toUpperCase();
+  return st === 404 || code.includes("404") || code.includes("NOT_FOUND");
 }
 
 export const portalIndexMixin = {
@@ -157,6 +161,23 @@ export const portalIndexMixin = {
     });
   },
 
+  async _ensureRtdb() {
+    if (!this.rtdb && this.isRtdbConfigured?.()) {
+      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
+    }
+    return this.rtdb;
+  },
+
+  _readLocalIndexCache() {
+    try {
+      const raw = localStorage.getItem(LOCAL_INDEX_STORAGE_KEY);
+      if (raw === null) return null;
+      return this._normalizeIndexList(JSON.parse(raw));
+    } catch (e) {
+      return null;
+    }
+  },
+
   async _readRtdbIndexNode({ useRest = false } = {}) {
     if (useRest) {
       const baseUrl = this.getRtdbDatabaseUrl();
@@ -187,9 +208,7 @@ export const portalIndexMixin = {
       }
     }
 
-    if (!this.rtdb && this.isRtdbConfigured?.()) {
-      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-    }
+    await this._ensureRtdb();
     if (!this.rtdb) return { configured: false, ok: false, exists: false, list: [], updatedAt: 0, error: null };
     try {
       const snap = await this.rtdb
@@ -273,12 +292,18 @@ export const portalIndexMixin = {
         return { anyReadOk, foundDoc: true, list: primaryRes.list, updatedAt: pAt, error: null };
       }
 
-      // Khi PocketBase đang là engine chính và đọc thành công có dữ liệu, luôn ưu tiên danh mục đầy đủ của VPS
-      if (primaryAuthoritative && pLen > 0) {
-        return { anyReadOk, foundDoc: true, list: primaryRes.list, updatedAt: pAt, error: null };
-      }
-
       if (mergeWhenBothHaveData && pLen > 0 && sLen > 0) {
+        if (primaryAuthoritative) {
+          const pSlugs = new Set(primaryRes.list.map((it) => it.slug));
+          const extra = secondaryRes.list.filter((it) => !pSlugs.has(it.slug));
+          return {
+            anyReadOk,
+            foundDoc: true,
+            list: extra.length > 0 ? [...primaryRes.list, ...extra].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)) : primaryRes.list,
+            updatedAt: Math.max(pAt, sAt),
+            error: null
+          };
+        }
         return {
           anyReadOk,
           foundDoc: true,
@@ -286,6 +311,11 @@ export const portalIndexMixin = {
           updatedAt: Math.max(pAt, sAt),
           error: null
         };
+      }
+
+      // Khi PocketBase đang là engine chính và đọc thành công có dữ liệu, ưu tiên danh mục VPS khi không merge
+      if (primaryAuthoritative && pLen > 0) {
+        return { anyReadOk, foundDoc: true, list: primaryRes.list, updatedAt: pAt, error: null };
       }
 
       if (sAt > pAt) {
@@ -311,17 +341,10 @@ export const portalIndexMixin = {
     this.ensureFirebaseReady();
 
     if (this.mode !== "firebase") {
-      try {
-        const cachedRaw = localStorage.getItem(LOCAL_INDEX_STORAGE_KEY);
-        if (cachedRaw !== null) {
-          return {
-            anyReadOk: true,
-            foundDoc: true,
-            list: this._normalizeIndexList(JSON.parse(cachedRaw)),
-            error: null
-          };
-        }
-      } catch (e) {}
+      const cached = this._readLocalIndexCache();
+      if (cached !== null) {
+        return { anyReadOk: true, foundDoc: true, list: cached, error: null };
+      }
       return {
         anyReadOk: true,
         foundDoc: Array.isArray(fallbackList) && fallbackList.length > 0,
@@ -343,6 +366,14 @@ export const portalIndexMixin = {
       primaryAuthoritative: preferPb && Boolean(primaryRes?.ok)
     });
 
+    if (picked.anyReadOk && mergeRemoteSources && typeof this._reconcileLocalMissingEntries === "function") {
+      const rec = await this._reconcileLocalMissingEntries(picked.list);
+      if (rec.added) {
+        picked.list = rec.list;
+        picked.foundDoc = true;
+      }
+    }
+
     if (picked.foundDoc) {
       try {
         localStorage.setItem(LOCAL_INDEX_STORAGE_KEY, JSON.stringify({ initialized: true, items: picked.list }));
@@ -352,44 +383,104 @@ export const portalIndexMixin = {
     return picked;
   },
 
+  async _checkTournamentRemoteStatus(slug) {
+    const cleanSlug = sanitizeTournamentSlug(slug);
+    if (!cleanSlug) return { status: "not_found", payload: null };
+
+    let sawError = false;
+    const checkPb = async () => {
+      if (!this.isPocketBaseConfigured()) return null;
+      try {
+        const pbAdapter = await this._loadPocketBaseAdapter();
+        const res = await pbAdapter.fetchPublicTournament(cleanSlug);
+        return res?.ok && hasValidTournamentPayload(res.data) ? res.data : null;
+      } catch (err) {
+        if (!isNotFoundRemoteError(err)) sawError = true;
+        return null;
+      }
+    };
+
+    const checkRtdb = async () => {
+      await this._ensureRtdb();
+      if (this.rtdb) {
+        try {
+          const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).get();
+          this.stats.rtdbEvents++;
+          this._bumpStats();
+          const val = snap.val();
+          return hasValidTournamentPayload(val) ? val : null;
+        } catch (err) {
+          sawError = true;
+          return null;
+        }
+      }
+      const baseUrl = this.getRtdbDatabaseUrl?.();
+      if (baseUrl && typeof fetch === "function") {
+        try {
+          const resp = await fetch(
+            `${baseUrl}/${encodeURIComponent(this.rtdbPath)}/tournaments/${encodeURIComponent(cleanSlug)}.json`,
+            { headers: { Accept: "application/json" } }
+          );
+          if (!resp.ok) {
+            if (resp.status !== 404) sawError = true;
+            return null;
+          }
+          const val = await resp.json();
+          return hasValidTournamentPayload(val) ? val : null;
+        } catch (err) {
+          sawError = true;
+          return null;
+        }
+      }
+      return null;
+    };
+
+    const first = this.getEffectiveEngine() === "rtdb" ? await checkRtdb() : await checkPb();
+    if (first) return { status: "exists", payload: first };
+    const second = this.getEffectiveEngine() === "rtdb" ? await checkPb() : await checkRtdb();
+    if (second) return { status: "exists", payload: second };
+    return { status: sawError ? "error" : "not_found", payload: null };
+  },
+
+  async _reconcileLocalMissingEntries(remoteList) {
+    const cached = this._readLocalIndexCache();
+    if (!cached || cached.length === 0) return { list: remoteList, added: false };
+    const remoteSlugs = new Set(remoteList.map((it) => it.slug));
+    const missing = cached.filter((it) => !remoteSlugs.has(it.slug));
+    if (missing.length === 0) return { list: remoteList, added: false };
+
+    const toCheck = missing.slice(0, 20);
+    const overflow = missing.slice(20);
+    const kept = [];
+    for (let i = 0; i < toCheck.length; i += 5) {
+      const batch = toCheck.slice(i, i + 5);
+      const results = await Promise.all(
+        batch.map((it) =>
+          this._checkTournamentRemoteStatus(it.slug).catch(() => ({ status: "error", payload: null }))
+        )
+      );
+      results.forEach((res, idx) => {
+        const orig = batch[idx];
+        if (res.status === "exists") {
+          kept.push(this._buildIndexEntryFromTournament(orig.slug, res.payload, orig) || orig);
+        } else if (res.status === "error") {
+          kept.push(orig);
+        }
+      });
+    }
+    const extra = [...kept, ...overflow];
+    if (extra.length === 0) return { list: remoteList, added: false };
+    return { list: this._mergeIndexLists(remoteList, extra), added: true };
+  },
+
   async tournamentExistsOnServer(slug) {
     const cleanSlug = sanitizeTournamentSlug(slug);
     if (!cleanSlug) return false;
     this.ensureFirebaseReady();
 
     if (this.mode === "firebase") {
-      const checkPocketBase = async () => {
-        if (!this.isPocketBaseConfigured()) return false;
-        try {
-          const pbAdapter = await this._loadPocketBaseAdapter();
-          const res = await pbAdapter.fetchPublicTournament(cleanSlug);
-          return Boolean(res?.ok && hasValidTournamentPayload(res.data));
-        } catch (err) {
-          return false;
-        }
-      };
-
-      const checkRtdb = async () => {
-        if (!this.rtdb && this.isRtdbConfigured?.()) {
-          await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-        }
-        if (!this.rtdb) return false;
-        try {
-          const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).get();
-          this.stats.rtdbEvents++;
-          this._bumpStats();
-          return hasValidTournamentPayload(snap.val());
-        } catch (err) {
-          return false;
-        }
-      };
-
-      if (this.getEffectiveEngine() === "rtdb") {
-        if (await checkRtdb()) return true;
-        return await checkPocketBase();
-      }
-      if (await checkPocketBase()) return true;
-      return await checkRtdb();
+      const res = await this._checkTournamentRemoteStatus(cleanSlug);
+      return res.status === "exists";
     }
 
     try {
@@ -624,15 +715,22 @@ export const portalIndexMixin = {
       if (!anyReadOk && (seedIctIfFirstTime || forceServer)) {
         throw lastError || new Error("Không thể tải danh sách giải đấu từ máy chủ.");
       }
+
+      // Khi Admin làm mới Dashboard, giữ lại các giải đã khôi phục / giải ẩn còn tồn tại thật trên PB/RTDB
+      if (anyReadOk && isAdminViewer && forceServer && typeof this._reconcileLocalMissingEntries === "function") {
+        const rec = await this._reconcileLocalMissingEntries(list);
+        if (rec.added) {
+          list = rec.list;
+          foundDoc = true;
+        }
+      }
     } else {
       anyReadOk = true;
-      try {
-        const cachedRaw = localStorage.getItem(LOCAL_INDEX_STORAGE_KEY);
-        if (cachedRaw !== null) {
-          foundDoc = true;
-          list = this._normalizeIndexList(JSON.parse(cachedRaw));
-        }
-      } catch (e) {}
+      const cached = this._readLocalIndexCache();
+      if (cached !== null) {
+        foundDoc = true;
+        list = cached;
+      }
     }
 
     if (foundDoc) {
@@ -674,13 +772,7 @@ export const portalIndexMixin = {
       return await this.saveTournamentsIndex([seededEntry]);
     }
 
-    try {
-      const cached = localStorage.getItem(LOCAL_INDEX_STORAGE_KEY);
-      if (cached) {
-        return this._normalizeIndexList(JSON.parse(cached));
-      }
-    } catch (e) {}
-    return [];
+    return this._readLocalIndexCache() || [];
   },
 
   async saveTournamentsIndex(list) {
@@ -697,9 +789,7 @@ export const portalIndexMixin = {
       localStorage.setItem(LOCAL_INDEX_STORAGE_KEY, JSON.stringify(payload));
     } catch (e) {}
 
-    if (this.mode === "firebase" && !this.rtdb && this.isRtdbConfigured?.()) {
-      await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-    }
+    if (this.mode === "firebase") await this._ensureRtdb();
     if (this.mode === "firebase" && this.rtdb) {
       try {
         const indexRef = this.rtdb.ref(
@@ -851,9 +941,7 @@ export const portalIndexMixin = {
     };
 
     const readRtdb = async () => {
-      if (!this.rtdb && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-      }
+      await this._ensureRtdb();
       if (!this.rtdb) return null;
       try {
         const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${cleanSlug}`).get();
@@ -902,89 +990,8 @@ export const portalIndexMixin = {
    * Giải gốc và tất cả các giải đấu khác được giữ nguyên 100%.
    */
   async cloneTournamentDocument(sourceSlug, targetSlug, options = {}) {
-    this._requireAdmin("nhân bản giải đấu");
-    const cleanSource = sanitizeTournamentSlug(sourceSlug);
-    const cleanTarget = sanitizeTournamentSlug(targetSlug);
-    if (!cleanTarget) throw new Error("Đường dẫn (Slug URL) giải mới không hợp lệ.");
-    if (cleanSource && cleanTarget === cleanSource) {
-      throw new Error("Đường dẫn giải mới phải khác đường dẫn của giải gốc!");
-    }
-
-    this.ensureFirebaseReady();
-
-    const targetExists = await this.tournamentExistsOnServer(cleanTarget);
-    if (targetExists) {
-      throw new Error(`Đường dẫn "/${cleanTarget}" đã tồn tại trên máy chủ! Hãy chọn slug khác.`);
-    }
-
-    const rawSource = options.sourceDataOverride || (cleanSource ? await this.loadTournamentSnapshotBySlug(cleanSource) : null);
-    if (!rawSource || !hasValidTournamentPayload(rawSource)) {
-      throw new Error(`Không tải được dữ liệu giải gốc "/${cleanSource || ""}" để nhân bản.`);
-    }
-
-    const normalizedSource = this.normalizeTournament(rawSource);
-    const now = this.nowServer();
-    const overrideSettings = options.settingsOverride && typeof options.settingsOverride === "object" ? options.settingsOverride : {};
-    const randomPin = String(Math.floor(100000 + Math.random() * 900000));
-
-    const nextSettings = {
-      ...JSON.parse(JSON.stringify(normalizedSource.settings || {})),
-      ...JSON.parse(JSON.stringify(overrideSettings)),
-      name: String(options.name || overrideSettings.name || `${normalizedSource.settings?.name || cleanSource} (Bản sao)`).trim(),
-      subtitle: String(options.subtitle ?? overrideSettings.subtitle ?? normalizedSource.settings?.subtitle ?? "Dragon Golf Links").trim(),
-      startDate: String(options.startDate ?? overrideSettings.startDate ?? normalizedSource.settings?.startDate ?? "").trim(),
-      endDate: String(options.endDate ?? overrideSettings.endDate ?? normalizedSource.settings?.endDate ?? "").trim(),
-      adminPin: String(options.adminPin || overrideSettings.adminPin || randomPin).trim(),
-      hasAdminPin: true,
-      manualPrizes: {},
-      showDay2Public: false,
-      scoringLocked: false,
-      resultStatus: "LIVE",
-      resultStatusUpdatedAt: 0,
-      resultStatusUpdatedBy: "",
-      resultStatusReason: ""
-    };
-
-    const includeRoster = Boolean(options.includeRoster === true);
-    let clonedFlights = [];
-    let clonedMatches = [];
-
-    if (includeRoster) {
-      clonedFlights = (normalizedSource.flights || []).map((fl) => ({
-        ...JSON.parse(JSON.stringify(fl)),
-        scores: {},
-        locked: false,
-        adminUnlockedOverride: false,
-        finishedAt: null,
-        updatedAt: now
-      }));
-      clonedMatches = (normalizedSource.matches || []).map((m) => ({
-        ...JSON.parse(JSON.stringify(m)),
-        holes: {},
-        locked: false,
-        adminUnlockedOverride: false,
-        finishedAt: null,
-        updatedAt: now
-      }));
-    }
-
-    const clonedTournament = {
-      schemaVersion: 6,
-      storageLayout: "sharded_v2",
-      settings: nextSettings,
-      flights: clonedFlights,
-      matches: clonedMatches,
-      updatedAt: now
-    };
-
-    return await this.createTournamentDocument(cleanTarget, clonedTournament, {
-      name: nextSettings.name,
-      subtitle: nextSettings.subtitle,
-      startDate: nextSettings.startDate,
-      endDate: nextSettings.endDate,
-      dateRangeText: formatDateRangeVN(nextSettings.startDate, nextSettings.endDate),
-      isPublicOnPortal: Boolean(options.isPublicOnPortal === true)
-    });
+    const { cloneTournamentDocumentImpl } = await import("./portal-index-admin.js");
+    return cloneTournamentDocumentImpl(this, sourceSlug, targetSlug, options);
   },
 
   async upsertTournamentIndexEntry(slug, patch = {}, currentIndexList = null) {
@@ -1088,22 +1095,18 @@ export const portalIndexMixin = {
             this._bumpStats();
           }
         } catch (err) {
-          const errStatus = Number(err?.status ?? err?.cause?.status ?? 0);
           const errCode = String(err?.standardCode || err?.legacyCode || err?.code || "").toUpperCase();
-          const isNotFound = errStatus === 404 || errCode.includes("404") || errCode.includes("NOT_FOUND");
           log.warn("PocketBase deleteTournamentCompletely warning", {
             details: { slug: cleanSlug, code: errCode, message: err?.message || "" }
           });
-          if (!isNotFound) {
+          if (!isNotFoundRemoteError(err)) {
             throw new Error(
               `Không thể xóa giải đấu trên máy chủ PocketBase (${err?.message || errCode || "lỗi kết nối"}). Vui lòng thử lại để tránh sót dữ liệu mồ côi.`
             );
           }
         }
       }
-      if (!this.rtdb && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-      }
+      await this._ensureRtdb();
       if (this.rtdb) {
         const rtdbTargets = [
           { name: "tournaments", critical: true, path: `${this.rtdbPath}/tournaments/${cleanSlug}` },
@@ -1123,11 +1126,7 @@ export const portalIndexMixin = {
         settled.forEach((res, idx) => {
           if (res.status !== "rejected") return;
           const target = rtdbTargets[idx];
-          const err = res.reason;
-          const errStatus = Number(err?.status ?? err?.cause?.status ?? 0);
-          const errCode = String(err?.standardCode || err?.legacyCode || err?.code || "").toUpperCase();
-          const isNotFound = errStatus === 404 || errCode.includes("404") || errCode.includes("NOT_FOUND");
-          if (target.critical && !isNotFound) {
+          if (target.critical && !isNotFoundRemoteError(res.reason)) {
             failedCritical.push(target.name);
           }
         });
@@ -1161,157 +1160,8 @@ export const portalIndexMixin = {
    * Quét các giải đấu thực tế đang tồn tại trên PocketBase, RTDB, cache cục bộ hoặc danh sách slug nhập tay
    * và tự động nạp lại vào danh mục giải đấu mà không làm mất giải đang có.
    */
-  async recoverMissingTournamentsFromServer({ manualSlugs = [] } = {}) {
-    this._requireAdmin("quét và khôi phục danh sách giải đấu");
-    this.ensureFirebaseReady();
-
-    const authRead = await this._readAuthoritativeTournamentsIndex({ mergeRemoteSources: false });
-    if (this.mode === "firebase" && !authRead.anyReadOk) {
-      throw new Error("Không thể kết nối máy chủ để đọc danh sách giải đấu hiện tại.");
-    }
-
-    const existingList = [...authRead.list];
-    const existingBySlug = new Map(existingList.map((it) => [it.slug, it]));
-    const discovered = new Map();
-    const scannedSources = { pocketbase: 0, rtdb: 0, localCache: 0, manual: 0 };
-
-    if (this.mode === "firebase") {
-      // 1. Quét danh sách giải trên PocketBase (chính)
-      if (this.isPocketBaseConfigured()) {
-        try {
-          const pbRes = await this._readPocketBaseIndex();
-          if (pbRes.ok && Array.isArray(pbRes.list)) {
-            pbRes.list.forEach((item) => {
-              if (item?.slug) {
-                discovered.set(item.slug, {
-                  settings: {
-                    name: item.name,
-                    subtitle: item.subtitle,
-                    startDate: item.startDate,
-                    endDate: item.endDate,
-                    formatType: item.formatType,
-                    courseCombo: item.courseCombo,
-                    activeCourseCombos: item.activeCourseCombos,
-                    bannerThumbUrl: item.bannerThumbUrl
-                  },
-                  updatedAt: item.updatedAt
-                });
-                scannedSources.pocketbase++;
-              }
-            });
-          }
-        } catch (err) {
-          log.warn("PocketBase recover scan warning", {
-            details: { code: err?.code || "", message: err?.message || "" }
-          });
-        }
-      }
-
-      // 2. Quét nhánh `tournaments` trên RTDB (dự phòng)
-      if (!this.rtdb && this.isRtdbConfigured?.()) {
-        await this.ensureFirebaseRuntimeLoaded?.().catch(() => false);
-      }
-      if (this.rtdb) {
-        try {
-          const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments`).get();
-          this.stats.rtdbEvents++;
-          this._bumpStats();
-          const tree = snap.val();
-          if (tree && typeof tree === "object") {
-            Object.entries(tree).forEach(([rawSlug, payload]) => {
-              const slug = sanitizeTournamentSlug(rawSlug);
-              if (slug && hasValidTournamentPayload(payload)) {
-                const prev = discovered.get(slug);
-                if (!prev || (Number(payload.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
-                  discovered.set(slug, payload);
-                }
-                scannedSources.rtdb++;
-              }
-            });
-          }
-        } catch (err) {
-          // Bỏ qua nhẹ nhàng nếu RTDB rules cũ chỉ mở `.read` ở từng `$slug`
-        }
-      }
-    }
-
-    // 3. Quét các slug từng mở trên trình duyệt này (từ localStorage `dragon_ls_cache_<slug>`) + slug nhập tay
-    const candidateSlugs = new Set();
-    try {
-      const prefix = "dragon_ls_cache_";
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith(prefix)) {
-          const slug = sanitizeTournamentSlug(key.slice(prefix.length));
-          if (slug && slug !== "default") candidateSlugs.add(slug);
-        }
-      }
-    } catch (e) {}
-
-    const manualSet = new Set(
-      (Array.isArray(manualSlugs) ? manualSlugs : [])
-        .map((s) => sanitizeTournamentSlug(s))
-        .filter(Boolean)
-    );
-    manualSet.forEach((s) => candidateSlugs.add(s));
-
-    for (const slug of candidateSlugs) {
-      if (discovered.has(slug)) continue;
-      if (this.mode === "firebase") {
-        let payload = null;
-        if (this.isPocketBaseConfigured()) {
-          try {
-            const pbAdapter = await this._loadPocketBaseAdapter();
-            const res = await pbAdapter.fetchPublicTournament(slug);
-            if (res?.ok && hasValidTournamentPayload(res.data)) payload = res.data;
-          } catch (e) {}
-        }
-        if (!payload && this.rtdb) {
-          try {
-            const snap = await this.rtdb.ref(`${this.rtdbPath}/tournaments/${slug}`).get();
-            this.stats.rtdbEvents++;
-            this._bumpStats();
-            if (hasValidTournamentPayload(snap.val())) payload = snap.val();
-          } catch (e) {}
-        }
-        if (payload) {
-          discovered.set(slug, payload);
-          if (manualSet.has(slug)) scannedSources.manual++;
-          else scannedSources.localCache++;
-        }
-      } else {
-        try {
-          const raw = localStorage.getItem(this.getCacheStorageKey(slug));
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (hasValidTournamentPayload(parsed)) {
-              discovered.set(slug, parsed);
-              if (manualSet.has(slug)) scannedSources.manual++;
-              else scannedSources.localCache++;
-            }
-          }
-        } catch (e) {}
-      }
-    }
-
-    const recovered = [];
-    discovered.forEach((payload, slug) => {
-      if (existingBySlug.has(slug)) return;
-      const entry = this._buildIndexEntryFromTournament(slug, payload, null);
-      if (entry) recovered.push(entry);
-    });
-
-    if (recovered.length === 0) {
-      return { recovered: [], indexList: existingList, total: existingList.length, scannedSources };
-    }
-
-    const merged = this._mergeIndexLists(existingList, recovered);
-    const savedIndex = await this.saveTournamentsIndex(merged);
-    return {
-      recovered,
-      indexList: savedIndex,
-      total: savedIndex.length,
-      scannedSources
-    };
+  async recoverMissingTournamentsFromServer(opts = {}) {
+    const { recoverMissingTournamentsFromServerImpl } = await import("./portal-index-admin.js");
+    return recoverMissingTournamentsFromServerImpl(this, opts);
   }
 };

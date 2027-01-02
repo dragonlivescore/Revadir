@@ -129,6 +129,9 @@ export default defineConfig(({ mode }) => ({
           ) {
             return "admin-ui";
           }
+          if (normalized.includes("/js/services/data/portal-index-admin.js")) {
+            return "admin-actions";
+          }
           if (
             normalized.includes("/js/services/data-service.js") ||
             normalized.includes("/js/services/data/") ||

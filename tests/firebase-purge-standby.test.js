@@ -1143,6 +1143,22 @@ describe("Firebase RTDB Standby Purge & Wave 3 Safety Guardrails", () => {
     });
     expect(pickedPartial.list.map((it) => it.slug)).toEqual(["cup-live", "cup-official"]);
 
+    const rtdbConflictAndExtra = {
+      ok: true,
+      exists: true,
+      list: [
+        { slug: "cup-official", status: "LIVE", updatedAt: 999999 },
+        { slug: "cup-rtdb-only", status: "LIVE", updatedAt: 500 }
+      ],
+      updatedAt: 999999
+    };
+    const pickedAuthMerge = svc._pickBestIndexReadResult(pbFull, rtdbConflictAndExtra, {
+      mergeWhenBothHaveData: true,
+      primaryAuthoritative: true
+    });
+    expect(pickedAuthMerge.list.map((it) => it.slug)).toEqual(["cup-live", "cup-official", "cup-rtdb-only"]);
+    expect(pickedAuthMerge.list.find((it) => it.slug === "cup-official").status).toBe("OFFICIAL");
+
     // End-to-end loadTournamentsIndex with forceServer=true & empty RTDB newer
     const loadSvc = makeService({
       _edgeApiSupported: false,

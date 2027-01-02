@@ -386,6 +386,103 @@ describe("Portal Index protection, true Clone & Recovery", () => {
     ]);
   });
 
+  it("Làm mới Dashboard trên PocketBase giữ nguyên giải đã khôi phục còn tồn tại trên PB/RTDB và loại bỏ giải đã xóa thật", async () => {
+    const backend = createFakePortalBackend();
+    DataService._loadPocketBaseAdapter = vi.fn(async () => backend.pbAdapter);
+    DataService.rtdb = backend.rtdb;
+    DataService.engine = "pocketbase";
+    DataService.globalEngine = "pocketbase";
+
+    // PocketBase portal-index chỉ trả 1 giải công khai; RTDB tournaments_index trống (null)
+    backend.setPbIndex([
+      { slug: "giai-cong-khai", name: "Giải Công Khai", isPublicOnPortal: true, status: "ARCHIVED", updatedAt: 1700000005000 }
+    ]);
+    // Giải Peoria ẩn vẫn tồn tại trên PocketBase, giải test vẫn tồn tại trên RTDB, còn giải đã xóa không còn ở đâu
+    backend.pbTournaments.set("kgav", makeSampleTournament("KGAV Peoria"));
+    backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/tournaments/giai-test-rtdb", makeSampleTournament("Giải Test RTDB"));
+
+    memStorage.setItem(
+      "dragon_ls_tournaments_index_v1",
+      JSON.stringify({
+        initialized: true,
+        items: [
+          { slug: "giai-cong-khai", name: "Giải Công Khai", isPublicOnPortal: true, updatedAt: 1700000005000 },
+          { slug: "kgav", name: "KGAV Peoria", isPublicOnPortal: false, updatedAt: 1700000004000 },
+          { slug: "giai-test-rtdb", name: "Giải Test RTDB", isPublicOnPortal: false, updatedAt: 1700000003000 },
+          { slug: "giai-da-xoa", name: "Giải Đã Xóa", isPublicOnPortal: false, updatedAt: 1700000002000 }
+        ]
+      })
+    );
+
+    const refreshed = await DataService.loadTournamentsIndex({ seedIctIfFirstTime: true, forceServer: true });
+    expect(refreshed.map((i) => i.slug).sort()).toEqual(["giai-cong-khai", "giai-test-rtdb", "kgav"]);
+
+    // Khi RTDB tournaments_index cũng có dữ liệu khác PB + bản ghi trùng slug có updatedAt cao hơn
+    backend.deepSet(backend.rtdbTree, "dragon_livescore_tournament/system_config/tournaments_index", {
+      initialized: true,
+      updatedAt: 1700000009000,
+      items: [
+        { slug: "giai-cong-khai", name: "Bản Cũ RTDB", isPublicOnPortal: false, status: "LIVE", updatedAt: 1700000009000 },
+        { slug: "giai-chi-co-rtdb-idx", name: "Giải RTDB Index", isPublicOnPortal: true, updatedAt: 1700000006000 }
+      ]
+    });
+    const merged = await DataService.loadTournamentsIndex({ seedIctIfFirstTime: true, forceServer: true });
+    expect(merged.map((i) => i.slug).sort()).toEqual([
+      "giai-chi-co-rtdb-idx",
+      "giai-cong-khai",
+      "giai-test-rtdb",
+      "kgav"
+    ]);
+    // PocketBase luôn thắng tuyệt đối cho slug trùng (không bị RTDB updatedAt cao hơn ghi đè)
+    const pbWin = merged.find((i) => i.slug === "giai-cong-khai");
+    expect(pbWin.status).toBe("ARCHIVED");
+    expect(pbWin.name).toBe("Giải Công Khai");
+
+    // Khi Admin thao tác ghi (upsertTournamentIndexEntry) -> _readAuthoritativeTournamentsIndex KHÔNG làm mất kgav & giai-test-rtdb
+    const afterUpsert = await DataService.upsertTournamentIndexEntry("giai-cong-khai", { name: "Giải Công Khai v2" });
+    expect(afterUpsert.map((i) => i.slug)).toContain("kgav");
+    expect(afterUpsert.map((i) => i.slug)).toContain("giai-test-rtdb");
+
+    // Khi lỗi mạng tạm thời (503) lúc kiểm chứng missing -> KHÔNG xóa oan giải trong localStorage
+    const origFetchPub = backend.pbAdapter.fetchPublicTournament;
+    backend.pbAdapter.fetchPublicTournament = vi.fn(async (s) => {
+      if (s === "giai-loi-mang") {
+        const err = new Error("Service Unavailable");
+        err.status = 503;
+        throw err;
+      }
+      return origFetchPub(s);
+    });
+    memStorage.setItem(
+      "dragon_ls_tournaments_index_v1",
+      JSON.stringify({
+        initialized: true,
+        items: [{ slug: "giai-loi-mang", name: "Giải Lỗi Mạng", isPublicOnPortal: false, updatedAt: 1700000001000 }]
+      })
+    );
+    const afterNetErr = await DataService.loadTournamentsIndex({ seedIctIfFirstTime: true, forceServer: true });
+    expect(afterNetErr.map((i) => i.slug)).toContain("giai-loi-mang");
+    backend.pbAdapter.fetchPublicTournament = origFetchPub;
+
+    // Khi localStorage bị hỏng JSON -> không crash, vẫn trả về danh sách từ server
+    memStorage.setItem("dragon_ls_tournaments_index_v1", "{bad-json");
+    const afterCorrupt = await DataService.loadTournamentsIndex({ seedIctIfFirstTime: true, forceServer: true });
+    expect(afterCorrupt.map((i) => i.slug)).toContain("giai-cong-khai");
+
+    // Khán giả công khai (!isAdminViewer) KHÔNG được rò rỉ giải ẩn từ localStorage
+    DataService.authStatus.isSystemAdmin = false;
+    DataService.clientContext.adminUnlocked = false;
+    memStorage.setItem(
+      "dragon_ls_tournaments_index_v1",
+      JSON.stringify({
+        initialized: true,
+        items: [{ slug: "giai-an-chi-local", name: "Giải Ẩn Chỉ Local", isPublicOnPortal: false, updatedAt: 1700000004000 }]
+      })
+    );
+    const publicList = await DataService.loadTournamentsIndex({ seedIctIfFirstTime: false, forceServer: false });
+    expect(publicList.map((i) => i.slug)).not.toContain("giai-an-chi-local");
+  });
+
   it("Nút trong trang Admin Setup mở modal nhân bản sang giải mới thay vì ghi đè giải cũ", async () => {
     const openCloneSpy = vi.fn(async () => {});
     const setFullSpy = vi.spyOn(DataService, "setFullTournament");
